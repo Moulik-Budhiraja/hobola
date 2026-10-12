@@ -38,15 +38,18 @@ struct SpeakerSpan {
 /// its own, then every local voice is matched against the saved profiles by
 /// cosine distance between voice embeddings.
 actor SpeakerRegistry {
-    /// Below this cosine distance a voice is the same speaker. This errs toward
-    /// splitting one person into two profiles, which a merge fixes, over mixing
-    /// two people into one profile.
-    private static let matchThreshold: Float = 0.4
+    /// Below this cosine distance a voice is the same speaker. On real recordings
+    /// the same person's clips were 0.3 to 0.45 apart and different people about
+    /// 0.7. Erring low splits one person into two profiles, which a merge fixes;
+    /// erring high mixes two people into one, which is much harder to undo.
+    private static let matchThreshold: Float = 0.5
     /// Below this distance (and with enough speech) the match also refines the centroid.
     private static let updateThreshold: Float = 0.3
     private static let minUpdateSeconds: Double = 2
+    /// Voices inside one utterance closer than this are the same person.
+    private static let sameVoiceThreshold: Float = 0.5
     /// Shorter voices can match an existing speaker but never create a new one.
-    private static let minNewSpeakerSeconds: Double = 1.5
+    private static let minNewSpeakerSeconds: Double = 3
     /// The embedding model takes at most a 10 s window.
     private static let maxEmbeddingSamples = 10 * VadManager.sampleRate
     /// A provisional speaker gets a number after this much total speech.
@@ -92,28 +95,53 @@ actor SpeakerRegistry {
         // The diarizer gives every voice in each 10 s chunk its own embedding, then
         // clusters them with a loose threshold that merges different people talking
         // back and forth. Skip that clustering: segments that share an embedding are
-        // one voice, and each voice is matched against the saved profiles directly.
-        var voices: [[Float]: [TimedSpeakerSegment]] = [:]
+        // one voice in one chunk.
+        var grouped: [[Float]: [TimedSpeakerSegment]] = [:]
         for segment in result.segments where segment.embedding.count == SpeakerManager.embeddingSize {
-            voices[segment.embedding, default: []].append(segment)
+            grouped[segment.embedding, default: []].append(segment)
         }
+        var voices = grouped.map { chunkEmbedding, segments in
+            Voice(segments: segments, embedding: voiceEmbedding(segments, in: samples) ?? normalized(chunkEmbedding))
+        }
+        combineSameVoices(&voices, in: samples)
 
-        var speakerIds: [[Float]: UUID] = [:]
-        for (chunkEmbedding, segments) in voices {
-            let seconds = segments.reduce(0) { $0 + Double($1.durationSeconds) }
-            let embedding = voiceEmbedding(segments, in: samples) ?? normalized(chunkEmbedding)
-            speakerIds[chunkEmbedding] = match(embedding, seconds: seconds, at: date)
+        var spans: [SpeakerSpan] = []
+        for voice in voices {
+            let id = match(voice.embedding, seconds: voice.seconds, at: date)
+            spans += voice.segments.map {
+                SpeakerSpan(
+                    speakerId: id, start: TimeInterval($0.startTimeSeconds), end: TimeInterval($0.endTimeSeconds))
+            }
         }
         save()
+        return spans.sorted { $0.start < $1.start }
+    }
 
-        return result.segments
-            .map {
-                SpeakerSpan(
-                    speakerId: speakerIds[$0.embedding],
-                    start: TimeInterval($0.startTimeSeconds),
-                    end: TimeInterval($0.endTimeSeconds))
+    private struct Voice {
+        var segments: [TimedSpeakerSegment]
+        var embedding: [Float]
+
+        var seconds: Double { segments.reduce(0) { $0 + Double($1.durationSeconds) } }
+    }
+
+    /// The same person shows up as separate voices on each side of a 10 s chunk
+    /// boundary. Repeatedly joins the two closest voices while they are close
+    /// enough, re-embedding the joined audio each time.
+    private func combineSameVoices(_ voices: inout [Voice], in samples: [Float]) {
+        while voices.count > 1 {
+            var closest: (i: Int, j: Int, distance: Float)?
+            for i in voices.indices {
+                for j in voices.indices where j > i {
+                    let distance = SpeakerUtilities.cosineDistance(voices[i].embedding, voices[j].embedding)
+                    if distance < (closest?.distance ?? .infinity) { closest = (i, j, distance) }
+                }
             }
-            .sorted { $0.start < $1.start }
+            guard let (i, j, distance) = closest, distance < Self.sameVoiceThreshold else { return }
+            let segments = voices[i].segments + voices[j].segments
+            let embedding = voiceEmbedding(segments, in: samples) ?? voices[i].embedding
+            voices[i] = Voice(segments: segments, embedding: embedding)
+            voices.remove(at: j)
+        }
     }
 
     /// The chunk embeddings come from masking a 10 s window that other people also
