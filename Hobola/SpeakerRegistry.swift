@@ -208,6 +208,17 @@ actor SpeakerRegistry {
         return normalized(embedding)
     }
 
+    /// The numbered or named speaker this voice matches, if any. Used to
+    /// re-check unknown lines, so provisional voices are not candidates.
+    func knownSpeaker(matching embedding: [Float]) -> UUID? {
+        let best = profiles.values
+            .filter { $0.mergedInto == nil && !$0.isProvisional && !$0.centroid.isEmpty }
+            .map { ($0.id, SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
+            .min { $0.1 < $1.1 }
+        guard let (id, distance) = best, distance < Self.matchThreshold else { return nil }
+        return id
+    }
+
     /// Moves a line's speech from one speaker to another after the user
     /// reassigns it. The user has confirmed the voice, so the embedding updates
     /// the target's centroid whatever its distance.

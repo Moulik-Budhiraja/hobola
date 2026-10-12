@@ -29,6 +29,9 @@ final class AppModel {
     private(set) var speakers: [UUID: SpeakerProfile] = [:]
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
+    private(set) var isRecheckingUnknown = false
+    /// Result of the last re-check, e.g. "Matched 9 of 49 unknown lines".
+    private(set) var recheckSummary: String?
 
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
@@ -190,6 +193,62 @@ final class AppModel {
         Task { await registry?.merge(sourceId, into: destinationId) }
     }
 
+    /// Matches every line with no speaker or a provisional one against the
+    /// numbered and named speakers as they are now. Labeling people improves
+    /// their voice signatures, so lines that matched nobody earlier often match
+    /// now. Lines that already have a numbered speaker are left alone, which
+    /// keeps manual assignments.
+    func recheckUnknownLines() {
+        guard let registry, !isRecheckingUnknown, backfillRemaining == 0 else { return }
+        isRecheckingUnknown = true
+        recheckSummary = nil
+        Task {
+            var checked = 0
+            var matched = 0
+            for day in await store.days() {
+                var updates: [UUID: [SpeakerTurn]] = [:]
+                for segment in await store.loadSegments(for: day) {
+                    guard var turns = segment.turns,
+                        turns.contains(where: { speaker(for: $0.speakerId)?.isProvisional ?? true })
+                    else { continue }
+                    guard let samples = try? AudioConverter().resampleAudioFile(await store.audioURL(for: segment))
+                    else { continue }
+
+                    for (index, turn) in turns.enumerated() {
+                        let current = speaker(for: turn.speakerId)
+                        guard current?.isProvisional ?? true else { continue }
+                        checked += 1
+                        guard let embedding = await registry.embedding(for: Self.clip(of: turn, in: samples)),
+                            let match = await registry.knownSpeaker(matching: embedding)
+                        else { continue }
+                        await registry.reassign(
+                            embedding: nil, seconds: turn.end - turn.start, from: current?.id, to: match)
+                        turns[index] = SpeakerTurn(speakerId: match, start: turn.start, end: turn.end, text: turn.text)
+                        matched += 1
+                    }
+                    if turns != segment.turns { updates[segment.id] = turns }
+                }
+                do {
+                    try await store.updateTurns(updates, on: day)
+                } catch {
+                    print("Failed to save re-checked speakers: \(error)")
+                }
+                for index in segments.indices {
+                    if let turns = updates[segments[index].id] { segments[index].turns = turns }
+                }
+            }
+            recheckSummary = "Matched \(matched) of \(checked) unknown lines"
+            isRecheckingUnknown = false
+        }
+    }
+
+    private static func clip(of turn: SpeakerTurn, in samples: [Float]) -> [Float] {
+        let rate = Double(VadManager.sampleRate)
+        let lower = max(Int(turn.start * rate), 0)
+        let upper = min(Int(turn.end * rate), samples.count)
+        return lower < upper ? Array(samples[lower..<upper]) : []
+    }
+
     /// Gives one transcript line to another speaker, or to a new speaker when
     /// `speakerId` is nil. The line's audio also teaches the registry that voice.
     func assign(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) {
@@ -209,12 +268,7 @@ final class AppModel {
 
             var embedding: [Float]?
             if let samples = try? AudioConverter().resampleAudioFile(await store.audioURL(for: segment)) {
-                let rate = Double(VadManager.sampleRate)
-                let lower = max(Int(turn.start * rate), 0)
-                let upper = min(Int(turn.end * rate), samples.count)
-                if lower < upper {
-                    embedding = await registry.embedding(for: Array(samples[lower..<upper]))
-                }
+                embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
             }
 
             let destinationId: UUID

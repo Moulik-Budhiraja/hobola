@@ -328,6 +328,20 @@ struct SpeakersView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List {
+                Section {
+                    HStack {
+                        Button("Re-check unknown lines") { model.recheckUnknownLines() }
+                            .disabled(model.isRecheckingUnknown || model.backfillRemaining > 0)
+                        if model.isRecheckingUnknown {
+                            ProgressView().controlSize(.small)
+                        } else if let summary = model.recheckSummary {
+                            Text(summary).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("Matches unlabeled lines against the speakers you've named or numbered.")
+                        .foregroundStyle(.secondary)
+                }
                 Section("Speakers") {
                     if known.isEmpty {
                         Text("Voices get a number after about 30 seconds of speech, or when you name them.")
