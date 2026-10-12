@@ -27,6 +27,13 @@ final class AppModel {
     private(set) var partialText: String?
     private(set) var pauseReasons: Set<PauseReason> = []
     private(set) var speakers: [UUID: SpeakerProfile] = [:]
+    /// Topics from the segmenter, oldest first.
+    private(set) var topics: [Topic] = []
+    /// Notes by topic ID.
+    private(set) var notes: [Int: Note] = [:]
+    private(set) var speakerFlags: [SpeakerFlag] = []
+    /// Utterance ID to its topic assignment.
+    private(set) var topicAssignments: [UUID: TopicAssignment] = [:]
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
     private(set) var isRecheckingUnknown = false
@@ -132,6 +139,7 @@ final class AppModel {
 
         await reconcileCapture()
         await backfillSpeakers()
+        await reloadNotes()
         startSegmenting()
     }
 
@@ -175,7 +183,7 @@ final class AppModel {
     /// Runs in the background, never live.
     private func startSegmenting() {
         guard segmenterTask == nil else { return }
-        segmenterTask = Task.detached { [segmenter, noteWriter] in
+        segmenterTask = Task.detached { [weak self, segmenter, noteWriter] in
             while !Task.isCancelled {
                 for outcome in await segmenter.runUntilCaughtUp() {
                     print("Segmenter: \(outcome)")
@@ -183,9 +191,23 @@ final class AppModel {
                 for outcome in await noteWriter.writeDueNotes() {
                     print("Note writer: \(outcome)")
                 }
+                await self?.reloadNotes()
                 try? await Task.sleep(for: .seconds(5 * 60))
             }
         }
+    }
+
+    /// Reads topics and notes from disk. The segmenter and note writer save
+    /// them from their own background stores.
+    func reloadNotes() async {
+        let topicData = await TopicStore().data
+        let noteData = await NoteStore().data
+        topics = topicData.topics
+        notes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
+        speakerFlags = noteData.speakerFlags
+        topicAssignments = Dictionary(
+            topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
+            uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Speakers
