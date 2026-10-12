@@ -37,6 +37,8 @@ final class AppModel {
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
     private var transcriber: Transcriber?
     private var registry: SpeakerRegistry?
+    private let segmenter = Segmenter()
+    private var segmenterTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isReconciling = false
@@ -129,6 +131,7 @@ final class AppModel {
 
         await reconcileCapture()
         await backfillSpeakers()
+        startSegmenting()
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -162,6 +165,20 @@ final class AppModel {
                 if let turns = updates[self.segments[index].id] {
                     self.segments[index].turns = turns
                 }
+            }
+        }
+    }
+
+    /// Checks every 5 minutes whether an hour of transcript has built up, and
+    /// splits it into topics when it has. Runs in the background, never live.
+    private func startSegmenting() {
+        guard segmenterTask == nil else { return }
+        segmenterTask = Task.detached { [segmenter] in
+            while !Task.isCancelled {
+                for outcome in await segmenter.runUntilCaughtUp() {
+                    print("Segmenter: \(outcome)")
+                }
+                try? await Task.sleep(for: .seconds(5 * 60))
             }
         }
     }
