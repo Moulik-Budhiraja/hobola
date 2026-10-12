@@ -10,7 +10,7 @@ struct NoteView: View {
     var body: some View {
         let part = thread.parts.last
         HStack(spacing: 0) {
-            Page(showsBack: true, backTitle: navigation.backTitle(library, model)) {
+            Page(showsBack: true, backTitle: navigation.backTitle(library, model), centered: true) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(thread.title)
                         .font(Theme.pageTitle)
@@ -28,7 +28,6 @@ struct NoteView: View {
                 if let note = part?.note {
                     NoteMarkdown(model: model, library: library, markdown: Self.withoutLeadLink(note.body))
                         .padding(.top, 40)
-                        .frame(maxWidth: 600, alignment: .leading)
                 }
             }
             .frame(minWidth: 360)

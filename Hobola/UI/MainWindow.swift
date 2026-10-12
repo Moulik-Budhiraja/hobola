@@ -414,8 +414,9 @@ private struct SidebarRow<Leading: View>: View {
 struct Page<Content: View>: View {
     var showsBack = false
     var backTitle = ""
-    /// A centred reading column, for Home and spaces.
+    /// A centred reading column, for Home, spaces and notes.
     var centered = false
+    var width: CGFloat = 720
     @ViewBuilder let content: () -> Content
 
     @Environment(Navigation.self) private var navigation
@@ -430,7 +431,7 @@ struct Page<Content: View>: View {
                 }
                 .frame(height: 52)
                 content()
-                    .frame(maxWidth: centered ? 720 : .infinity, alignment: .leading)
+                    .frame(maxWidth: centered ? width : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
             }
             .padding(.horizontal, 48)
