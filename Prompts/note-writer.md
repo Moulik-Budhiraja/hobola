@@ -72,7 +72,7 @@ Length follows substance, not duration. Two hours of hanging out can be five bul
 
 Say who said something only when it matters: who proposed an idea, who disagreed, who committed to a task. Most bullets need no attribution, and none should open with "@S2 said". Refer to people by handle, written as `@S2`. The app renders handles as current names, so a note stays correct after someone is renamed. Do not write display names like "Jeffrey" in the note.
 
-The owner is the reader, so write their part in the first person: "I", "me", "my". "I'll send the deck tonight", never "@S1 will send the deck tonight". Their line shows `(me)` in the transcript, and `./notes topic` marks them as the owner. Never use the owner's handle.
+The owner is written in the third person like everyone else, by their handle. Never "I" or "me" for the owner.
 
 Speaker labels are often wrong. Two people can share a label, and short lines can be given to the wrong person. When the content shows a label is wrong, for example a speaker seems to answer their own question, attribute by content if it is clear and leave the point unattributed if it is not. Report the problem with `./notes flag-speaker` so the owner can fix the labels.
 
