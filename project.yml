@@ -25,6 +25,8 @@ targets:
     platform: macOS
     sources:
       - Hobola
+      - path: Prompts
+        buildPhase: resources
     dependencies:
       - package: FluidAudio
     info:

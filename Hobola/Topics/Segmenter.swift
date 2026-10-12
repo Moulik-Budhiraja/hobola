@@ -1,0 +1,329 @@
+import Foundation
+
+/// Splits the transcript into topics with a Codex agent, well after the fact.
+///
+/// Once an hour of transcript has built up past the last assigned line, a run
+/// takes the first 30 minutes as its decide region and the 30 minutes after it
+/// as look-ahead, so every decision can see what followed. The agent works in a
+/// folder of its own and changes topics only through `./topics`. The app checks
+/// the result before saving it. When there is a backlog, runs repeat until it
+/// is cleared.
+actor Segmenter {
+    static let decideWindow: TimeInterval = 30 * 60
+    static let lookaheadWindow: TimeInterval = 30 * 60
+    /// Earlier transcript shown for reading.
+    static let contextWindow: TimeInterval = 45 * 60
+    /// A failed run waits this long before the same window is tried again.
+    static let retryDelay: TimeInterval = 30 * 60
+    static let runTimeout: TimeInterval = 20 * 60
+    static let keptRuns = 100
+
+    static let runsURL = TranscriptStore.dataURL.appendingPathComponent("Runs/segmenter", isDirectory: true)
+
+    enum Outcome: CustomStringConvertible {
+        case notDue
+        case saved(folder: URL, decided: Int)
+        case failed(folder: URL?, reason: String)
+
+        var description: String {
+            switch self {
+            case .notDue: "Nothing to segment yet."
+            case .saved(let folder, let decided): "Saved \(decided) lines. Run folder: \(folder.path)"
+            case .failed(let folder, let reason): "Failed: \(reason)\(folder.map { " Run folder: \($0.path)" } ?? "")"
+            }
+        }
+    }
+
+    private let transcripts = TranscriptStore()
+    let topics = TopicStore()
+    private let codex = CodexRunner()
+    private var isRunning = false
+    private var lastFailure: Date?
+
+    /// Runs until nothing more is due, a run fails, or `limit` runs have happened.
+    func runUntilCaughtUp(now: @Sendable () -> Date = Date.init, limit: Int = 50) async -> [Outcome] {
+        guard !isRunning else { return [] }
+        isRunning = true
+        defer { isRunning = false }
+
+        if let lastFailure, now().timeIntervalSince(lastFailure) < Self.retryDelay { return [] }
+
+        var outcomes: [Outcome] = []
+        for _ in 0..<limit {
+            let outcome = await runOnce(now: now())
+            outcomes.append(outcome)
+            switch outcome {
+            case .saved: continue
+            case .failed: lastFailure = now()
+            case .notDue: break
+            }
+            break
+        }
+        return outcomes
+    }
+
+    private func runOnce(now: Date) async -> Outcome {
+        do {
+            try await topics.closeStaleTopic(now: now)
+            let segments = try await loadSegments()
+            guard let run = try await makeRun(segments: segments, now: now) else { return .notDue }
+
+            let folder = try prepareFolder(for: run)
+            let result = await codex.run(prompt: prompt(for: run), in: folder, timeout: Self.runTimeout)
+
+            guard let raw = try? Data(contentsOf: folder.appendingPathComponent(TopicsCLI.stateFile)),
+                let state = try? TopicStore.decoder.decode(RunState.self, from: raw)
+            else {
+                return .failed(folder: folder, reason: "The run's state.json is missing or unreadable. \(result.summary)")
+            }
+            let problems = state.problems()
+            guard problems.isEmpty else {
+                return .failed(folder: folder, reason: "The agent left problems: \(problems.joined(separator: " ")) \(result.summary)")
+            }
+            let times = Dictionary(segments.map { ($0.segment.id, $0.segment.start) }, uniquingKeysWith: { first, _ in first })
+            try await topics.apply(state, segmentTimes: times)
+            pruneOldRuns()
+            return .saved(folder: folder, decided: state.range(.decide)?.count ?? 0)
+        } catch {
+            return .failed(folder: nil, reason: "\(error)")
+        }
+    }
+
+    // MARK: Building a run
+
+    private struct Line {
+        let segment: TranscriptSegment
+        let text: String
+    }
+
+    private func loadSegments() async throws -> [Line] {
+        let speakers = SpeakerDirectory.load()
+        var segments: [TranscriptSegment] = []
+        for day in await transcripts.days() {
+            segments += await transcripts.loadSegments(for: day)
+        }
+        return segments
+            .sorted { $0.start < $1.start }
+            .map { Line(segment: $0, text: speakers.render($0)) }
+    }
+
+    private func makeRun(segments: [Line], now: Date) async throws -> RunState? {
+        // Utterances transcribed after their time was already segmented go with
+        // the utterance before them.
+        var lastAssigned: Date?
+        var previous: UUID?
+        for line in segments {
+            if await topics.assignment(for: line.segment.id) != nil {
+                lastAssigned = line.segment.start
+            } else if let lastAssigned, line.segment.start < lastAssigned {
+                try await topics.assignLateArrival(line.segment.id, like: previous)
+            }
+            previous = line.segment.id
+        }
+
+        var unassigned: [Line] = []
+        for line in segments where await topics.assignment(for: line.segment.id) == nil {
+            unassigned.append(line)
+        }
+        guard let first = unassigned.first,
+            now.timeIntervalSince(first.segment.start) >= Self.decideWindow + Self.lookaheadWindow
+        else { return nil }
+
+        let decideEnd = first.segment.start.addingTimeInterval(Self.decideWindow)
+        let lookaheadEnd = decideEnd.addingTimeInterval(Self.lookaheadWindow)
+        let contextStart = first.segment.start.addingTimeInterval(-Self.contextWindow)
+
+        let stored = await topics.data
+        let open = await topics.openTopic
+        var lines: [RunLine] = []
+
+        func add(_ line: Line, _ region: RunLine.Region, _ assignment: TopicAssignment?) {
+            lines.append(
+                RunLine(
+                    label: "L\(lines.count + 1)", segmentId: line.segment.id, start: line.segment.start,
+                    end: line.segment.end, region: region, text: line.text, assignment: assignment))
+        }
+
+        for line in segments where line.segment.start >= contextStart && line.segment.start < first.segment.start {
+            if let assignment = stored.assignments[line.segment.id.uuidString] {
+                add(line, .context, assignment)
+            }
+        }
+        for line in unassigned where line.segment.start < decideEnd {
+            add(line, .decide, nil)
+        }
+        for line in segments where line.segment.start >= decideEnd && line.segment.start < lookaheadEnd {
+            add(line, .lookahead, nil)
+        }
+
+        let firstShown = lines.first?.start ?? first.segment.start
+        return RunState(
+            lines: lines,
+            topics: Array(stored.topics.suffix(30)),
+            openTopicId: open?.id,
+            editableTopicIds: open.map { [$0.id] } ?? [],
+            nextTopicId: stored.nextTopicId,
+            openTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,
+            initialOpenTopicId: open?.id,
+            initialOpenTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,
+            createdAt: now)
+    }
+
+    private func prepareFolder(for run: RunState) throws -> URL {
+        let name = run.createdAt.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+            .replacingOccurrences(of: ":", with: "")
+        let folder = Self.runsURL.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        try TopicStore.encoder.encode(run).write(to: folder.appendingPathComponent(TopicsCLI.stateFile))
+        try transcriptText(for: run).write(to: folder.appendingPathComponent("transcript.txt"), atomically: true, encoding: .utf8)
+
+        // `./topics` runs this same binary in its command-line mode.
+        let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        let script = "#!/bin/sh\nexec '\(executable.replacingOccurrences(of: "'", with: "'\\''"))' topics \"$@\"\n"
+        let scriptURL = folder.appendingPathComponent("topics")
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return folder
+    }
+
+    private func transcriptText(for run: RunState) -> String {
+        var out = "# Transcript for this segmenter run. Braces on context lines show where they were assigned before this run.\n"
+        for (region, name) in [(RunLine.Region.context, "Context"), (.decide, "Decide"), (.lookahead, "Look-ahead")] {
+            if let range = run.range(region) {
+                out += "# \(name): \(run.lines[range.lowerBound].label)–\(run.lines[range.upperBound].label)\n"
+            } else {
+                out += "# \(name): none\n"
+            }
+        }
+
+        var previous: RunLine?
+        for line in run.lines {
+            if line.region != previous?.region {
+                switch line.region {
+                case .context: out += "\n===== CONTEXT: earlier lines =====\n"
+                case .decide: out += "\n===== DECIDE: assign every line =====\n"
+                case .lookahead: out += "\n===== LOOK-AHEAD: read only =====\n"
+                }
+            }
+            if previous == nil || !Calendar.current.isDate(line.start, inSameDayAs: previous!.start) {
+                out += "--- \(line.start.formatted(.dateTime.weekday(.wide).month(.wide).day())) ---\n"
+            }
+            if let previous {
+                let gap = line.start.timeIntervalSince(previous.end)
+                if gap > 120 { out += "--- \(Self.duration(gap)) silence ---\n" }
+            }
+            var tag = ""
+            if line.region == .context, let assignment = line.assignment {
+                switch assignment.kind {
+                case .topic: tag = "{T\(assignment.topic ?? 0)} "
+                case .aside: tag = "{T\(assignment.topic ?? 0) aside} "
+                case .noise: tag = "{noise} "
+                }
+            }
+            out += "\(line.label) \(Self.clock.string(from: line.start)) \(tag)\(line.text)\n"
+            previous = line
+        }
+        return out
+    }
+
+    private func prompt(for run: RunState) -> String {
+        let base = Bundle.main.url(forResource: "segmenter", withExtension: "md")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        func describe(_ region: RunLine.Region) -> String {
+            guard let range = run.range(region) else { return "none" }
+            let first = run.lines[range.lowerBound]
+            let last = run.lines[range.upperBound]
+            return "\(first.label)–\(last.label), \(Self.clock.string(from: first.start)) to \(Self.clock.string(from: last.start))"
+        }
+        return base + """
+
+
+            ## This run
+
+            Your working folder has `transcript.txt`, `state.json` and the `./topics` command. Never edit `state.json` directly.
+
+            - Context: \(describe(.context))
+            - Decide: \(describe(.decide))
+            - Look-ahead: \(describe(.lookahead))
+
+            Start with `./topics status`.
+            """
+    }
+
+    private func pruneOldRuns() {
+        let fm = FileManager.default
+        guard let runs = try? fm.contentsOfDirectory(at: Self.runsURL, includingPropertiesForKeys: nil) else { return }
+        for old in runs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).dropLast(Self.keptRuns) {
+            try? fm.removeItem(at: old)
+        }
+    }
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        let minutes = Int(seconds / 60)
+        return minutes < 90 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+    }
+}
+
+/// Speaker names for the transcript the agents read, from `speakers.json`.
+struct SpeakerDirectory {
+    private struct Stored: Decodable {
+        var profiles: [SpeakerProfile]
+    }
+
+    let profiles: [UUID: SpeakerProfile]
+
+    static func load() -> SpeakerDirectory {
+        guard let raw = try? Data(contentsOf: SpeakerRegistry.fileURL),
+            let stored = try? JSONDecoder().decode(Stored.self, from: raw)
+        else { return SpeakerDirectory(profiles: [:]) }
+        return SpeakerDirectory(profiles: Dictionary(stored.profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// Follows merges to the speaker an ID belongs to now.
+    func resolve(_ id: UUID?) -> SpeakerProfile? {
+        var current = id.flatMap { profiles[$0] }
+        var hops = 0
+        while let next = current?.mergedInto, hops < 20 {
+            current = profiles[next]
+            hops += 1
+        }
+        return current
+    }
+
+    /// `[S2 Jeffrey]`, `[S1 Moulik (me)]`, `[U-3f2a Unknown voice]` or `[?]`.
+    func tag(for id: UUID?) -> String {
+        guard let profile = resolve(id) else { return "[?]" }
+        guard let number = profile.number else {
+            return "[U-\(profile.id.uuidString.prefix(4).lowercased()) Unknown voice]"
+        }
+        let name = profile.name.flatMap { $0.isEmpty ? nil : $0 } ?? (profile.isMe ? "Me" : "Speaker \(number)")
+        let me = profile.isMe ? " (me)" : ""
+        return "[S\(number) \(name)\(me)]"
+    }
+
+    /// One utterance as a single line, with a tag wherever the speaker changes.
+    func render(_ segment: TranscriptSegment) -> String {
+        guard let turns = segment.turns, !turns.isEmpty else {
+            return "[?] \(segment.text)"
+        }
+        var parts: [String] = []
+        var lastTag: String?
+        for turn in turns {
+            let tag = self.tag(for: turn.speakerId)
+            if tag != lastTag {
+                parts.append("\(tag) \(turn.text)")
+                lastTag = tag
+            } else {
+                parts[parts.count - 1] += " \(turn.text)"
+            }
+        }
+        return parts.joined(separator: " ")
+    }
+}
