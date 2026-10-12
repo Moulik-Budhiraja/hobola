@@ -22,18 +22,25 @@ final class AppModel {
         case screenLocked
     }
 
-    private(set) var status: Status = .loadingModels(progress: nil)
-    private(set) var segments: [TranscriptSegment] = []
+    private(set) var status: Status = .loadingModels(progress: nil) { didSet { libraryCache = nil } }
+    /// Every saved utterance, oldest first.
+    private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil } }
     private(set) var partialText: String?
     private(set) var pauseReasons: Set<PauseReason> = []
-    private(set) var speakers: [UUID: SpeakerProfile] = [:]
+    private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil } }
     /// Topics from the segmenter, oldest first.
-    private(set) var topics: [Topic] = []
+    private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
     /// Notes by topic ID.
-    private(set) var notes: [Int: Note] = [:]
-    private(set) var speakerFlags: [SpeakerFlag] = []
+    private(set) var notes: [Int: Note] = [:] { didSet { libraryCache = nil } }
+    private(set) var speakerFlags: [SpeakerFlag] = [] { didSet { libraryCache = nil } }
     /// Utterance ID to its topic assignment.
-    private(set) var topicAssignments: [UUID: TopicAssignment] = [:]
+    private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryCache = nil } }
+    /// Speaker flags the owner dismissed, by `Library.reviewKey`.
+    private(set) var dismissedReviews: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: "dismissedReviews") ?? []) { didSet { libraryCache = nil } }
+    /// Ticks every minute so "live" and "now" stay current.
+    private var minute = Date() { didSet { libraryCache = nil } }
+    @ObservationIgnored private var libraryCache: Library?
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
     private(set) var isRecheckingUnknown = false
@@ -47,6 +54,8 @@ final class AppModel {
     private let segmenter = Segmenter()
     private let noteWriter = NoteWriter()
     private var segmenterTask: Task<Void, Never>?
+    private var clockTask: Task<Void, Never>?
+    private let clips = ClipPlayer()
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isReconciling = false
@@ -57,8 +66,72 @@ final class AppModel {
         capture.onConfigurationChange = { [weak self] in
             Task { await self?.restartCapture() }
         }
+        UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
+        clockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                self?.minute = Date()
+            }
+        }
         Task { await start() }
+    }
+
+    static let pauseWhenLockedKey = "pauseWhenLocked"
+    static let showLiveTranscriptKey = "showLiveTranscript"
+
+    /// Topics, notes and transcript arranged as notes. Rebuilt only after
+    /// something it depends on changes.
+    var library: Library {
+        // Reading these makes views that use the library update when they change.
+        _ = (status, segments, speakers, topics, notes, speakerFlags, topicAssignments, dismissedReviews, minute)
+        if let libraryCache { return libraryCache }
+        let isListening = status == .listening || status == .hearingSpeech
+        let library = Library(
+            segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
+            flags: speakerFlags, dismissed: dismissedReviews, isListening: isListening, now: Date(),
+            speaker: { [self] in speaker(for: $0) })
+        libraryCache = library
+        return library
+    }
+
+    /// Today's lines for the menu bar transcript.
+    var todayLines: [TranscriptLine] {
+        let startOfDay = Calendar.current.startOfDay(for: Date())
+        return segments.filter { $0.start >= startOfDay }.flatMap { segment -> [TranscriptLine] in
+            guard let turns = segment.turns, !turns.isEmpty else {
+                return [
+                    TranscriptLine(
+                        segmentId: segment.id, turnIndex: 0, time: segment.start, speaker: nil, text: segment.text)
+                ]
+            }
+            return turns.enumerated().map { index, turn in
+                TranscriptLine(
+                    segmentId: segment.id, turnIndex: index,
+                    time: segment.start.addingTimeInterval(turn.start),
+                    speaker: speaker(for: turn.speakerId),
+                    text: turn.text)
+            }
+        }
+    }
+
+    func dismiss(_ review: Library.Review) {
+        dismissedReviews.insert(review.id)
+        UserDefaults.standard.set(Array(dismissedReviews), forKey: "dismissedReviews")
+    }
+
+    /// Plays one line's audio.
+    func play(_ segmentId: UUID, turnIndex: Int) {
+        guard let segment = segments.first(where: { $0.id == segmentId }) else { return }
+        let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
+        clips.play(store.audioURL(for: segment), from: turn?.start ?? 0, to: turn?.end)
+    }
+
+    /// Runs the segmenter and note writer now instead of waiting for the next check.
+    func checkForNotesNow() {
+        segmenterTask?.cancel()
+        segmenterTask = nil
+        startSegmenting()
     }
 
     var isUserPaused: Bool { pauseReasons.contains(.user) }
@@ -104,7 +177,12 @@ final class AppModel {
     // MARK: - Pipeline
 
     private func start() async {
-        segments = await store.loadSegments(for: Date())
+        var all: [TranscriptSegment] = []
+        for day in await store.days() {
+            all += await store.loadSegments(for: day)
+        }
+        segments = all.sorted { $0.start < $1.start }
+        await reloadNotes()
 
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             status = .needsMicrophoneAccess
@@ -157,7 +235,7 @@ final class AppModel {
         for (day, segments) in pending {
             var updates: [UUID: [SpeakerTurn]] = [:]
             for segment in segments {
-                let url = await store.audioURL(for: segment)
+                let url = store.audioURL(for: segment)
                 if let samples = try? AudioConverter().resampleAudioFile(url),
                     let turns = await transcriber.speakerTurns(for: samples, at: segment.start)
                 {
@@ -258,7 +336,7 @@ final class AppModel {
                     guard var turns = segment.turns,
                         turns.contains(where: { speaker(for: $0.speakerId)?.isProvisional ?? true })
                     else { continue }
-                    guard let samples = try? AudioConverter().resampleAudioFile(await store.audioURL(for: segment))
+                    guard let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment))
                     else { continue }
 
                     for (index, turn) in turns.enumerated() {
@@ -314,7 +392,7 @@ final class AppModel {
             let sourceId = speaker(for: turn.speakerId)?.id
 
             var embedding: [Float]?
-            if let samples = try? AudioConverter().resampleAudioFile(await store.audioURL(for: segment)) {
+            if let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
                 embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
             }
 
@@ -447,6 +525,11 @@ final class AppModel {
         for (center, name, reason, paused) in pairs {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if reason == .screenLocked && paused
+                        && !UserDefaults.standard.bool(forKey: Self.pauseWhenLockedKey)
+                    {
+                        return
+                    }
                     self?.setPaused(paused, reason: reason)
                 }
             }

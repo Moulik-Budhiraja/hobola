@@ -1,157 +1,139 @@
 import SwiftUI
 
+/// The menu bar popover: what Hobola is doing, the note being picked up, and
+/// today's live transcript.
 struct MenuContentView: View {
     let model: AppModel
 
-    enum Tab: Hashable {
-        case transcript
-        case speakers
-    }
-
-    @State private var tab: Tab = .transcript
+    @AppStorage(AppModel.showLiveTranscriptKey) private var showsTranscript = true
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Picker("", selection: $tab) {
-                Text("Transcript").tag(Tab.transcript)
-                Text("Speakers").tag(Tab.speakers)
+            let lines = model.todayLines
+            if showsTranscript && (!lines.isEmpty || model.partialText != nil) {
+                Divider().opacity(0.6)
+                TranscriptTextView(
+                    lines: lines,
+                    partialText: model.partialText,
+                    menu: { line, editSpeaker in lineMenu(line: line, model: model, editSpeaker: editSpeaker) },
+                    editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) }
+                )
+                .frame(height: 320)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.3), location: 0),
+                            .init(color: .black, location: 0.3),
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
-            Divider()
-            switch tab {
-            case .transcript:
-                TranscriptView(model: model)
-            case .speakers:
-                SpeakersView(model: model)
-            }
-            Divider()
-            footer
         }
-        .frame(width: 420, height: 560)
+        .frame(width: 410)
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        let state = headerState
+        return HStack(spacing: 10) {
             Circle()
-                .fill(statusColor)
+                .fill(state.dot)
                 .frame(width: 8, height: 8)
-            Text(statusText)
-                .font(.system(size: 13, weight: .medium))
-            Spacer()
-            switch model.status {
-            case .needsMicrophoneAccess:
-                Button("Open Settings") { model.openMicrophoneSettings() }
-            case .loadingModels:
-                EmptyView()
-            default:
-                Button(model.isUserPaused ? "Resume" : "Pause") { model.togglePause() }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.title)
+                    .font(Theme.headline)
+                    .lineLimit(1)
+                if let subtitle = state.subtitle {
+                    Text(subtitle)
+                        .font(Theme.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                switch model.status {
+                case .needsMicrophoneAccess:
+                    IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }
+                case .loadingModels, .failed:
+                    IconButton(symbol: "pause.fill", help: "Pause") {}
+                        .disabled(true)
+                default:
+                    IconButton(
+                        symbol: model.isUserPaused ? "play.fill" : "pause.fill",
+                        help: model.isUserPaused ? "Resume" : "Pause"
+                    ) { model.togglePause() }
+                }
+                IconButton(symbol: "sidebar.left", help: "Open Hobola") {
+                    dismiss()
+                    MainWindowController.shared.show(model)
+                }
+                IconButton(symbol: "gearshape", help: "Settings") {
+                    dismiss()
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(EdgeInsets(top: 14, leading: 16, bottom: 12, trailing: 14))
     }
 
-    private var footer: some View {
-        HStack {
-            Toggle(
-                "Launch at login",
-                isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) })
-            )
-            .toggleStyle(.checkbox)
-            if model.backfillRemaining > 0 {
-                Text("Labeling \(model.backfillRemaining) older…")
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Recordings") { model.openRecordingsFolder() }
-            Button("Quit") { NSApplication.shared.terminate(nil) }
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
-
-    private var statusText: String {
+    private var headerState: (dot: Color, title: String, subtitle: String?) {
         switch model.status {
         case .loadingModels(let progress):
-            if let progress, progress < 1 {
-                "Downloading models… \(Int(progress * 100))%"
-            } else {
-                "Loading models…"
-            }
-        case .needsMicrophoneAccess: "Microphone access needed"
-        case .listening: "Listening"
-        case .hearingSpeech: "Hearing speech"
+            let subtitle = progress.flatMap { $0 < 1 ? "Downloading \(Int($0 * 100))%" : nil }
+            return (.secondary, "Loading models", subtitle)
+        case .needsMicrophoneAccess:
+            return (.secondary, "No microphone access", nil)
+        case .failed(let message):
+            return (.secondary, "Couldn't start", message)
         case .paused:
-            if model.isUserPaused {
-                "Paused"
-            } else if model.pauseReasons.contains(.screenLocked) {
-                "Paused while screen is locked"
-            } else {
-                "Paused while asleep"
+            let reason: String? =
+                if model.isUserPaused { nil } else if model.pauseReasons.contains(.screenLocked) {
+                    "Screen is locked"
+                } else { "Asleep" }
+            return (.secondary, "Paused", reason)
+        case .listening, .hearingSpeech:
+            guard let live = model.library.live, let conversation = live.conversations.last else {
+                return (Theme.live, "Listening", nil)
             }
-        case .failed(let message): message
-        }
-    }
-
-    private var statusColor: Color {
-        switch model.status {
-        case .hearingSpeech: .green
-        case .listening: .blue
-        case .loadingModels: .orange
-        case .paused: .secondary
-        case .needsMicrophoneAccess, .failed: .red
+            if live.isUnsorted {
+                return (Theme.live, "Listening", "Since \(Format.time(conversation.start))")
+            }
+            let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
+            return (Theme.live, live.title, "Listening · picked up from \(Format.time(today.start))")
         }
     }
 }
 
-// MARK: - Transcript
+/// A grey square button with a symbol, like the ones in Control Center.
+private struct IconButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
 
-struct TranscriptView: View {
-    let model: AppModel
-
-    private var lines: [TranscriptLine] {
-        model.segments.flatMap { segment -> [TranscriptLine] in
-            guard let turns = segment.turns, !turns.isEmpty else {
-                return [
-                    TranscriptLine(
-                        segmentId: segment.id, turnIndex: 0, time: segment.start, speaker: nil, text: segment.text)
-                ]
-            }
-            return turns.enumerated().map { index, turn in
-                TranscriptLine(
-                    segmentId: segment.id, turnIndex: index,
-                    time: segment.start.addingTimeInterval(turn.start),
-                    speaker: model.speaker(for: turn.speakerId),
-                    text: turn.text)
-            }
-        }
-    }
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        let lines = lines
-        if lines.isEmpty && model.partialText == nil {
-            Text("Nothing transcribed today yet.")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            TranscriptTextView(
-                lines: lines,
-                partialText: model.partialText,
-                menu: { line, editSpeaker in lineMenu(line: line, model: model, editSpeaker: editSpeaker) },
-                editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) })
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(isEnabled ? 0.88 : 0.35))
+                .frame(width: 30, height: 28)
+                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
 /// The right-click menu for one transcript line: move the line to another
 /// speaker, or edit the speaker it belongs to.
 @MainActor
-private func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -> Void) -> NSMenu {
+func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -> Void) -> NSMenu {
     let speaker = line.speaker
     let menu = NSMenu()
     let speakers = model.activeSpeakers.filter { !$0.isProvisional }
@@ -189,6 +171,7 @@ private func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escap
     }
 
     menu.addItem(.separator())
+    menu.addItem(ClosureMenuItem("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) })
     menu.addItem(
         ClosureMenuItem("Copy Line") {
             NSPasteboard.general.clearContents()
@@ -197,95 +180,14 @@ private func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escap
     return menu
 }
 
-// MARK: - Speakers
-
-struct SpeakersView: View {
-    let model: AppModel
-
-    var body: some View {
-        let speakers = model.activeSpeakers
-        let known = speakers.filter { !$0.isProvisional }
-        let unknown = speakers.filter(\.isProvisional)
-
-        if speakers.isEmpty {
-            Text("No voices yet.")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            List {
-                Section {
-                    HStack {
-                        Button("Re-check unknown lines") { model.recheckUnknownLines() }
-                            .disabled(model.isRecheckingUnknown || model.backfillRemaining > 0)
-                        if model.isRecheckingUnknown {
-                            ProgressView().controlSize(.small)
-                        } else if let summary = model.recheckSummary {
-                            Text(summary).foregroundStyle(.secondary)
-                        }
-                    }
-                } footer: {
-                    Text("Matches unlabeled lines against the speakers you've named or numbered.")
-                        .foregroundStyle(.secondary)
-                }
-                Section("Speakers") {
-                    if known.isEmpty {
-                        Text("Voices get a number after about 30 seconds of speech, or when you name them.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(known) { SpeakerRow(speaker: $0, model: model) }
-                }
-                if !unknown.isEmpty {
-                    Section("Unknown voices") {
-                        ForEach(unknown) { SpeakerRow(speaker: $0, model: model) }
-                    }
-                }
-            }
-            .listStyle(.inset)
-        }
-    }
-}
-
-private struct SpeakerRow: View {
-    let speaker: SpeakerProfile
-    let model: AppModel
-    @State private var isEditing = false
-
-    var body: some View {
-        HStack {
-            Circle()
-                .fill(speaker.color)
-                .frame(width: 8, height: 8)
-            Text(speaker.displayName)
-                .foregroundStyle(speaker.isProvisional ? .secondary : .primary)
-            if speaker.isMe && speaker.name != nil {
-                Text("me").foregroundStyle(.tertiary)
-            }
-            Spacer()
-            Text(speaker.speechSummary)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-            Button("Edit") { isEditing = true }
-                .controlSize(.small)
-                .popover(isPresented: $isEditing, arrowEdge: .trailing) {
-                    SpeakerEditor(speaker: speaker, model: model)
-                }
-        }
-    }
-}
-
-private struct SpeakerEditor: View {
+/// Name a speaker, mark them as the owner, or merge them into someone else.
+struct SpeakerEditor: View {
     let speaker: SpeakerProfile
     let model: AppModel
     @State private var name = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(speaker.displayName)
-                .font(.headline)
-            Text("\(speaker.speechSummary) · last heard \(speaker.lastSeen.formatted(.relative(presentation: .named)))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
+        VStack(alignment: .leading, spacing: 12) {
             TextField(speaker.number.map { "Speaker \($0)" } ?? "Name", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(saveName)
@@ -294,7 +196,7 @@ private struct SpeakerEditor: View {
                 "This is me",
                 isOn: Binding(get: { speaker.isMe }, set: { model.setMe(speaker.id, $0) }))
 
-            let targets = model.activeSpeakers.filter { $0.id != speaker.id }
+            let targets = model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
             Menu("Merge into…") {
                 ForEach(targets) { target in
                     Button(target.displayName) { model.merge(speaker.id, into: target.id) }
@@ -302,7 +204,7 @@ private struct SpeakerEditor: View {
             }
             .disabled(targets.isEmpty)
         }
-        .padding(14)
+        .padding(16)
         .frame(width: 240)
         .onAppear { name = speaker.name ?? "" }
         .onDisappear(perform: saveName)
@@ -312,19 +214,5 @@ private struct SpeakerEditor: View {
         if name != (speaker.name ?? "") {
             model.rename(speaker.id, to: name)
         }
-    }
-}
-
-extension SpeakerProfile {
-    private static let palette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .red, .indigo]
-
-    var color: Color {
-        guard let number else { return .secondary }
-        return Self.palette[(number - 1) % Self.palette.count]
-    }
-
-    var speechSummary: String {
-        let minutes = Int(speechSeconds / 60)
-        return minutes > 0 ? "\(minutes) min" : "\(Int(speechSeconds)) s"
     }
 }

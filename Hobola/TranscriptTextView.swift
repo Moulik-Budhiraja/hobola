@@ -34,7 +34,7 @@ struct TranscriptTextView: NSViewRepresentable {
         textView.isSelectable = true
         textView.isRichText = true
         textView.drawsBackground = false
-        textView.textContainerInset = NSSize(width: 14, height: 12)
+        textView.textContainerInset = NSSize(width: 16, height: 14)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
         textView.isVerticallyResizable = true
@@ -86,16 +86,18 @@ struct TranscriptTextView: NSViewRepresentable {
 
     static let lineKey = NSAttributedString.Key("hobolaTranscriptLine")
     private static let textFont = NSFont.systemFont(ofSize: 13)
-    private static let speakerFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    private static let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-    private static let textColumn: CGFloat = 68
+    private static let speakerFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let timeColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75)
+    /// A 58 pt time column and a 12 pt gap.
+    private static let textColumn: CGFloat = 70
 
     private static func paragraph(spacingBefore: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.tabStops = [NSTextTab(textAlignment: .left, location: textColumn)]
         style.headIndent = textColumn
         style.paragraphSpacingBefore = spacingBefore
-        style.lineSpacing = 2
+        style.lineSpacing = 3
         return style
     }
 
@@ -104,38 +106,42 @@ struct TranscriptTextView: NSViewRepresentable {
         let time: (Date?) -> String = { $0.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now" }
 
         for (index, line) in lines.enumerated() {
-            let showsSpeaker = index == 0 || lines[index - 1].speaker?.id != line.speaker?.id
+            let showsSpeaker =
+                index == 0 || lines[index - 1].speaker?.id != line.speaker?.id
+                || line.time.timeIntervalSince(lines[index - 1].time) > 120
             let tag: [NSAttributedString.Key: Any] = [lineKey: index]
 
             if showsSpeaker {
                 var label = tag
-                label[.paragraphStyle] = paragraph(spacingBefore: index == 0 ? 0 : 10)
+                label[.paragraphStyle] = paragraph(spacingBefore: index == 0 ? 0 : 14)
                 result.append(
                     NSAttributedString(
                         string: time(line.time) + "\t",
-                        attributes: label.merging([.font: timeFont, .foregroundColor: NSColor.tertiaryLabelColor]) { $1 }))
+                        attributes: label.merging([.font: timeFont, .foregroundColor: timeColor]) { $1 }))
                 var name = label
                 name[.font] = speakerFont
                 if let speaker = line.speaker {
-                    name[.foregroundColor] = NSColor(speaker.color)
+                    name[.foregroundColor] =
+                        speaker.isMe || speaker.isProvisional
+                        ? NSColor.secondaryLabelColor : NSColor(Theme.color(for: speaker))
                     name[.link] = URL(string: "hobola-speaker:\(speaker.id.uuidString)")
                 } else {
                     name[.foregroundColor] = NSColor.tertiaryLabelColor
                 }
-                result.append(NSAttributedString(string: (line.speaker?.displayName ?? "Unknown") + "\n", attributes: name))
+                result.append(NSAttributedString(string: (line.speaker?.shortName ?? "Unknown") + "\n", attributes: name))
 
                 var text = tag
-                text[.paragraphStyle] = paragraph(spacingBefore: 1)
+                text[.paragraphStyle] = paragraph(spacingBefore: 2)
                 text[.font] = textFont
                 text[.foregroundColor] = NSColor.labelColor
                 result.append(NSAttributedString(string: "\t" + line.text + "\n", attributes: text))
             } else {
                 var row = tag
-                row[.paragraphStyle] = paragraph(spacingBefore: 5)
+                row[.paragraphStyle] = paragraph(spacingBefore: 8)
                 result.append(
                     NSAttributedString(
                         string: time(line.time) + "\t",
-                        attributes: row.merging([.font: timeFont, .foregroundColor: NSColor.tertiaryLabelColor]) { $1 }))
+                        attributes: row.merging([.font: timeFont, .foregroundColor: timeColor]) { $1 }))
                 result.append(
                     NSAttributedString(
                         string: line.text + "\n",
@@ -144,11 +150,11 @@ struct TranscriptTextView: NSViewRepresentable {
         }
 
         if let partialText {
-            let style = paragraph(spacingBefore: 5)
+            let style = paragraph(spacingBefore: 14)
             result.append(
                 NSAttributedString(
                     string: time(nil) + "\t",
-                    attributes: [.font: timeFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: style]))
+                    attributes: [.font: timeFont, .foregroundColor: timeColor, .paragraphStyle: style]))
             result.append(
                 NSAttributedString(
                     string: partialText + "\n",

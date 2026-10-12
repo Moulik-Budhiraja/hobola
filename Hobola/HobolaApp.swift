@@ -39,14 +39,40 @@ enum Entry {
 }
 
 struct HobolaApp: App {
-    @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContentView(model: model)
+            MenuContentView(model: delegate.model)
         } label: {
-            Image(systemName: model.menuBarSymbol)
+            Image(systemName: delegate.model.menuBarSymbol)
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(model: delegate.model)
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+
+    /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin =
+            event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+                == OSType(keyAELaunchedAsLogInItem)
+        if !atLogin {
+            MainWindowController.shared.show(model)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainWindowController.shared.show(model)
+        return false
     }
 }

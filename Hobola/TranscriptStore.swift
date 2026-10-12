@@ -82,7 +82,7 @@ actor TranscriptStore {
         return names.compactMap { Self.dayFormatter.date(from: $0) }.sorted()
     }
 
-    func audioURL(for segment: TranscriptSegment) -> URL {
+    nonisolated func audioURL(for segment: TranscriptSegment) -> URL {
         Self.dayURL(for: segment.start).appendingPathComponent(segment.audioFile)
     }
 
