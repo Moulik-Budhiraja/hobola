@@ -1,0 +1,40 @@
+name: Hobola
+options:
+  bundleIdPrefix: dev.moulik
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: 0.17.7
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: 242F463YCQ
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: Apple Development
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  Hobola:
+    type: application
+    platform: macOS
+    sources:
+      - Hobola
+    dependencies:
+      - package: FluidAudio
+    info:
+      path: Hobola/Info.plist
+      properties:
+        CFBundleDisplayName: Hobola
+        LSUIElement: true
+        NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
+        ENABLE_HARDENED_RUNTIME: NO
+        GENERATE_INFOPLIST_FILE: NO
