@@ -1,6 +1,7 @@
 import SwiftUI
 
-struct PeopleView: View {
+/// Everyone Hobola has heard, for Home's People tab.
+struct PeopleContent: View {
     let model: AppModel
     let library: Library
 
@@ -16,18 +17,13 @@ struct PeopleView: View {
             .sorted { ($0.isMe ? 1 : 0, lastHeard($0)) > ($1.isMe ? 1 : 0, lastHeard($1)) }
         let passing = speakers.filter(\.isProvisional).sorted { lastHeard($0) > lastHeard($1) }
 
-        Page {
-            Text("People")
-                .font(Theme.pageTitle)
-                .tracking(-0.68)
-                .padding(.top, 12)
-
+        VStack(alignment: .leading, spacing: 0) {
             if !unnamed.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Not named yet")
                         .font(Theme.headline)
                     LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: 3),
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: 2),
                         alignment: .leading, spacing: 16
                     ) {
                         ForEach(unnamed) { speaker in
@@ -35,14 +31,13 @@ struct PeopleView: View {
                         }
                     }
                 }
-                .padding(.top, 40)
+                .padding(.bottom, 40)
             }
 
             if !named.isEmpty {
                 PeopleTable(model: model, library: library, speakers: named) {
                     Text("Named").font(Theme.headline)
                 }
-                .padding(.top, 40)
             }
 
             if !passing.isEmpty {
@@ -198,7 +193,6 @@ struct PersonView: View {
     var body: some View {
         let stats = library.people[speaker.id] ?? Library.PersonStats()
         let threads = library.threads.filter { $0.contains(speaker.id) }
-        let firstName = speaker.displayName
 
         Page(showsBack: true, backTitle: navigation.backTitle(library, model)) {
             HStack(alignment: .center, spacing: 16) {
@@ -235,12 +229,9 @@ struct PersonView: View {
             }
             .padding(.top, 12)
 
-            NoteTable(threads: threads, peopleTitle: "Also there", excluding: speaker.id) {
-                Text("Notes with \(firstName)")
-                    .font(Theme.headline)
-                    .foregroundStyle(.primary)
-            }
-            .padding(.top, 40)
+            NoteList(threads: threads, excluding: speaker.id)
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.top, 40)
         }
     }
 

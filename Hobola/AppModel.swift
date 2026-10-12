@@ -306,6 +306,9 @@ final class AppModel {
             .sorted { ($0.number ?? .max, $0.firstSeen) < ($1.number ?? .max, $1.firstSeen) }
     }
 
+    /// The speaker marked as the owner.
+    var owner: SpeakerProfile? { activeSpeakers.first(where: \.isMe) }
+
     func rename(_ id: UUID, to name: String) {
         Task { await registry?.rename(id, to: name) }
     }

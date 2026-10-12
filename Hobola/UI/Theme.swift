@@ -119,6 +119,7 @@ struct Avatar: View {
         switch size {
         case ..<23: 10
         case ..<30: 11
+        case ..<40: 13
         default: 22
         }
     }

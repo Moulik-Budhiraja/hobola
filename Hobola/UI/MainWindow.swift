@@ -71,8 +71,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 }
 
 enum Route: Hashable {
-    case notes
+    /// Home with its Notes tab.
+    case home
+    /// Home with its People tab.
     case people
+    /// The "My notes" space.
+    case space
     case review
     case note(Int)
     case person(UUID)
@@ -81,7 +85,7 @@ enum Route: Hashable {
     var parent: Route {
         switch self {
         case .person: .people
-        default: .notes
+        default: .home
         }
     }
 }
@@ -89,10 +93,10 @@ enum Route: Hashable {
 @MainActor
 @Observable
 final class Navigation {
-    private(set) var path: [Route] = [.notes]
+    private(set) var path: [Route] = [.home]
     var query = ""
 
-    var current: Route { path.last ?? .notes }
+    var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
 
     /// From the sidebar: starts over.
@@ -136,6 +140,7 @@ struct MainView: View {
                 let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"]?.split(separator: ":").map(String.init)
                 switch route?.first {
                 case "people": navigation.select(.people)
+                case "space": navigation.select(.space)
                 case "review": navigation.select(.review)
                 case "note": route.flatMap { Int($0.last ?? "") }.map { navigation.select(.note($0)) }
                 case "person": route.flatMap { UUID(uuidString: $0.last ?? "") }.map { navigation.select(.person($0)) }
@@ -156,13 +161,16 @@ struct MainView: View {
     @ViewBuilder
     private func detail(_ library: Library) -> some View {
         if !navigation.query.isEmpty {
-            NotesListView(model: model, threads: search(library, navigation.query))
+            Page(centered: true) {
+                NoteList(threads: search(library, navigation.query))
+                    .padding(.top, 48)
+            }
         } else {
             switch navigation.current {
-            case .notes:
-                NotesListView(model: model, threads: library.threads)
-            case .people:
-                PeopleView(model: model, library: library)
+            case .home, .people:
+                HomeView(model: model, library: library)
+            case .space:
+                SpaceView(model: model, library: library)
             case .review:
                 ReviewView(model: model, library: library)
             case .note(let id):
@@ -170,13 +178,13 @@ struct MainView: View {
                     NoteView(model: model, library: library, thread: thread)
                         .id(id)
                 } else {
-                    NotesListView(model: model, threads: library.threads)
+                    HomeView(model: model, library: library)
                 }
             case .person(let id):
                 if let speaker = model.speaker(for: id) {
                     PersonView(model: model, library: library, speaker: speaker)
                 } else {
-                    PeopleView(model: model, library: library)
+                    HomeView(model: model, library: library)
                 }
             }
         }
@@ -210,15 +218,10 @@ private struct Sidebar: View {
             Color.clear.frame(height: 52)
             searchField
             VStack(spacing: 2) {
-                SidebarRow(title: "All notes", selected: isSelected(.notes)) {
-                    icon("note.text", selected: isSelected(.notes))
+                SidebarRow(title: "Home", selected: isSelected(.home)) {
+                    icon("house", selected: isSelected(.home))
                 } action: {
-                    navigation.select(.notes)
-                }
-                SidebarRow(title: "People", selected: isSelected(.people)) {
-                    icon("person.2", selected: isSelected(.people))
-                } action: {
-                    navigation.select(.people)
+                    navigation.select(.home)
                 }
                 SidebarRow(
                     title: "To review", trailing: library.reviews.isEmpty ? nil : "\(library.reviews.count)",
@@ -231,31 +234,32 @@ private struct Sidebar: View {
             }
             .padding(.top, 16)
 
-            if !library.threads.isEmpty {
-                Text("Notes")
-                    .font(Theme.captionBold)
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 24)
-                    .padding(.bottom, 4)
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(library.threads) { thread in
-                            SidebarRow(title: thread.title, selected: isSelected(.note(thread.id))) {
-                                if thread.isLive {
-                                    Circle().fill(Theme.live).frame(width: 6, height: 6)
-                                }
-                            } action: {
-                                navigation.select(.note(thread.id))
-                            }
-                        }
-                    }
+            Text("Spaces")
+                .font(Theme.captionBold)
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 8)
+                .padding(.top, 24)
+                .padding(.bottom, 4)
+            VStack(spacing: 2) {
+                SidebarRow(title: "My notes", trailing: "\(library.threads.count)", selected: isSelected(.space)) {
+                    icon("lock", selected: isSelected(.space))
+                } action: {
+                    navigation.select(.space)
                 }
-                .scrollIndicators(.never)
+                // Folders aren't built yet.
+                SidebarRow(title: "New folder", selected: false) {
+                    icon("folder.badge.plus", selected: false)
+                } action: {}
+                .padding(.leading, 12)
+                .disabled(true)
+                .foregroundStyle(.tertiary)
             }
 
             Spacer(minLength: 12)
             status
+            Theme.separator.frame(height: 1)
+                .padding(.vertical, 8)
+            account
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 12)
@@ -275,8 +279,7 @@ private struct Sidebar: View {
     private func isSelected(_ route: Route) -> Bool {
         guard navigation.query.isEmpty else { return false }
         switch (navigation.current, route) {
-        case (.person, .people): return true
-        case (.note(let id), .notes): return !library.threads.contains { $0.id == id }
+        case (.people, .home), (.person, .home): return true
         default: return navigation.current == route
         }
     }
@@ -310,6 +313,24 @@ private struct Sidebar: View {
         .padding(.horizontal, 8)
         .frame(height: 28)
         .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    /// Whose notes these are. Switching accounts isn't built yet.
+    private var account: some View {
+        HStack(spacing: 8) {
+            Text(String(model.owner?.initial ?? "M"))
+                .font(Theme.captionBold)
+                .frame(width: 22, height: 22)
+                .background(Theme.windowBackground, in: RoundedRectangle(cornerRadius: 6))
+            Text(model.owner?.name ?? "Me")
+                .font(Theme.headline)
+            Spacer()
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.quaternary)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 32)
     }
 
     private var status: some View {
@@ -378,6 +399,8 @@ private struct SidebarRow<Leading: View>: View {
 struct Page<Content: View>: View {
     var showsBack = false
     var backTitle = ""
+    /// A centred reading column, for Home and spaces.
+    var centered = false
     @ViewBuilder let content: () -> Content
 
     @Environment(Navigation.self) private var navigation
@@ -392,6 +415,8 @@ struct Page<Content: View>: View {
                 }
                 .frame(height: 52)
                 content()
+                    .frame(maxWidth: centered ? 720 : .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
             }
             .padding(.horizontal, 48)
             .padding(.bottom, 48)
@@ -424,8 +449,8 @@ extension Navigation {
     /// The back link's label: where it goes.
     func backTitle(_ library: Library, _ model: AppModel) -> String {
         switch previous {
-        case .notes: "All notes"
-        case .people: "People"
+        case .home, .people: "Home"
+        case .space: "My notes"
         case .review: "To review"
         case .note(let id): library.thread(id)?.title ?? "All notes"
         case .person(let id): model.speaker(for: id)?.displayName ?? "People"
