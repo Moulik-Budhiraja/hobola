@@ -34,7 +34,7 @@ struct SpaceView: View {
     let library: Library
 
     var body: some View {
-        let people = Set(library.threads.flatMap(\.others).compactMap { $0?.id }).count
+        let people = Set(library.threads.flatMap(\.people).compactMap { $0?.isMe == false ? $0?.id : nil }).count
         Page(centered: true) {
             VStack(spacing: 8) {
                 Text(String(model.owner?.initial ?? "M"))
@@ -120,7 +120,7 @@ private struct NoteRow: View {
     @State private var isHovering = false
 
     var body: some View {
-        let people = thread.others.filter { excluding == nil || $0?.id != excluding }
+        let people = thread.people.filter { excluding == nil || $0?.id != excluding }
         Button {
             navigation.push(.note(thread.id))
         } label: {

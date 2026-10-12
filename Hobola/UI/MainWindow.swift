@@ -50,9 +50,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        // An empty unified toolbar makes the 52 pt title bar the sidebar starts under.
-        window.toolbar = NSToolbar(identifier: "main")
-        window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
