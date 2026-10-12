@@ -111,17 +111,6 @@ struct MenuContentView: View {
 
 // MARK: - Transcript
 
-/// One speaker's words within a saved segment, flattened for display.
-private struct TranscriptLine: Identifiable {
-    let id: String
-    let segmentId: UUID
-    let turnIndex: Int
-    let time: Date
-    /// The speaker after following merges.
-    let speakerId: UUID?
-    let text: String
-}
-
 struct TranscriptView: View {
     let model: AppModel
 
@@ -130,15 +119,14 @@ struct TranscriptView: View {
             guard let turns = segment.turns, !turns.isEmpty else {
                 return [
                     TranscriptLine(
-                        id: segment.id.uuidString, segmentId: segment.id, turnIndex: 0,
-                        time: segment.start, speakerId: nil, text: segment.text)
+                        segmentId: segment.id, turnIndex: 0, time: segment.start, speaker: nil, text: segment.text)
                 ]
             }
             return turns.enumerated().map { index, turn in
                 TranscriptLine(
-                    id: "\(segment.id.uuidString)-\(index)", segmentId: segment.id, turnIndex: index,
+                    segmentId: segment.id, turnIndex: index,
                     time: segment.start.addingTimeInterval(turn.start),
-                    speakerId: model.speaker(for: turn.speakerId)?.id,
+                    speaker: model.speaker(for: turn.speakerId),
                     text: turn.text)
             }
         }
@@ -151,123 +139,20 @@ struct TranscriptView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                            LineRow(
-                                line: line,
-                                showsSpeaker: index == 0 || lines[index - 1].speakerId != line.speakerId,
-                                model: model)
-                        }
-                        if let partialText = model.partialText {
-                            PartialRow(text: partialText)
-                        }
-                        Color.clear.frame(height: 1).id(bottomID)
-                    }
-                    .padding(14)
-                }
-                .defaultScrollAnchor(.bottom)
-                .onAppear {
-                    // The AppKit rows only know their height after the first
-                    // layout pass, so scroll again once that has happened.
-                    proxy.scrollTo(bottomID, anchor: .bottom)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        proxy.scrollTo(bottomID, anchor: .bottom)
-                    }
-                }
-                .onChange(of: model.segments.count) { proxy.scrollTo(bottomID, anchor: .bottom) }
-                .onChange(of: model.partialText) { proxy.scrollTo(bottomID, anchor: .bottom) }
-            }
-        }
-    }
-
-    private let bottomID = "bottom"
-}
-
-private struct TimeLabel: View {
-    let time: Date?
-
-    var body: some View {
-        Text(time.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now")
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(.tertiary)
-            .frame(width: 58, alignment: .leading)
-    }
-}
-
-private struct PartialRow: View {
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            TimeLabel(time: nil)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            TranscriptTextView(
+                lines: lines,
+                partialText: model.partialText,
+                menu: { line, editSpeaker in lineMenu(line: line, model: model, editSpeaker: editSpeaker) },
+                editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) })
         }
     }
 }
 
-private struct LineRow: View {
-    let line: TranscriptLine
-    let showsSpeaker: Bool
-    let model: AppModel
-    @State private var isEditingSpeaker = false
-
-    private var speaker: SpeakerProfile? { model.speaker(for: line.speakerId) }
-
-    var body: some View {
-        // Top alignment because the AppKit text view has no baseline for SwiftUI.
-        // The padding lines the 11 pt time up with the speaker label or the 13 pt text.
-        HStack(alignment: .top, spacing: 10) {
-            TimeLabel(time: line.time)
-                .padding(.top, showsSpeaker ? 4 : 2)
-            VStack(alignment: .leading, spacing: 2) {
-                if showsSpeaker {
-                    speakerLabel.padding(.top, 4)
-                }
-                SelectableLineText(text: line.text) {
-                    lineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .popover(isPresented: $isEditingSpeaker, arrowEdge: .trailing) {
-            if let speaker {
-                SpeakerEditor(speaker: speaker, model: model)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var speakerLabel: some View {
-        if let speaker {
-            Button {
-                isEditingSpeaker = true
-            } label: {
-                Text(speaker.displayName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(speaker.color)
-            }
-            .buttonStyle(.plain)
-        } else {
-            Text("Unknown")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        }
-    }
-}
-
-/// Actions for one transcript line: move it to another speaker, or edit the
-/// speaker it belongs to.
 /// The right-click menu for one transcript line: move the line to another
 /// speaker, or edit the speaker it belongs to.
 @MainActor
-private func lineMenu(
-    line: TranscriptLine, speaker: SpeakerProfile?, model: AppModel, editSpeaker: @escaping () -> Void
-) -> NSMenu {
+private func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -> Void) -> NSMenu {
+    let speaker = line.speaker
     let menu = NSMenu()
     let speakers = model.activeSpeakers.filter { !$0.isProvisional }
 
