@@ -14,7 +14,7 @@ We use FluidAudio for the whole audio pipeline. It is a Swift library that runs 
 
 - Silero VAD for speech detection
 - Parakeet for transcription
-- a CoreML port of pyannote for diarization
+- Sortformer for diarization, run once per utterance so quick back-and-forth and overlapping speech get separated
 - speaker embeddings for matching voices across conversations
 
 The transcriber outputs words with timestamps and the diarizer outputs time ranges per voice. Each word goes to the voice that was speaking at its timestamp. FluidAudio is Apache 2.0, and we use v0.17.7 with the Parakeet Ultra model.

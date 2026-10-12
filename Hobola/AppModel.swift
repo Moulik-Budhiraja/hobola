@@ -111,7 +111,10 @@ final class AppModel {
             let asr = AsrManager()
             try await asr.loadModels(models)
 
-            let registry = SpeakerRegistry(models: try await DiarizerModels.downloadIfNeeded())
+            let sortformer = OfflineSortformerDiarizer()
+            try await sortformer.initializeFromHuggingFace()
+            let registry = SpeakerRegistry(
+                sortformer: sortformer, embeddingModels: try await DiarizerModels.downloadIfNeeded())
             await registry.setOnChange { profiles in
                 Task { @MainActor [weak self] in
                     self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
@@ -281,7 +284,7 @@ final class AppModel {
             }
 
             turns[turnIndex] = SpeakerTurn(
-                speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text)
+                speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text, isManual: true)
             do {
                 try await store.updateTurns([segmentId: turns], on: segment.start)
             } catch {

@@ -17,6 +17,9 @@ struct SpeakerTurn: Codable, Hashable {
     let start: TimeInterval
     let end: TimeInterval
     let text: String
+    /// Set when the user assigned this line's speaker, so re-running speaker
+    /// detection keeps it.
+    var isManual: Bool? = nil
 }
 
 enum TranscriberEvent {
@@ -169,7 +172,8 @@ actor Transcriber {
         }
 
         func speaker(at time: TimeInterval) -> UUID? {
-            if let span = spans.first(where: { $0.start <= time && time <= $0.end }) {
+            // When people talk over each other, the more active voice gets the word.
+            if let span = spans.filter({ $0.start <= time && time <= $0.end }).max(by: { $0.activity < $1.activity }) {
                 return span.speakerId
             }
             return spans.min {
@@ -177,10 +181,17 @@ actor Transcriber {
             }?.speakerId
         }
 
+        var ids = words.map { speaker(at: ($0.startTime + $0.endTime) / 2) }
+        // Overlapping speech makes single words flip to the other voice and back
+        // mid-sentence. A lone word between two runs of the same speaker stays
+        // with that speaker; real interjections are longer than one word.
+        for index in ids.indices.dropFirst().dropLast() where ids[index - 1] == ids[index + 1] {
+            ids[index] = ids[index - 1]
+        }
+
         var turns: [SpeakerTurn] = []
         var current: (speakerId: UUID?, start: TimeInterval, end: TimeInterval, words: [String])?
-        for word in words {
-            let id = speaker(at: (word.startTime + word.endTime) / 2)
+        for (word, id) in zip(words, ids) {
             if let run = current, run.speakerId == id {
                 current = (id, run.start, word.endTime, run.words + [word.word])
             } else {

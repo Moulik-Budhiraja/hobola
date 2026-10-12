@@ -32,11 +32,14 @@ struct SpeakerSpan {
     let speakerId: UUID?
     let start: TimeInterval
     let end: TimeInterval
+    /// How strongly this speaker is active in the span. Decides who gets a
+    /// word when two people talk over each other.
+    let activity: Float
 }
 
-/// Owns the diarizer and the global speaker list. Each utterance is diarized on
-/// its own, then every local voice is matched against the saved profiles by
-/// cosine distance between voice embeddings.
+/// Owns the diarizer and the global speaker list. Sortformer finds who spoke
+/// when inside each utterance, then every voice it finds is embedded from its
+/// own audio and matched against the saved profiles by cosine distance.
 actor SpeakerRegistry {
     /// Below this cosine distance a voice is the same speaker. On real recordings
     /// the same person's clips were 0.3 to 0.45 apart and different people about
@@ -46,8 +49,9 @@ actor SpeakerRegistry {
     /// Below this distance (and with enough speech) the match also refines the centroid.
     private static let updateThreshold: Float = 0.3
     private static let minUpdateSeconds: Double = 2
-    /// Voices inside one utterance closer than this are the same person.
-    private static let sameVoiceThreshold: Float = 0.5
+    /// Sortformer voices with less speech than this in an utterance are
+    /// usually a blip inside someone else's speech, so they are ignored.
+    private static let minVoiceSeconds: Double = 0.4
     /// Shorter voices can match an existing speaker but never create a new one.
     private static let minNewSpeakerSeconds: Double = 3
     /// The embedding model takes at most a 10 s window.
@@ -59,6 +63,11 @@ actor SpeakerRegistry {
 
     static let fileURL = TranscriptStore.dataURL.appendingPathComponent("speakers.json")
 
+    /// Who spoke when. One pass covers a whole utterance (up to ~30 s), and it
+    /// separates quick back-and-forth and overlapping speech far better than
+    /// the pyannote diarizer, which works in 10 s windows.
+    private let sortformer: OfflineSortformerDiarizer
+    /// Only used to embed voices (WeSpeaker), not to diarize.
     private let diarizer: DiarizerManager
     private var profiles: [UUID: SpeakerProfile] = [:]
     private var nextNumber = 1
@@ -66,10 +75,10 @@ actor SpeakerRegistry {
     /// Called with the full profile list after every change.
     private var onChange: (@Sendable ([SpeakerProfile]) -> Void)?
 
-    init(models: DiarizerModels) {
-        // Segments down to 0.5 s so quick replies get their own speaker.
-        let diarizer = DiarizerManager(config: DiarizerConfig(minSpeechDuration: 0.5))
-        diarizer.initialize(models: models)
+    init(sortformer: OfflineSortformerDiarizer, embeddingModels: DiarizerModels) {
+        self.sortformer = sortformer
+        let diarizer = DiarizerManager()
+        diarizer.initialize(models: embeddingModels)
         self.diarizer = diarizer
 
         if let stored = Self.loadStored() {
@@ -89,78 +98,51 @@ actor SpeakerRegistry {
     // MARK: - Identification
 
     func identify(_ samples: [Float], at date: Date) -> [SpeakerSpan] {
-        diarizer.speakerManager.reset()
-        guard let result = try? diarizer.performCompleteDiarization(samples) else { return [] }
-
-        // The diarizer gives every voice in each 10 s chunk its own embedding, then
-        // clusters them with a loose threshold that merges different people talking
-        // back and forth. Skip that clustering: segments that share an embedding are
-        // one voice in one chunk.
-        var grouped: [[Float]: [TimedSpeakerSegment]] = [:]
-        for segment in result.segments where segment.embedding.count == SpeakerManager.embeddingSize {
-            grouped[segment.embedding, default: []].append(segment)
-        }
-        var voices = grouped.map { chunkEmbedding, segments in
-            Voice(segments: segments, embedding: voiceEmbedding(segments, in: samples) ?? normalized(chunkEmbedding))
-        }
-        combineSameVoices(&voices, in: samples)
+        guard let timeline = try? sortformer.processComplete(samples) else { return [] }
+        let voices = timeline.speakers.values
+            .map { $0.finalizedSegments.map { (start: Double($0.startTime), end: Double($0.endTime), activity: $0.activity) } }
+            .filter { segments in segments.reduce(0) { $0 + $1.end - $1.start } >= Self.minVoiceSeconds }
 
         var spans: [SpeakerSpan] = []
-        for voice in voices {
-            let id = match(voice.embedding, seconds: voice.seconds, at: date)
-            spans += voice.segments.map {
-                SpeakerSpan(
-                    speakerId: id, start: TimeInterval($0.startTimeSeconds), end: TimeInterval($0.endTimeSeconds))
-            }
+        for (index, segments) in voices.enumerated() {
+            let others = voices.enumerated().filter { $0.offset != index }.flatMap(\.element)
+            let seconds = segments.reduce(0) { $0 + $1.end - $1.start }
+            let id = embedding(for: Self.soloAudio(segments, excluding: others, in: samples))
+                .flatMap { match($0, seconds: seconds, at: date) }
+            spans += segments.map { SpeakerSpan(speakerId: id, start: $0.start, end: $0.end, activity: $0.activity) }
         }
         save()
         return spans.sorted { $0.start < $1.start }
     }
 
-    private struct Voice {
-        var segments: [TimedSpeakerSegment]
-        var embedding: [Float]
+    /// The audio where this voice talks and nobody else does, so overlapping
+    /// speech does not blur its embedding. Falls back to all of its audio when
+    /// it never talks alone.
+    private static func soloAudio(
+        _ segments: [(start: Double, end: Double, activity: Float)],
+        excluding others: [(start: Double, end: Double, activity: Float)],
+        in samples: [Float]
+    ) -> [Float] {
+        func audio(_ start: Double, _ end: Double) -> ArraySlice<Float> {
+            let rate = Double(VadManager.sampleRate)
+            let lower = min(max(Int(start * rate), 0), samples.count)
+            let upper = min(max(Int(end * rate), lower), samples.count)
+            return samples[lower..<upper]
+        }
 
-        var seconds: Double { segments.reduce(0) { $0 + Double($1.durationSeconds) } }
-    }
-
-    /// The same person shows up as separate voices on each side of a 10 s chunk
-    /// boundary. Repeatedly joins the two closest voices while they are close
-    /// enough, re-embedding the joined audio each time.
-    private func combineSameVoices(_ voices: inout [Voice], in samples: [Float]) {
-        while voices.count > 1 {
-            var closest: (i: Int, j: Int, distance: Float)?
-            for i in voices.indices {
-                for j in voices.indices where j > i {
-                    let distance = SpeakerUtilities.cosineDistance(voices[i].embedding, voices[j].embedding)
-                    if distance < (closest?.distance ?? .infinity) { closest = (i, j, distance) }
-                }
+        var solo: [Float] = []
+        var all: [Float] = []
+        for segment in segments {
+            all += audio(segment.start, segment.end)
+            // Split the segment around any overlap with other voices.
+            var cursor = segment.start
+            for other in others.sorted(by: { $0.start < $1.start }) where other.end > cursor && other.start < segment.end {
+                if other.start > cursor { solo += audio(cursor, other.start) }
+                cursor = max(cursor, other.end)
             }
-            guard let (i, j, distance) = closest, distance < Self.sameVoiceThreshold else { return }
-            let segments = voices[i].segments + voices[j].segments
-            let embedding = voiceEmbedding(segments, in: samples) ?? voices[i].embedding
-            voices[i] = Voice(segments: segments, embedding: embedding)
-            voices.remove(at: j)
+            if cursor < segment.end { solo += audio(cursor, segment.end) }
         }
-    }
-
-    /// The chunk embeddings come from masking a 10 s window that other people also
-    /// talk in, which makes them noisy. Re-embedding just this voice's audio (up to
-    /// 10 s, longest segments first) gives a much cleaner signature.
-    private func voiceEmbedding(_ segments: [TimedSpeakerSegment], in samples: [Float]) -> [Float]? {
-        let sampleRate = Float(VadManager.sampleRate)
-        var clip: [Float] = []
-        for segment in segments.sorted(by: { $0.durationSeconds > $1.durationSeconds }) {
-            let lower = max(Int(segment.startTimeSeconds * sampleRate), 0)
-            let upper = min(Int(segment.endTimeSeconds * sampleRate), samples.count)
-            guard lower < upper else { continue }
-            clip += samples[lower..<upper].prefix(Self.maxEmbeddingSamples - clip.count)
-            if clip.count >= Self.maxEmbeddingSamples { break }
-        }
-        guard clip.count >= VadManager.sampleRate / 2,
-            let embedding = try? diarizer.extractSpeakerEmbedding(from: clip)
-        else { return nil }
-        return normalized(embedding)
+        return solo.count >= VadManager.sampleRate / 2 ? solo : all
     }
 
     /// Returns the matching speaker, a new provisional speaker, or nil when the
