@@ -168,7 +168,14 @@ struct TranscriptView: View {
                     .padding(14)
                 }
                 .defaultScrollAnchor(.bottom)
-                .onAppear { proxy.scrollTo(bottomID, anchor: .bottom) }
+                .onAppear {
+                    // The AppKit rows only know their height after the first
+                    // layout pass, so scroll again once that has happened.
+                    proxy.scrollTo(bottomID, anchor: .bottom)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        proxy.scrollTo(bottomID, anchor: .bottom)
+                    }
+                }
                 .onChange(of: model.segments.count) { proxy.scrollTo(bottomID, anchor: .bottom) }
                 .onChange(of: model.partialText) { proxy.scrollTo(bottomID, anchor: .bottom) }
             }

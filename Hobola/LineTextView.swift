@@ -18,7 +18,11 @@ struct SelectableLineText: NSViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
-        view.font = .systemFont(ofSize: 13)
+        // SwiftUI sets the frame. A text view that also resizes itself to fit
+        // its text fights that layout.
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.font = Self.font
         view.textColor = .labelColor
         return view
     }
@@ -30,13 +34,19 @@ struct SelectableLineText: NSViewRepresentable {
         view.makeMenu = menu
     }
 
+    /// Measures the text without touching the view. Changing the view's text
+    /// container here resizes it, which makes SwiftUI ask for the size again,
+    /// and that loop pinned the main thread.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: LineTextView, context: Context) -> CGSize? {
-        guard let container = view.textContainer, let layoutManager = view.layoutManager else { return nil }
-        let width = proposal.width ?? 300
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layoutManager.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layoutManager.usedRect(for: container).height))
+        let proposedWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let bounds = (text as NSString).boundingRect(
+            with: NSSize(width: proposedWidth ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: Self.font])
+        return CGSize(width: proposedWidth ?? ceil(bounds.width), height: ceil(bounds.height))
     }
+
+    static let font = NSFont.systemFont(ofSize: 13)
 }
 
 final class LineTextView: NSTextView {
