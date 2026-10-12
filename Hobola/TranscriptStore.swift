@@ -9,6 +9,8 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     let confidence: Float
     /// Path of the segment's audio, relative to the day folder.
     let audioFile: String
+    /// Who said what. Missing on segments recorded before speaker detection existed.
+    var turns: [SpeakerTurn]?
 }
 
 /// Saves each utterance as an .m4a plus one line in that day's transcript.jsonl:
@@ -16,10 +18,16 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
 ///     Recordings/2026-10-12/transcript.jsonl
 ///     Recordings/2026-10-12/audio/143205-<id>.m4a
 actor TranscriptStore {
-    static let rootURL: URL = {
+    /// Everything Hobola saves. `HOBOLA_DATA_DIR` overrides it, which keeps test runs out of real data.
+    static let dataURL: URL = {
+        if let override = ProcessInfo.processInfo.environment["HOBOLA_DATA_DIR"] {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("Hobola/Recordings", isDirectory: true)
+        return support.appendingPathComponent("Hobola", isDirectory: true)
     }()
+
+    static let rootURL = dataURL.appendingPathComponent("Recordings", isDirectory: true)
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -53,7 +61,7 @@ actor TranscriptStore {
 
         let segment = TranscriptSegment(
             id: id, start: utterance.start, end: utterance.end, text: utterance.text,
-            confidence: utterance.confidence, audioFile: audioName)
+            confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
         return segment
     }
@@ -66,6 +74,36 @@ actor TranscriptStore {
         return text.split(separator: "\n").compactMap { line in
             try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8))
         }
+    }
+
+    /// Every day that has a transcript, oldest first.
+    func days() -> [Date] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.rootURL.path)) ?? []
+        return names.compactMap { Self.dayFormatter.date(from: $0) }.sorted()
+    }
+
+    func audioURL(for segment: TranscriptSegment) -> URL {
+        Self.dayURL(for: segment.start).appendingPathComponent(segment.audioFile)
+    }
+
+    /// Rewrites one day's transcript with new speaker turns for the given segments.
+    func updateTurns(_ turns: [UUID: [SpeakerTurn]], on day: Date) throws {
+        guard !turns.isEmpty else { return }
+        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var output = Data()
+        for line in text.split(separator: "\n") {
+            if var segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)),
+                let newTurns = turns[segment.id]
+            {
+                segment.turns = newTurns
+                output.append(try encoder.encode(segment))
+            } else {
+                output.append(Data(line.utf8))
+            }
+            output.append(0x0A)
+        }
+        try output.write(to: url, options: .atomic)
     }
 
     private func append(_ segment: TranscriptSegment, to url: URL) throws {

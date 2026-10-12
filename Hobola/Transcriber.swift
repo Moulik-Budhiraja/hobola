@@ -8,6 +8,15 @@ struct Utterance {
     let samples: [Float]
     let text: String
     let confidence: Float
+    let turns: [SpeakerTurn]
+}
+
+/// Part of an utterance spoken by one speaker. Times are seconds from the utterance start.
+struct SpeakerTurn: Codable, Hashable {
+    let speakerId: UUID?
+    let start: TimeInterval
+    let end: TimeInterval
+    let text: String
 }
 
 enum TranscriberEvent {
@@ -36,6 +45,7 @@ actor Transcriber {
 
     private let vad: VadManager
     private let asr: AsrManager
+    private let speakers: SpeakerRegistry
     private let segmentation = VadSegmentationConfig(
         minSpeechDuration: 0.25, minSilenceDuration: 0.8, speechPadding: 0.2)
 
@@ -47,9 +57,10 @@ actor Transcriber {
     private var speechStart: Int?
     private var lastPartialAt = 0
 
-    init(vad: VadManager, asr: AsrManager) async {
+    init(vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry) async {
         self.vad = vad
         self.asr = asr
+        self.speakers = speakers
         self.vadState = await vad.makeStreamState()
     }
 
@@ -122,12 +133,71 @@ actor Transcriber {
         guard let result = await transcribe(samples) else { return [] }
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
+
+        let startDate = date(at: start)
         return [
             .utterance(
                 Utterance(
-                    start: date(at: start), end: date(at: end), samples: samples,
-                    text: text, confidence: result.confidence))
+                    start: startDate, end: date(at: end), samples: samples,
+                    text: text, confidence: result.confidence,
+                    turns: await speakerTurns(for: samples, result: result, at: startDate)))
         ]
+    }
+
+    /// Transcribes and labels speakers in audio that was recorded earlier.
+    func speakerTurns(for samples: [Float], at date: Date) async -> [SpeakerTurn]? {
+        guard let result = await transcribe(samples) else { return nil }
+        return await speakerTurns(for: samples, result: result, at: date)
+    }
+
+    private func speakerTurns(for samples: [Float], result: ASRResult, at date: Date) async -> [SpeakerTurn] {
+        let spans = await speakers.identify(samples, at: date)
+        let words = buildWordTimings(from: result.tokenTimings ?? [])
+        let duration = Double(samples.count) / Double(Self.sampleRate)
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.turns(words: words, spans: spans, text: text, duration: duration)
+    }
+
+    /// Gives each word the speaker whose span contains its midpoint (or the
+    /// nearest span), then joins runs of words by the same speaker.
+    static func turns(
+        words: [WordTiming], spans: [SpeakerSpan], text: String, duration: TimeInterval
+    ) -> [SpeakerTurn] {
+        guard !words.isEmpty else {
+            let longest = spans.max { ($0.end - $0.start) < ($1.end - $1.start) }
+            return [SpeakerTurn(speakerId: longest?.speakerId, start: 0, end: duration, text: text)]
+        }
+
+        func speaker(at time: TimeInterval) -> UUID? {
+            if let span = spans.first(where: { $0.start <= time && time <= $0.end }) {
+                return span.speakerId
+            }
+            return spans.min {
+                min(abs($0.start - time), abs($0.end - time)) < min(abs($1.start - time), abs($1.end - time))
+            }?.speakerId
+        }
+
+        var turns: [SpeakerTurn] = []
+        var current: (speakerId: UUID?, start: TimeInterval, end: TimeInterval, words: [String])?
+        for word in words {
+            let id = speaker(at: (word.startTime + word.endTime) / 2)
+            if let run = current, run.speakerId == id {
+                current = (id, run.start, word.endTime, run.words + [word.word])
+            } else {
+                if let run = current {
+                    turns.append(SpeakerTurn(
+                        speakerId: run.speakerId, start: run.start, end: run.end,
+                        text: run.words.joined(separator: " ")))
+                }
+                current = (id, word.startTime, word.endTime, [word.word])
+            }
+        }
+        if let run = current {
+            turns.append(SpeakerTurn(
+                speakerId: run.speakerId, start: run.start, end: run.end,
+                text: run.words.joined(separator: " ")))
+        }
+        return turns
     }
 
     private func transcribe(_ samples: [Float]) async -> ASRResult? {

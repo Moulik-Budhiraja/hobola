@@ -1,0 +1,253 @@
+import FluidAudio
+import Foundation
+
+/// A voice Hobola has heard. Profiles start provisional (no number) and get a
+/// permanent "Speaker N" number once they have spoken enough or been named.
+struct SpeakerProfile: Codable, Identifiable, Hashable {
+    let id: UUID
+    var number: Int?
+    var name: String?
+    var isMe: Bool
+    /// L2-normalized mean of the voice embeddings matched to this speaker.
+    var centroid: [Float]
+    var speechSeconds: Double
+    var firstSeen: Date
+    var lastSeen: Date
+    /// Set when this speaker was merged into another. Old transcript lines
+    /// still point at this id, so the profile stays as a redirect.
+    var mergedInto: UUID?
+
+    var isProvisional: Bool { number == nil }
+
+    var displayName: String {
+        if let name, !name.isEmpty { return name }
+        if isMe { return "Me" }
+        if let number { return "Speaker \(number)" }
+        return "Unknown voice"
+    }
+}
+
+/// Who spoke when inside one utterance, in seconds from the utterance start.
+struct SpeakerSpan {
+    let speakerId: UUID?
+    let start: TimeInterval
+    let end: TimeInterval
+}
+
+/// Owns the diarizer and the global speaker list. Each utterance is diarized on
+/// its own, then every local voice is matched against the saved profiles by
+/// cosine distance between voice embeddings.
+actor SpeakerRegistry {
+    /// Below this cosine distance a voice is the same speaker. This errs toward
+    /// splitting one person into two profiles, which a merge fixes, over mixing
+    /// two people into one profile.
+    private static let matchThreshold: Float = 0.4
+    /// Below this distance (and with enough speech) the match also refines the centroid.
+    private static let updateThreshold: Float = 0.3
+    private static let minUpdateSeconds: Double = 2
+    /// Shorter voices can match an existing speaker but never create a new one.
+    private static let minNewSpeakerSeconds: Double = 1.5
+    /// The embedding model takes at most a 10 s window.
+    private static let maxEmbeddingSamples = 10 * VadManager.sampleRate
+    /// A provisional speaker gets a number after this much total speech.
+    private static let promotionSeconds: Double = 30
+    /// Provisional speakers not heard for this long are deleted.
+    private static let provisionalLifetime: TimeInterval = 14 * 24 * 3600
+
+    static let fileURL = TranscriptStore.dataURL.appendingPathComponent("speakers.json")
+
+    private let diarizer: DiarizerManager
+    private var profiles: [UUID: SpeakerProfile] = [:]
+    private var nextNumber = 1
+
+    /// Called with the full profile list after every change.
+    private var onChange: (@Sendable ([SpeakerProfile]) -> Void)?
+
+    init(models: DiarizerModels) {
+        // Segments down to 0.5 s so quick replies get their own speaker.
+        let diarizer = DiarizerManager(config: DiarizerConfig(minSpeechDuration: 0.5))
+        diarizer.initialize(models: models)
+        self.diarizer = diarizer
+
+        if let stored = Self.loadStored() {
+            nextNumber = stored.nextNumber
+            profiles = Dictionary(uniqueKeysWithValues: stored.profiles.map { ($0.id, $0) })
+        }
+        // Drop provisional voices nobody has heard in a while, e.g. strangers in a café.
+        let cutoff = Date().addingTimeInterval(-Self.provisionalLifetime)
+        profiles = profiles.filter { !($1.isProvisional && $1.mergedInto == nil && $1.lastSeen < cutoff) }
+    }
+
+    func setOnChange(_ handler: @escaping @Sendable ([SpeakerProfile]) -> Void) {
+        onChange = handler
+        handler(Array(profiles.values))
+    }
+
+    // MARK: - Identification
+
+    func identify(_ samples: [Float], at date: Date) -> [SpeakerSpan] {
+        diarizer.speakerManager.reset()
+        guard let result = try? diarizer.performCompleteDiarization(samples) else { return [] }
+
+        // The diarizer gives every voice in each 10 s chunk its own embedding, then
+        // clusters them with a loose threshold that merges different people talking
+        // back and forth. Skip that clustering: segments that share an embedding are
+        // one voice, and each voice is matched against the saved profiles directly.
+        var voices: [[Float]: [TimedSpeakerSegment]] = [:]
+        for segment in result.segments where segment.embedding.count == SpeakerManager.embeddingSize {
+            voices[segment.embedding, default: []].append(segment)
+        }
+
+        var speakerIds: [[Float]: UUID] = [:]
+        for (chunkEmbedding, segments) in voices {
+            let seconds = segments.reduce(0) { $0 + Double($1.durationSeconds) }
+            let embedding = voiceEmbedding(segments, in: samples) ?? normalized(chunkEmbedding)
+            speakerIds[chunkEmbedding] = match(embedding, seconds: seconds, at: date)
+        }
+        save()
+
+        return result.segments
+            .map {
+                SpeakerSpan(
+                    speakerId: speakerIds[$0.embedding],
+                    start: TimeInterval($0.startTimeSeconds),
+                    end: TimeInterval($0.endTimeSeconds))
+            }
+            .sorted { $0.start < $1.start }
+    }
+
+    /// The chunk embeddings come from masking a 10 s window that other people also
+    /// talk in, which makes them noisy. Re-embedding just this voice's audio (up to
+    /// 10 s, longest segments first) gives a much cleaner signature.
+    private func voiceEmbedding(_ segments: [TimedSpeakerSegment], in samples: [Float]) -> [Float]? {
+        let sampleRate = Float(VadManager.sampleRate)
+        var clip: [Float] = []
+        for segment in segments.sorted(by: { $0.durationSeconds > $1.durationSeconds }) {
+            let lower = max(Int(segment.startTimeSeconds * sampleRate), 0)
+            let upper = min(Int(segment.endTimeSeconds * sampleRate), samples.count)
+            guard lower < upper else { continue }
+            clip += samples[lower..<upper].prefix(Self.maxEmbeddingSamples - clip.count)
+            if clip.count >= Self.maxEmbeddingSamples { break }
+        }
+        guard clip.count >= VadManager.sampleRate / 2,
+            let embedding = try? diarizer.extractSpeakerEmbedding(from: clip)
+        else { return nil }
+        return normalized(embedding)
+    }
+
+    /// Returns the matching speaker, a new provisional speaker, or nil when the
+    /// voice is too short to trust as a new person.
+    private func match(_ embedding: [Float], seconds: Double, at date: Date) -> UUID? {
+        let best = profiles.values
+            .filter { $0.mergedInto == nil }
+            .map { ($0.id, SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
+            .min { $0.1 < $1.1 }
+
+        if let (id, distance) = best, distance < Self.matchThreshold, var profile = profiles[id] {
+            if distance < Self.updateThreshold && seconds >= Self.minUpdateSeconds {
+                let weight = Float(min(profile.speechSeconds, 300))
+                profile.centroid = normalized(
+                    zip(profile.centroid, embedding).map { $0 * weight + $1 * Float(seconds) })
+            }
+            profile.speechSeconds += seconds
+            profile.lastSeen = date
+            profiles[id] = profile
+            promoteIfReady(id)
+            return id
+        }
+
+        guard seconds >= Self.minNewSpeakerSeconds else { return nil }
+        let profile = SpeakerProfile(
+            id: UUID(), number: nil, name: nil, isMe: false, centroid: embedding,
+            speechSeconds: seconds, firstSeen: date, lastSeen: date, mergedInto: nil)
+        profiles[profile.id] = profile
+        promoteIfReady(profile.id)
+        return profile.id
+    }
+
+    private func promoteIfReady(_ id: UUID) {
+        guard let profile = profiles[id], profile.isProvisional,
+            profile.speechSeconds >= Self.promotionSeconds || profile.name != nil || profile.isMe
+        else { return }
+        profiles[id]?.number = nextNumber
+        nextNumber += 1
+    }
+
+    // MARK: - Editing
+
+    func rename(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        profiles[id]?.name = trimmed.isEmpty ? nil : trimmed
+        promoteIfReady(id)
+        save()
+    }
+
+    func setMe(_ id: UUID, _ isMe: Bool) {
+        if isMe {
+            for key in profiles.keys { profiles[key]?.isMe = false }
+        }
+        profiles[id]?.isMe = isMe
+        promoteIfReady(id)
+        save()
+    }
+
+    /// Folds `sourceId` into `destinationId`. The source stays as a redirect so
+    /// transcript lines that point at it show the destination speaker.
+    func merge(_ sourceId: UUID, into destinationId: UUID) {
+        guard sourceId != destinationId,
+            let source = profiles[sourceId], var destination = profiles[destinationId]
+        else { return }
+
+        let sourceWeight = Float(source.speechSeconds)
+        let destinationWeight = Float(destination.speechSeconds)
+        destination.centroid = normalized(
+            zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
+        destination.speechSeconds += source.speechSeconds
+        destination.firstSeen = min(destination.firstSeen, source.firstSeen)
+        destination.lastSeen = max(destination.lastSeen, source.lastSeen)
+        destination.name = destination.name ?? source.name
+        destination.isMe = destination.isMe || source.isMe
+        profiles[destinationId] = destination
+
+        // Anything already redirected to the source now goes to the destination.
+        for (key, profile) in profiles where profile.mergedInto == sourceId {
+            profiles[key]?.mergedInto = destinationId
+        }
+        profiles[sourceId]?.mergedInto = destinationId
+        profiles[sourceId]?.centroid = []
+        profiles[sourceId]?.isMe = false
+
+        promoteIfReady(destinationId)
+        save()
+    }
+
+    // MARK: - Persistence
+
+    private struct Stored: Codable {
+        var nextNumber: Int
+        var profiles: [SpeakerProfile]
+    }
+
+    private static func loadStored() -> Stored? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode(Stored.self, from: data)
+    }
+
+    private func save() {
+        let stored = Stored(nextNumber: nextNumber, profiles: Array(profiles.values))
+        do {
+            try FileManager.default.createDirectory(
+                at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(stored).write(to: Self.fileURL, options: .atomic)
+        } catch {
+            print("Failed to save speakers: \(error)")
+        }
+        onChange?(Array(profiles.values))
+    }
+
+    private func normalized(_ vector: [Float]) -> [Float] {
+        let norm = sqrt(vector.reduce(0) { $0 + $1 * $1 })
+        guard norm > 0 else { return vector }
+        return vector.map { $0 / norm }
+    }
+}

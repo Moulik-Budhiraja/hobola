@@ -26,10 +26,14 @@ final class AppModel {
     private(set) var segments: [TranscriptSegment] = []
     private(set) var partialText: String?
     private(set) var pauseReasons: Set<PauseReason> = []
+    private(set) var speakers: [UUID: SpeakerProfile] = [:]
+    /// Number of older utterances still waiting for speaker labels.
+    private(set) var backfillRemaining = 0
 
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
     private var transcriber: Transcriber?
+    private var registry: SpeakerRegistry?
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isReconciling = false
@@ -103,13 +107,87 @@ final class AppModel {
             }
             let asr = AsrManager()
             try await asr.loadModels(models)
-            transcriber = await Transcriber(vad: vad, asr: asr)
+
+            let registry = SpeakerRegistry(models: try await DiarizerModels.downloadIfNeeded())
+            await registry.setOnChange { profiles in
+                Task { @MainActor [weak self] in
+                    self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+                }
+            }
+            self.registry = registry
+            transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
         } catch {
             status = .failed("Couldn't load models: \(error.localizedDescription)")
             return
         }
 
         await reconcileCapture()
+        await backfillSpeakers()
+    }
+
+    /// Labels speakers in utterances saved before speaker detection existed,
+    /// oldest first so speaker numbers follow the order people were first heard.
+    private func backfillSpeakers() async {
+        guard let transcriber else { return }
+        var pending: [(day: Date, segments: [TranscriptSegment])] = []
+        for day in await store.days() {
+            let missing = await store.loadSegments(for: day).filter { $0.turns == nil }
+            if !missing.isEmpty { pending.append((day, missing)) }
+        }
+        backfillRemaining = pending.reduce(0) { $0 + $1.segments.count }
+
+        for (day, segments) in pending {
+            var updates: [UUID: [SpeakerTurn]] = [:]
+            for segment in segments {
+                let url = await store.audioURL(for: segment)
+                if let samples = try? AudioConverter().resampleAudioFile(url),
+                    let turns = await transcriber.speakerTurns(for: samples, at: segment.start)
+                {
+                    updates[segment.id] = turns
+                }
+                backfillRemaining -= 1
+            }
+            do {
+                try await store.updateTurns(updates, on: day)
+            } catch {
+                print("Failed to save backfilled speakers: \(error)")
+            }
+            for index in self.segments.indices {
+                if let turns = updates[self.segments[index].id] {
+                    self.segments[index].turns = turns
+                }
+            }
+        }
+    }
+
+    // MARK: - Speakers
+
+    /// Follows merges so old transcript lines show the speaker they now belong to.
+    func speaker(for id: UUID?) -> SpeakerProfile? {
+        var current = id.flatMap { speakers[$0] }
+        while let next = current?.mergedInto {
+            current = speakers[next]
+        }
+        return current
+    }
+
+    /// Speakers that can be picked or merged into, numbered ones first.
+    var activeSpeakers: [SpeakerProfile] {
+        speakers.values
+            .filter { $0.mergedInto == nil }
+            .sorted { ($0.number ?? .max, $0.firstSeen) < ($1.number ?? .max, $1.firstSeen) }
+    }
+
+    func rename(_ id: UUID, to name: String) {
+        Task { await registry?.rename(id, to: name) }
+    }
+
+    func setMe(_ id: UUID, _ isMe: Bool) {
+        Task { await registry?.setMe(id, isMe) }
+    }
+
+    func merge(_ sourceId: UUID, into destinationId: UUID) {
+        Task { await registry?.merge(sourceId, into: destinationId) }
     }
 
     private func setPaused(_ paused: Bool, reason: PauseReason) {
