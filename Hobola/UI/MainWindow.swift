@@ -212,6 +212,7 @@ private struct Sidebar: View {
 
     @Environment(Navigation.self) private var navigation
     @FocusState private var isSearching: Bool
+    @State private var isEditingOwner = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -315,8 +316,21 @@ private struct Sidebar: View {
         .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
     }
 
-    /// Whose notes these are. Switching accounts isn't built yet.
+    /// Whose notes these are. Clicking it sets the owner's name.
     private var account: some View {
+        Button {
+            isEditingOwner = true
+        } label: {
+            accountLabel
+        }
+        .buttonStyle(.plain)
+        .disabled(model.owner == nil)
+        .popover(isPresented: $isEditingOwner, arrowEdge: .trailing) {
+            if let owner = model.owner { SpeakerEditor(speaker: owner, model: model) }
+        }
+    }
+
+    private var accountLabel: some View {
         HStack(spacing: 8) {
             Text(String(model.owner?.initial ?? "M"))
                 .font(Theme.captionBold)
@@ -331,6 +345,7 @@ private struct Sidebar: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 32)
+        .contentShape(Rectangle())
     }
 
     private var status: some View {

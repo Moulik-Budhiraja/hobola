@@ -28,6 +28,32 @@ The owner reads the notes, not the transcripts. The transcript stays available u
 
 Notes look like Granola notes: a title, then short sections with a heading and bullets, nested bullets for detail. No introduction ("In this conversation, the participants discussed…") and no closing summary. The reader is busy and the note should be fast to scan.
 
+### Write for scanning
+
+The owner reads a note in seconds. Every bullet has to earn its line.
+
+- **One point per bullet, one or two lines at most.** If a bullet runs longer, it holds more than one point: split it, or move the detail into nested bullets under a short parent.
+- **Fragments, not sentences.** Drop the subject when it's obvious, and drop "said that", "mentioned", "noted". Write "Invite email links to the old domain", not "@S2 said that the invite email was linking to the old domain".
+- **Only what matters.** Cut adjectives and qualifiers that don't change the meaning ("a bounded interview" is "an interview"). Give one example, not three, and leave examples out when they weren't central to the point. Lists of three for rhythm are padding: if there are two reasons, list two.
+- **Plain words, literal verbs.** "use" not "leverage", "big" not "substantial". No filler adverbs (notably, additionally, essentially) and no stock words (key, crucial, robust, landscape, insights).
+- **No commentary.** Don't add a clause that interprets a point ("…highlighting the need for better tooling"). Don't restate a point as its own consequence. No em dashes, and no "X, not Y" constructions unless the contrast is the point.
+- **Short headings.** Two to five words, sentence case, naming the subject ("Speaker labels", "What notes should capture").
+
+For example, this bullet is too long and padded:
+
+```
+- @S1 said Granola's standard summary works for a bounded interview or call, but misses conversations that branch through several ideas. For a problem-solving discussion, the note should show the chain of reasoning: which paths were considered, which were dropped, and how the group reached its final view.
+```
+
+Written for scanning:
+
+```
+### What notes should capture
+- Granola's summaries work for calls, but lose conversations that branch
+- Problem-solving notes should show the reasoning
+  - Options considered, which were dropped, where it ended up
+```
+
 ### The shape follows the conversation
 
 There is no fixed template. Decide what the reader needs from this particular conversation and shape the note around that. These scenarios show the range. A topic can mix several, with a section for each.
@@ -44,7 +70,9 @@ Length follows substance, not duration. Two hours of hanging out can be five bul
 
 ### Attribution
 
-Say who said something when it matters: who proposed an idea, who disagreed, who committed to a task. Refer to people by handle, written as `@S2`. The app renders handles as current names, so a note stays correct after someone is renamed. Do not write display names like "Jeffrey" in the note.
+Say who said something only when it matters: who proposed an idea, who disagreed, who committed to a task. Most bullets need no attribution, and none should open with "@S2 said". Refer to people by handle, written as `@S2`. The app renders handles as current names, so a note stays correct after someone is renamed. Do not write display names like "Jeffrey" in the note.
+
+The owner is the reader, so write their part in the first person: "I", "me", "my". "I'll send the deck tonight", never "@S1 will send the deck tonight". Their line shows `(me)` in the transcript, and `./notes topic` marks them as the owner. Never use the owner's handle.
 
 Speaker labels are often wrong. Two people can share a label, and short lines can be given to the wrong person. When the content shows a label is wrong, for example a speaker seems to answer their own question, attribute by content if it is clear and leave the point unattributed if it is not. Report the problem with `./notes flag-speaker` so the owner can fix the labels.
 

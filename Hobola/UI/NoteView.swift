@@ -140,80 +140,39 @@ private struct AvatarStack: View {
     }
 }
 
-/// A note's markdown: `###` sections, `-` bullets (nested by indent) and
+/// A note's markdown: headings, `-` bullets (nested by indent) and
 /// paragraphs. `@S2` handles show as the person's current name and `[[T42]]`
-/// links as the linked note's title.
+/// links as the linked note's title. It is one text view, so a selection can
+/// run across the whole note.
 struct NoteMarkdown: View {
     let model: AppModel
     let library: Library
     let markdown: String
 
-    private enum Block: Hashable {
-        case heading(String)
-        case bullet(level: Int, text: String)
-        case paragraph(String)
-    }
-
-    private struct Section: Identifiable {
-        let id: Int
-        var heading: String?
-        var blocks: [Block] = []
-    }
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
-            ForEach(sections) { section in
-                VStack(alignment: .leading, spacing: 8) {
-                    if let heading = section.heading {
-                        Text(inline(heading))
-                            .font(Theme.headline)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(section.blocks.enumerated()), id: \.offset) { _, block in
-                            view(for: block)
-                        }
-                    }
-                }
-            }
-        }
-        .textSelection(.enabled)
+        NoteTextView(text: attributed, openLink: { openURL($0) })
     }
 
-    @ViewBuilder
-    private func view(for block: Block) -> some View {
-        switch block {
-        case .heading(let text):
-            Text(inline(text)).font(Theme.headline)
-        case .bullet(let level, let text):
-            HStack(alignment: .top, spacing: 12) {
-                Circle()
-                    .fill(.tertiary)
-                    .frame(width: 4, height: 4)
-                    .padding(.top, 8)
-                Text(inline(text))
-                    .font(Theme.noteBody)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.leading, CGFloat(level) * 20)
-        case .paragraph(let text):
-            Text(inline(text))
-                .font(Theme.noteBody)
-                .lineSpacing(5)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    private static let bodyFont = NSFont.systemFont(ofSize: 15)
+    private static let indent: CGFloat = 20
 
-    private var sections: [Section] {
-        var sections: [Section] = []
-        var current = Section(id: 0)
+    private var attributed: NSAttributedString {
+        let result = NSMutableAttributedString()
         var paragraph: [String] = []
+        var previous: String?
 
+        func append(_ text: NSAttributedString, kind: String) {
+            if result.length > 0 { result.append(NSAttributedString(string: "\n")) }
+            result.append(text)
+            previous = kind
+        }
         func flushParagraph() {
-            if !paragraph.isEmpty {
-                current.blocks.append(.paragraph(paragraph.joined(separator: " ")))
-                paragraph = []
-            }
+            guard !paragraph.isEmpty else { return }
+            let style = Self.style(spacingBefore: previous == nil ? 0 : 12)
+            append(inline(paragraph.joined(separator: " "), font: Self.bodyFont, style: style), kind: "paragraph")
+            paragraph = []
         }
 
         for raw in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -223,23 +182,45 @@ struct NoteMarkdown: View {
                 flushParagraph()
             } else if trimmed.hasPrefix("#") {
                 flushParagraph()
+                let level = trimmed.prefix { $0 == "#" }.count
                 let text = trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
-                if current.heading != nil || !current.blocks.isEmpty { sections.append(current) }
-                current = Section(id: sections.count, heading: text)
+                let size: CGFloat = level <= 2 ? 20 : level == 3 ? 17 : 15
+                let style = Self.style(spacingBefore: previous == nil ? 0 : 28, spacingAfter: 4)
+                append(inline(text, font: .systemFont(ofSize: size, weight: .semibold), style: style), kind: "heading")
             } else if let marker = ["- ", "* ", "+ "].first(where: { trimmed.hasPrefix($0) }) {
                 flushParagraph()
-                let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-                current.blocks.append(.bullet(level: min(indent / 2, 3), text: String(trimmed.dropFirst(marker.count))))
+                let spaces = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+                let level = min(spaces / 2, 3)
+                let start = CGFloat(level) * Self.indent
+                let style = Self.style(spacingBefore: previous == "heading" ? 4 : 6)
+                style.tabStops = [NSTextTab(textAlignment: .left, location: start + Self.indent)]
+                style.firstLineHeadIndent = start + 4
+                style.headIndent = start + Self.indent
+                let bullet = NSMutableAttributedString(
+                    string: (level == 0 ? "•" : "◦") + "\t",
+                    attributes: [
+                        .font: Self.bodyFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: style,
+                    ])
+                bullet.append(inline(String(trimmed.dropFirst(marker.count)), font: Self.bodyFont, style: style))
+                append(bullet, kind: "bullet")
             } else {
                 paragraph.append(trimmed)
             }
         }
         flushParagraph()
-        if current.heading != nil || !current.blocks.isEmpty { sections.append(current) }
-        return sections
+        return result
     }
 
-    private func inline(_ text: String) -> AttributedString {
+    private static func style(spacingBefore: CGFloat, spacingAfter: CGFloat = 0) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 5
+        style.paragraphSpacingBefore = spacingBefore
+        style.paragraphSpacing = spacingAfter
+        return style
+    }
+
+    /// Inline markdown (bold, italic, code, links) in the given font.
+    private func inline(_ text: String, font: NSFont, style: NSParagraphStyle) -> NSAttributedString {
         var text = text
         // [[T42]] → a link to that note.
         text = text.replacing(#/\[\[T(\d+)\]\]/#) { match in
@@ -258,7 +239,75 @@ struct NoteMarkdown: View {
             return "someone"
         }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+
+        let result = NSMutableAttributedString()
+        for run in parsed.runs {
+            var runFont = font
+            let intent = run.inlinePresentationIntent ?? []
+            if intent.contains(.stronglyEmphasized) {
+                runFont = NSFontManager.shared.convert(runFont, toHaveTrait: .boldFontMask)
+            }
+            if intent.contains(.emphasized) {
+                runFont = NSFontManager.shared.convert(runFont, toHaveTrait: .italicFontMask)
+            }
+            if intent.contains(.code) {
+                runFont = .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
+            }
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: runFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: style,
+            ]
+            if let link = run.link { attributes[.link] = link }
+            result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
+        }
+        return result
+    }
+}
+
+/// Read-only rich text that sizes to its content, so it can sit in a SwiftUI scroll view.
+private struct NoteTextView: NSViewRepresentable {
+    let text: NSAttributedString
+    let openLink: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSTextView {
+        let textView = NSTextView(usingTextLayoutManager: false)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
+        textView.delegate = context.coordinator
+        return textView
+    }
+
+    func updateNSView(_ textView: NSTextView, context: Context) {
+        context.coordinator.openLink = openLink
+        if let storage = textView.textStorage, !storage.isEqual(to: text) {
+            storage.setAttributedString(text)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView textView: NSTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, let container = textView.textContainer,
+            let layout = textView.layoutManager
+        else { return nil }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var openLink: ((URL) -> Void)?
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let url = link as? URL else { return false }
+            openLink?(url)
+            return true
+        }
     }
 }
 

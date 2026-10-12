@@ -193,8 +193,14 @@ enum NotesCLI {
             problems.append("The note has a title but no body.")
         }
         let handles = Set(context.participants.compactMap(\.handle))
-        for match in parsed.body.matches(of: #/@(S\d+|U-[0-9a-f]{4})/#) where !handles.contains(String(match.1)) {
-            problems.append("@\(match.1) isn't a speaker in this topic. Speakers: \(handles.sorted().map { "@\($0)" }.joined(separator: ", ")).")
+        let owner = context.participants.first(where: \.isMe)?.handle
+        for match in parsed.body.matches(of: #/@(S\d+|U-[0-9a-f]{4})/#) {
+            let handle = String(match.1)
+            if handle == owner {
+                problems.append("@\(handle) is the owner. Write their part in the first person (I, me, my).")
+            } else if !handles.contains(handle) {
+                problems.append("@\(handle) isn't a speaker in this topic. Speakers: \(handles.sorted().map { "@\($0)" }.joined(separator: ", ")).")
+            }
         }
         let topicIds = Set(context.topics.map(\.id))
         for match in parsed.body.matches(of: #/\[\[T(\d+)\]\]/#) {

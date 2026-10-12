@@ -22,10 +22,14 @@ private struct GeneralSettings: View {
 
     @AppStorage(AppModel.showLiveTranscriptKey) private var showsLiveTranscript = true
     @AppStorage(AppModel.pauseWhenLockedKey) private var pausesWhenLocked = true
+    @State private var name = ""
 
     var body: some View {
         Form {
             Section {
+                TextField("Your name", text: $name, prompt: Text("Me"))
+                    .onSubmit(saveName)
+                    .disabled(model.owner == nil)
                 Toggle(
                     "Launch at login",
                     isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
@@ -61,6 +65,13 @@ private struct GeneralSettings: View {
         .formStyle(.grouped)
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { name = model.owner?.name ?? "" }
+        .onDisappear(perform: saveName)
+    }
+
+    private func saveName() {
+        guard let owner = model.owner, name != (owner.name ?? "") else { return }
+        model.rename(owner.id, to: name)
     }
 }
 
