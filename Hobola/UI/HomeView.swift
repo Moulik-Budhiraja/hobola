@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Where notes start: ask bar, then notes or people.
+/// Where notes start: notes or people.
 struct HomeView: View {
     let model: AppModel
     let library: Library
@@ -10,9 +10,6 @@ struct HomeView: View {
     var body: some View {
         let showsPeople = navigation.current == .people
         Page(centered: true) {
-            AskBar()
-                .padding(.top, 48)
-
             HStack(spacing: 8) {
                 TabPill(title: "Notes", symbol: "note.text", selected: !showsPeople) { navigation.select(.home) }
                 TabPill(title: "People", symbol: "person.2", selected: showsPeople) { navigation.select(.people) }
@@ -62,27 +59,6 @@ struct SpaceView: View {
             NoteList(threads: library.threads)
                 .padding(.top, 48)
         }
-    }
-}
-
-/// "Ask anything" across notes. Not built yet, so it's greyed out.
-private struct AskBar: View {
-    var body: some View {
-        HStack(spacing: 12) {
-            Text("Ask anything")
-                .font(Theme.noteBody)
-            Spacer()
-            Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 28, height: 28)
-                .background(Theme.fill, in: Circle())
-        }
-        .foregroundStyle(.tertiary)
-        .padding(.leading, 20)
-        .padding(.trailing, 12)
-        .frame(height: 52)
-        .background(Theme.fill, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.separator))
     }
 }
 
