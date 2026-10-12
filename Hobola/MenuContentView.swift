@@ -167,6 +167,7 @@ struct TranscriptView: View {
                     }
                     .padding(14)
                 }
+                .defaultScrollAnchor(.bottom)
                 .onAppear { proxy.scrollTo(bottomID, anchor: .bottom) }
                 .onChange(of: model.segments.count) { proxy.scrollTo(bottomID, anchor: .bottom) }
                 .onChange(of: model.partialText) { proxy.scrollTo(bottomID, anchor: .bottom) }
@@ -206,38 +207,25 @@ private struct LineRow: View {
     let line: TranscriptLine
     let showsSpeaker: Bool
     let model: AppModel
-    @State private var isHovering = false
     @State private var isEditingSpeaker = false
 
     private var speaker: SpeakerProfile? { model.speaker(for: line.speakerId) }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        // Top alignment because the AppKit text view has no baseline for SwiftUI.
+        // The padding lines the 11 pt time up with the speaker label or the 13 pt text.
+        HStack(alignment: .top, spacing: 10) {
             TimeLabel(time: line.time)
+                .padding(.top, showsSpeaker ? 4 : 2)
             VStack(alignment: .leading, spacing: 2) {
                 if showsSpeaker {
                     speakerLabel.padding(.top, 4)
                 }
-                Text(line.text)
-                    .font(.system(size: 13))
-                    .textSelection(.enabled)
+                SelectableLineText(text: line.text) {
+                    lineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            Menu {
-                LineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .opacity(isHovering ? 1 : 0)
-        }
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
-        .contextMenu {
-            LineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
         }
         .popover(isPresented: $isEditingSpeaker, arrowEdge: .trailing) {
             if let speaker {
@@ -267,41 +255,54 @@ private struct LineRow: View {
 
 /// Actions for one transcript line: move it to another speaker, or edit the
 /// speaker it belongs to.
-private struct LineMenu: View {
-    let line: TranscriptLine
-    let speaker: SpeakerProfile?
-    let model: AppModel
-    let editSpeaker: () -> Void
+/// The right-click menu for one transcript line: move the line to another
+/// speaker, or edit the speaker it belongs to.
+@MainActor
+private func lineMenu(
+    line: TranscriptLine, speaker: SpeakerProfile?, model: AppModel, editSpeaker: @escaping () -> Void
+) -> NSMenu {
+    let menu = NSMenu()
+    let speakers = model.activeSpeakers.filter { !$0.isProvisional }
 
-    var body: some View {
-        let targets = model.activeSpeakers.filter { !$0.isProvisional && $0.id != speaker?.id }
-
-        Menu("Assign line to") {
-            ForEach(targets) { target in
-                Button(target.displayName) {
-                    model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: target.id)
-                }
-            }
-            if !targets.isEmpty { Divider() }
-            Button("New speaker") {
-                model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: nil)
-            }
-        }
-
-        if let speaker {
-            Menu("Merge \(speaker.displayName) into") {
-                ForEach(targets) { target in
-                    Button(target.displayName) { model.merge(speaker.id, into: target.id) }
-                }
-            }
-            .disabled(targets.isEmpty)
-            Divider()
-            Button("Rename \(speaker.displayName)…", action: editSpeaker)
-            Button(speaker.isMe ? "This isn't me" : "This is me") {
-                model.setMe(speaker.id, !speaker.isMe)
-            }
-        }
+    menu.addItem(.sectionHeader(title: "Assign line to"))
+    for target in speakers {
+        menu.addItem(
+            ClosureMenuItem(target.displayName, checked: target.id == speaker?.id) {
+                model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: target.id)
+            })
     }
+    menu.addItem(
+        ClosureMenuItem("New speaker") {
+            model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: nil)
+        })
+
+    if let speaker {
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: speaker.displayName))
+
+        let merge = NSMenuItem(title: "Merge into", action: nil, keyEquivalent: "")
+        let mergeMenu = NSMenu()
+        for target in speakers where target.id != speaker.id {
+            mergeMenu.addItem(ClosureMenuItem(target.displayName) { model.merge(speaker.id, into: target.id) })
+        }
+        merge.submenu = mergeMenu
+        merge.isEnabled = !mergeMenu.items.isEmpty
+        menu.addItem(merge)
+
+        menu.addItem(ClosureMenuItem("Rename…", handler: editSpeaker))
+        menu.addItem(
+            ClosureMenuItem(speaker.isMe ? "This isn't me" : "This is me") {
+                model.setMe(speaker.id, !speaker.isMe)
+            })
+    }
+
+    menu.addItem(.separator())
+    menu.addItem(
+        ClosureMenuItem("Copy Line") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(line.text, forType: .string)
+        })
+    return menu
 }
 
 // MARK: - Speakers
