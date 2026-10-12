@@ -70,9 +70,10 @@ struct Library {
             return newest.note?.title ?? newest.topic.title
         }
 
-        /// Everyone who talked except the owner, most talk first.
+        /// Everyone identified who talked, except the owner, most talk first.
+        /// Voices without a number yet are left out.
         var others: [SpeakerProfile?] {
-            talk.filter { !($0.speaker?.isMe ?? false) }.map(\.speaker)
+            talk.compactMap(\.speaker).filter { !$0.isMe && $0.number != nil }
         }
 
         func contains(_ speakerId: UUID) -> Bool {

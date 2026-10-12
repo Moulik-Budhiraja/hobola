@@ -81,7 +81,7 @@ private struct MetaLine: View {
         HStack(spacing: 12) {
             Text(date)
                 .foregroundStyle(.secondary)
-            if people.contains(where: { !($0?.isMe ?? false) }) {
+            if people.contains(where: { $0.map { !$0.isMe && $0.number != nil } ?? false }) {
                 AvatarStack(people: people)
             }
             if let continues {
@@ -118,7 +118,7 @@ private struct AvatarStack: View {
     @Environment(Navigation.self) private var navigation
 
     var body: some View {
-        let people = people.filter { !($0?.isMe ?? false) }
+        let people = people.filter { $0.map { !$0.isMe && $0.number != nil } ?? false }
         HStack(spacing: -5) {
             ForEach(Array(people.prefix(5).enumerated()), id: \.offset) { index, speaker in
                 Button {
