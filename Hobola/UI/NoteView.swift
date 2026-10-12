@@ -8,42 +8,27 @@ struct NoteView: View {
     @Environment(Navigation.self) private var navigation
 
     var body: some View {
+        let part = thread.parts.last
         HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                Page(showsBack: true, backTitle: navigation.backTitle(library, model)) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(thread.title)
-                            .font(Theme.pageTitle)
-                            .tracking(-0.68)
-                            .textSelection(.enabled)
-                        MetaLine(
-                            date: span, people: thread.talk.map(\.speaker),
-                            status: thread.parts.count == 1 ? status(of: thread.parts[0]) : nil)
-                    }
-                    .padding(.top, 12)
+            Page(showsBack: true, backTitle: navigation.backTitle(library, model)) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(thread.title)
+                        .font(Theme.pageTitle)
+                        .tracking(-0.68)
+                        .textSelection(.enabled)
+                    MetaLine(
+                        date: span, people: thread.talk.map(\.speaker),
+                        continues: part?.topic.continues.flatMap { id in
+                            library.thread(id).map { earlier in (earlier.title, { navigation.push(.note(id)) }) }
+                        },
+                        status: part.flatMap(status(of:)))
+                }
+                .padding(.top, 12)
 
-                    VStack(alignment: .leading, spacing: 48) {
-                        let parts = Array(thread.parts.reversed())
-                        ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
-                            VStack(alignment: .leading, spacing: 16) {
-                                if parts.count > 1 {
-                                    let earlier = index + 1 < parts.count ? parts[index + 1] : nil
-                                    MetaLine(
-                                        date: Format.dayAndTime(part.topic.firstLineAt), people: part.people,
-                                        continues: earlier.map { earlier in
-                                            (title(of: earlier), { withAnimation { proxy.scrollTo(earlier.id, anchor: .top) } })
-                                        },
-                                        status: status(of: part))
-                                }
-                                if let note = part.note {
-                                    NoteMarkdown(model: model, library: library, markdown: Self.withoutLeadLink(note.body))
-                                }
-                            }
-                            .id(part.id)
-                        }
-                    }
-                    .padding(.top, 40)
-                    .frame(maxWidth: 600, alignment: .leading)
+                if let note = part?.note {
+                    NoteMarkdown(model: model, library: library, markdown: Self.withoutLeadLink(note.body))
+                        .padding(.top, 40)
+                        .frame(maxWidth: 600, alignment: .leading)
                 }
             }
             .frame(minWidth: 360)
@@ -63,10 +48,6 @@ struct NoteView: View {
                 ? "\(Format.dayAndTime(thread.start)) · \(duration)" : "\(start) · \(duration)"
         }
         return "\(start) – \(end) · \(duration)"
-    }
-
-    private func title(of part: Library.Part) -> String {
-        part.note?.title ?? part.topic.title
     }
 
     /// For a topic with no note yet.

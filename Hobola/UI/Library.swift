@@ -2,10 +2,10 @@ import Foundation
 
 /// The transcript, topics and notes arranged the way the app shows them.
 ///
-/// A note in the app is a thread: a topic plus every topic that continues it.
-/// The segmenter starts a new topic after a long gap and links it to the one it
-/// returns to, so a subject picked up over several days reads as one note.
-/// Each topic in the thread has its own written note, covering what was new.
+/// Each topic is one note page. A topic that returns to an earlier subject
+/// links to it rather than merging into it, so continuations are separate
+/// pages joined by a link. Speech the segmenter hasn't reached yet shows as
+/// "Not sorted yet", or as part of the open topic when it follows straight on.
 struct Library {
     /// One speaker's words inside a saved utterance.
     struct Line: Identifiable, Hashable {
@@ -133,17 +133,7 @@ struct Library {
         assignments: [UUID: TopicAssignment], flags: [SpeakerFlag], dismissed: Set<String>,
         isListening: Bool, now: Date, speaker: (UUID?) -> SpeakerProfile?
     ) {
-        // Each topic's thread is the first topic in its continuation chain.
-        let topicsById = Dictionary(topics.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func root(_ id: Int) -> Int {
-            var current = id
-            var seen: Set<Int> = [id]
-            while let next = topicsById[current]?.continues, topicsById[next] != nil, seen.insert(next).inserted {
-                current = next
-            }
-            return current
-        }
-        for topic in topics { threadIdByTopic[topic.id] = root(topic.id) }
+        for topic in topics { threadIdByTopic[topic.id] = topic.id }
 
         func lines(of segment: TranscriptSegment, isAside: Bool) -> [Line] {
             guard let turns = segment.turns, !turns.isEmpty else {
