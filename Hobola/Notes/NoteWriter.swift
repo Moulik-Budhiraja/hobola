@@ -1,0 +1,208 @@
+import Foundation
+
+/// Writes a note for each closed topic with a Codex agent.
+///
+/// A topic is closed once a newer topic starts after it or 6 hours pass with
+/// nothing added, so its note is written once. Notes go oldest first, so when a
+/// topic continues an earlier one, the earlier note already exists.
+actor NoteWriter {
+    static let runsURL = TranscriptStore.dataURL.appendingPathComponent("Runs/notes", isDirectory: true)
+    static let runTimeout: TimeInterval = 20 * 60
+    static let retryDelay: TimeInterval = 30 * 60
+    /// Recent topics whose transcripts each run can read with `./notes transcript`.
+    static let recentTranscripts = 10
+    static let keptRuns = 100
+
+    enum Outcome: CustomStringConvertible {
+        case saved(topic: Int, folder: URL)
+        case failed(topic: Int, folder: URL?, reason: String)
+
+        var description: String {
+            switch self {
+            case .saved(let topic, let folder): "Wrote the note for T\(topic). Run folder: \(folder.path)"
+            case .failed(let topic, let folder, let reason):
+                "Failed to write T\(topic): \(reason)\(folder.map { " Run folder: \($0.path)" } ?? "")"
+            }
+        }
+    }
+
+    let notes = NoteStore()
+    private let transcripts = TranscriptStore()
+    private let codex = CodexRunner()
+    private var isRunning = false
+    private var failures: [Int: Date] = [:]
+
+    func writeDueNotes(now: Date = Date(), limit: Int = 20) async -> [Outcome] {
+        guard !isRunning else { return [] }
+        isRunning = true
+        defer { isRunning = false }
+
+        // A fresh read, since the segmenter saves topics from its own store.
+        let topics = await TopicStore().data
+        var due: [Topic] = []
+        for topic in topics.topics where topic.isClosed {
+            if await notes.note(for: topic.id) != nil { continue }
+            if let failed = failures[topic.id], now.timeIntervalSince(failed) < Self.retryDelay { continue }
+            due.append(topic)
+        }
+        guard !due.isEmpty else { return [] }
+
+        let segments = await loadSegments()
+        var outcomes: [Outcome] = []
+        for topic in due.prefix(limit) {
+            let outcome = await write(topic, topics: topics, segments: segments)
+            if case .failed = outcome { failures[topic.id] = now }
+            outcomes.append(outcome)
+        }
+        pruneOldRuns()
+        return outcomes
+    }
+
+    private func write(_ topic: Topic, topics: TopicStore.Stored, segments: [TranscriptSegment]) async -> Outcome {
+        let speakers = SpeakerDirectory.load()
+        let lines = topicLines(topic.id, topics: topics, segments: segments)
+        guard !lines.isEmpty else {
+            return .failed(topic: topic.id, folder: nil, reason: "The topic has no transcript lines.")
+        }
+
+        // People in the topic, most lines first.
+        var counts: [String: (speaker: SpeakerDirectory.Speaker, lines: Int)] = [:]
+        for (segment, _) in lines {
+            for turn in segment.turns ?? [] {
+                let speaker = speakers.speaker(for: turn.speakerId)
+                let key = speaker.handle ?? "?"
+                counts[key, default: (speaker, 0)].lines += 1
+            }
+        }
+        let participants = counts.values
+            .sorted { $0.lines > $1.lines }
+            .map { NoteRunContext.Participant(handle: $0.speaker.handle, name: $0.speaker.name, isMe: $0.speaker.isMe, lineCount: $0.lines) }
+
+        // Transcripts the agent can look up: the continuation chain and recent topics.
+        var included: [Int] = []
+        var next = topic.continues
+        while let id = next, !included.contains(id) {
+            included.append(id)
+            next = topics.topics.first { $0.id == id }?.continues
+        }
+        included += topics.topics.filter { $0.id < topic.id }.suffix(Self.recentTranscripts).map(\.id)
+        var transcriptsById: [String: String] = [:]
+        for id in Set(included) {
+            let rows = topicLines(id, topics: topics, segments: segments).enumerated().map { index, item in
+                TranscriptText.Row(
+                    label: "L\(index + 1)", start: item.segment.start, end: item.segment.end,
+                    text: (item.isAside ? "(aside) " : "") + speakers.render(item.segment))
+            }
+            transcriptsById[String(id)] = TranscriptText.render(rows)
+        }
+
+        let rows = lines.enumerated().map { index, item in
+            TranscriptText.Row(
+                label: "L\(index + 1)", start: item.segment.start, end: item.segment.end,
+                text: (item.isAside ? "(aside) " : "") + speakers.render(item.segment))
+        }
+        let context = NoteRunContext(
+            topic: topic,
+            lines: lines.enumerated().map { index, item in
+                NoteRunContext.Line(label: "L\(index + 1)", segmentId: item.segment.id, start: item.segment.start, isAside: item.isAside)
+            },
+            participants: participants,
+            topics: topics.topics,
+            notes: await notes.data.notes,
+            transcripts: transcriptsById)
+
+        let folder: URL
+        do {
+            folder = try prepareFolder(topic: topic, context: context, transcript: TranscriptText.render(rows))
+        } catch {
+            return .failed(topic: topic.id, folder: nil, reason: "\(error)")
+        }
+
+        let result = await codex.run(prompt: prompt(topic: topic, lines: rows.count), in: folder, timeout: Self.runTimeout)
+
+        let problems = NotesCLI.check(folder: folder, context: context)
+        guard problems.isEmpty,
+            let text = try? String(contentsOf: folder.appendingPathComponent(NotesCLI.noteFile), encoding: .utf8),
+            let parsed = NotesCLI.parse(text)
+        else {
+            return .failed(topic: topic.id, folder: folder, reason: "\(problems.joined(separator: " ")) \(result.summary)")
+        }
+
+        let rawFlags = (try? JSONDecoder().decode(
+            [NotesCLI.Flag].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.flagsFile)))) ?? []
+        let flags = rawFlags.compactMap { flag -> SpeakerFlag? in
+            guard let line = context.lines.first(where: { $0.label == flag.label }) else { return nil }
+            return SpeakerFlag(topicId: topic.id, segmentId: line.segmentId, reason: flag.reason, flaggedAt: Date())
+        }
+        do {
+            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()), flags: flags)
+        } catch {
+            return .failed(topic: topic.id, folder: folder, reason: "\(error)")
+        }
+        return .saved(topic: topic.id, folder: folder)
+    }
+
+    /// A topic's utterances in time order, with whether each is an aside. Noise is left out.
+    private func topicLines(_ id: Int, topics: TopicStore.Stored, segments: [TranscriptSegment])
+        -> [(segment: TranscriptSegment, isAside: Bool)]
+    {
+        segments.compactMap { segment in
+            guard let assignment = topics.assignments[segment.id.uuidString], assignment.topic == id,
+                assignment.kind != .noise
+            else { return nil }
+            return (segment, assignment.kind == .aside)
+        }
+    }
+
+    private func loadSegments() async -> [TranscriptSegment] {
+        var segments: [TranscriptSegment] = []
+        for day in await transcripts.days() {
+            segments += await transcripts.loadSegments(for: day)
+        }
+        return segments.sorted { $0.start < $1.start }
+    }
+
+    private func prepareFolder(topic: Topic, context: NoteRunContext, transcript: String) throws -> URL {
+        let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+            .replacingOccurrences(of: ":", with: "")
+        let folder = Self.runsURL.appendingPathComponent("T\(topic.id)-\(stamp)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try TopicStore.encoder.encode(context).write(to: folder.appendingPathComponent(NotesCLI.contextFile))
+
+        let header = "# Transcript of T\(topic.id) \"\(topic.title)\". Noise is removed and asides are marked (aside).\n"
+        try (header + transcript).write(to: folder.appendingPathComponent("topic.txt"), atomically: true, encoding: .utf8)
+
+        // `./notes` runs this same binary in its command-line mode.
+        let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        let script = "#!/bin/sh\nexec '\(executable.replacingOccurrences(of: "'", with: "'\\''"))' notes \"$@\"\n"
+        let scriptURL = folder.appendingPathComponent("notes")
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return folder
+    }
+
+    private func prompt(topic: Topic, lines: Int) -> String {
+        let base = Bundle.main.url(forResource: "note-writer", withExtension: "md")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return base + """
+
+
+            ## This run
+
+            You are writing the note for T\(topic.id) "\(topic.title)". Its transcript is `topic.txt`, lines L1–L\(lines). Your working folder also has `context.json`, which `./notes` reads. Never edit it directly.
+
+            Start with `./notes topic`.
+            """
+    }
+
+    private func pruneOldRuns() {
+        let fm = FileManager.default
+        guard let runs = try? fm.contentsOfDirectory(at: Self.runsURL, includingPropertiesForKeys: [.creationDateKey]) else { return }
+        let sorted = runs.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return a < b
+        }
+        for old in sorted.dropLast(Self.keptRuns) { try? fm.removeItem(at: old) }
+    }
+}

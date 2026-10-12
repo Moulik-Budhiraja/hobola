@@ -197,21 +197,15 @@ actor Segmenter {
             }
         }
 
-        var previous: RunLine?
-        for line in run.lines {
-            if line.region != previous?.region {
+        var rows: [TranscriptText.Row] = []
+        for (index, line) in run.lines.enumerated() {
+            var header: String?
+            if index == 0 || run.lines[index - 1].region != line.region {
                 switch line.region {
-                case .context: out += "\n===== CONTEXT: earlier lines =====\n"
-                case .decide: out += "\n===== DECIDE: assign every line =====\n"
-                case .lookahead: out += "\n===== LOOK-AHEAD: read only =====\n"
+                case .context: header = "===== CONTEXT: earlier lines ====="
+                case .decide: header = "===== DECIDE: assign every line ====="
+                case .lookahead: header = "===== LOOK-AHEAD: read only ====="
                 }
-            }
-            if previous == nil || !Calendar.current.isDate(line.start, inSameDayAs: previous!.start) {
-                out += "--- \(line.start.formatted(.dateTime.weekday(.wide).month(.wide).day())) ---\n"
-            }
-            if let previous {
-                let gap = line.start.timeIntervalSince(previous.end)
-                if gap > 120 { out += "--- \(Self.duration(gap)) silence ---\n" }
             }
             var tag = ""
             if line.region == .context, let assignment = line.assignment {
@@ -221,10 +215,9 @@ actor Segmenter {
                 case .noise: tag = "{noise} "
                 }
             }
-            out += "\(line.label) \(Self.clock.string(from: line.start)) \(tag)\(line.text)\n"
-            previous = line
+            rows.append(TranscriptText.Row(label: line.label, start: line.start, end: line.end, text: tag + line.text, header: header))
         }
-        return out
+        return out + TranscriptText.render(rows)
     }
 
     private func prompt(for run: RunState) -> String {
@@ -259,7 +252,39 @@ actor Segmenter {
         }
     }
 
-    private static let clock: DateFormatter = {
+    private static var clock: DateFormatter { TranscriptText.clock }
+}
+
+/// Transcript lines as the agents read them, with day and silence markers.
+enum TranscriptText {
+    struct Row {
+        let label: String
+        let start: Date
+        let end: Date
+        let text: String
+        /// A line printed before this row, such as a region heading.
+        var header: String? = nil
+    }
+
+    static func render(_ rows: [Row]) -> String {
+        var out = ""
+        var previous: Row?
+        for row in rows {
+            if let header = row.header { out += "\n\(header)\n" }
+            if previous == nil || !Calendar.current.isDate(row.start, inSameDayAs: previous!.start) {
+                out += "--- \(row.start.formatted(.dateTime.weekday(.wide).month(.wide).day())) ---\n"
+            }
+            if let previous {
+                let gap = row.start.timeIntervalSince(previous.end)
+                if gap > 120 { out += "--- \(duration(gap)) silence ---\n" }
+            }
+            out += "\(row.label) \(clock.string(from: row.start)) \(row.text)\n"
+            previous = row
+        }
+        return out
+    }
+
+    static let clock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         return formatter
@@ -297,15 +322,27 @@ struct SpeakerDirectory {
         return current
     }
 
-    /// `[S2 Jeffrey]`, `[S1 Moulik (me)]`, `[U-3f2a Unknown voice]` or `[?]`.
-    func tag(for id: UUID?) -> String {
-        guard let profile = resolve(id) else { return "[?]" }
+    struct Speaker: Codable, Hashable {
+        /// `S2`, or `U-3f2a` for a voice without a number. Nil when nobody could be determined.
+        let handle: String?
+        let name: String
+        let isMe: Bool
+    }
+
+    func speaker(for id: UUID?) -> Speaker {
+        guard let profile = resolve(id) else { return Speaker(handle: nil, name: "?", isMe: false) }
         guard let number = profile.number else {
-            return "[U-\(profile.id.uuidString.prefix(4).lowercased()) Unknown voice]"
+            return Speaker(handle: "U-\(profile.id.uuidString.prefix(4).lowercased())", name: "Unknown voice", isMe: false)
         }
         let name = profile.name.flatMap { $0.isEmpty ? nil : $0 } ?? (profile.isMe ? "Me" : "Speaker \(number)")
-        let me = profile.isMe ? " (me)" : ""
-        return "[S\(number) \(name)\(me)]"
+        return Speaker(handle: "S\(number)", name: name, isMe: profile.isMe)
+    }
+
+    /// `[S2 Jeffrey]`, `[S1 Moulik (me)]`, `[U-3f2a Unknown voice]` or `[?]`.
+    func tag(for id: UUID?) -> String {
+        let speaker = speaker(for: id)
+        guard let handle = speaker.handle else { return "[?]" }
+        return "[\(handle) \(speaker.name)\(speaker.isMe ? " (me)" : "")]"
     }
 
     /// One utterance as a single line, with a tag wherever the speaker changes.

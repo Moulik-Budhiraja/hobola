@@ -38,6 +38,7 @@ final class AppModel {
     private var transcriber: Transcriber?
     private var registry: SpeakerRegistry?
     private let segmenter = Segmenter()
+    private let noteWriter = NoteWriter()
     private var segmenterTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -169,14 +170,18 @@ final class AppModel {
         }
     }
 
-    /// Checks every 5 minutes whether an hour of transcript has built up, and
-    /// splits it into topics when it has. Runs in the background, never live.
+    /// Checks every 5 minutes whether an hour of transcript has built up, splits
+    /// it into topics when it has, then writes notes for topics that closed.
+    /// Runs in the background, never live.
     private func startSegmenting() {
         guard segmenterTask == nil else { return }
-        segmenterTask = Task.detached { [segmenter] in
+        segmenterTask = Task.detached { [segmenter, noteWriter] in
             while !Task.isCancelled {
                 for outcome in await segmenter.runUntilCaughtUp() {
                     print("Segmenter: \(outcome)")
+                }
+                for outcome in await noteWriter.writeDueNotes() {
+                    print("Note writer: \(outcome)")
                 }
                 try? await Task.sleep(for: .seconds(5 * 60))
             }
