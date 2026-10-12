@@ -6,6 +6,7 @@ struct NoteView: View {
     let thread: Library.Thread
 
     @Environment(Navigation.self) private var navigation
+    @AppStorage("showsTranscript") private var showsTranscript = true
 
     var body: some View {
         let part = thread.parts.last
@@ -32,8 +33,18 @@ struct NoteView: View {
             }
             .frame(minWidth: 360)
 
-            TranscriptPane(model: model, library: library, thread: thread)
-                .frame(width: 380)
+            .overlay(alignment: .topTrailing) {
+                if !showsTranscript {
+                    TranscriptToggle(isShown: $showsTranscript)
+                        .frame(height: 52)
+                        .padding(.trailing, 24)
+                }
+            }
+
+            if showsTranscript {
+                TranscriptPane(model: model, library: library, thread: thread, isShown: $showsTranscript)
+                    .frame(width: 380)
+            }
         }
     }
 
@@ -314,10 +325,29 @@ private struct NoteTextView: NSViewRepresentable {
 
 /// The transcript as a reference beside the note. Conversations from earlier
 /// days are collapsed; the last day's are open, separated by the gaps between them.
+/// Shows or hides the transcript beside a note.
+private struct TranscriptToggle: View {
+    @Binding var isShown: Bool
+
+    var body: some View {
+        Button {
+            isShown.toggle()
+        } label: {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isShown ? "Hide transcript" : "Show transcript")
+    }
+}
+
 struct TranscriptPane: View {
     let model: AppModel
     let library: Library
     let thread: Library.Thread
+    @Binding var isShown: Bool
 
     @State private var expanded: Set<String> = []
     private static let end = "end"
@@ -335,6 +365,8 @@ struct TranscriptPane: View {
                 Text("Transcript")
                     .font(Theme.headline)
                 Spacer()
+                TranscriptToggle(isShown: $isShown)
+                    .padding(.trailing, 12)
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13))
                     .foregroundStyle(.quaternary)
