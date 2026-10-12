@@ -190,6 +190,55 @@ final class AppModel {
         Task { await registry?.merge(sourceId, into: destinationId) }
     }
 
+    /// Gives one transcript line to another speaker, or to a new speaker when
+    /// `speakerId` is nil. The line's audio also teaches the registry that voice.
+    func assign(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) {
+        Task {
+            guard let registry,
+                let segment = segments.first(where: { $0.id == segmentId })
+            else { return }
+            var turns = segment.turns ?? [
+                SpeakerTurn(
+                    speakerId: nil, start: 0, end: segment.end.timeIntervalSince(segment.start),
+                    text: segment.text)
+            ]
+            guard turns.indices.contains(turnIndex) else { return }
+            let turn = turns[turnIndex]
+            let seconds = turn.end - turn.start
+            let sourceId = speaker(for: turn.speakerId)?.id
+
+            var embedding: [Float]?
+            if let samples = try? AudioConverter().resampleAudioFile(await store.audioURL(for: segment)) {
+                let rate = Double(VadManager.sampleRate)
+                let lower = max(Int(turn.start * rate), 0)
+                let upper = min(Int(turn.end * rate), samples.count)
+                if lower < upper {
+                    embedding = await registry.embedding(for: Array(samples[lower..<upper]))
+                }
+            }
+
+            let destinationId: UUID
+            if let speakerId {
+                destinationId = speakerId
+                await registry.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+            } else {
+                destinationId = await registry.createSpeaker(
+                    embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+            }
+
+            turns[turnIndex] = SpeakerTurn(
+                speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text)
+            do {
+                try await store.updateTurns([segmentId: turns], on: segment.start)
+            } catch {
+                print("Failed to save speaker change: \(error)")
+            }
+            if let index = segments.firstIndex(where: { $0.id == segmentId }) {
+                segments[index].turns = turns
+            }
+        }
+    }
+
     private func setPaused(_ paused: Bool, reason: PauseReason) {
         if paused {
             pauseReasons.insert(reason)

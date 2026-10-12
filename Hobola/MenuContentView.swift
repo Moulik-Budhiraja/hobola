@@ -114,7 +114,10 @@ struct MenuContentView: View {
 /// One speaker's words within a saved segment, flattened for display.
 private struct TranscriptLine: Identifiable {
     let id: String
+    let segmentId: UUID
+    let turnIndex: Int
     let time: Date
+    /// The speaker after following merges.
     let speakerId: UUID?
     let text: String
 }
@@ -125,11 +128,15 @@ struct TranscriptView: View {
     private var lines: [TranscriptLine] {
         model.segments.flatMap { segment -> [TranscriptLine] in
             guard let turns = segment.turns, !turns.isEmpty else {
-                return [TranscriptLine(id: segment.id.uuidString, time: segment.start, speakerId: nil, text: segment.text)]
+                return [
+                    TranscriptLine(
+                        id: segment.id.uuidString, segmentId: segment.id, turnIndex: 0,
+                        time: segment.start, speakerId: nil, text: segment.text)
+                ]
             }
             return turns.enumerated().map { index, turn in
                 TranscriptLine(
-                    id: "\(segment.id.uuidString)-\(index)",
+                    id: "\(segment.id.uuidString)-\(index)", segmentId: segment.id, turnIndex: index,
                     time: segment.start.addingTimeInterval(turn.start),
                     speakerId: model.speaker(for: turn.speakerId)?.id,
                     text: turn.text)
@@ -148,14 +155,13 @@ struct TranscriptView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                            let showsSpeaker = index == 0 || lines[index - 1].speakerId != line.speakerId
                             LineRow(
-                                time: line.time, text: line.text, isPartial: false,
-                                speaker: showsSpeaker ? .some(model.speaker(for: line.speakerId)) : nil,
+                                line: line,
+                                showsSpeaker: index == 0 || lines[index - 1].speakerId != line.speakerId,
                                 model: model)
                         }
                         if let partialText = model.partialText {
-                            LineRow(time: nil, text: partialText, isPartial: true, speaker: nil, model: model)
+                            PartialRow(text: partialText)
                         }
                         Color.clear.frame(height: 1).id(bottomID)
                     }
@@ -171,59 +177,129 @@ struct TranscriptView: View {
     private let bottomID = "bottom"
 }
 
-private struct LineRow: View {
+private struct TimeLabel: View {
     let time: Date?
+
+    var body: some View {
+        Text(time.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .frame(width: 58, alignment: .leading)
+    }
+}
+
+private struct PartialRow: View {
     let text: String
-    let isPartial: Bool
-    /// nil hides the label. `.some(nil)` shows it for a voice with no speaker.
-    let speaker: SpeakerProfile??
-    let model: AppModel
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(time.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now")
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.tertiary)
-                .frame(width: 58, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                if let speaker {
-                    if let speaker {
-                        SpeakerLabel(speaker: speaker, model: model)
-                            .padding(.top, 4)
-                    } else {
-                        Text("Unknown")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 4)
-                    }
-                }
-                Text(text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(isPartial ? .secondary : .primary)
-                    .textSelection(.enabled)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            TimeLabel(time: nil)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
-/// A speaker's name that opens the speaker editor when clicked.
-private struct SpeakerLabel: View {
-    let speaker: SpeakerProfile
+private struct LineRow: View {
+    let line: TranscriptLine
+    let showsSpeaker: Bool
     let model: AppModel
-    @State private var isEditing = false
+    @State private var isHovering = false
+    @State private var isEditingSpeaker = false
+
+    private var speaker: SpeakerProfile? { model.speaker(for: line.speakerId) }
 
     var body: some View {
-        Button {
-            isEditing = true
-        } label: {
-            Text(speaker.displayName)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(speaker.color)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            TimeLabel(time: line.time)
+            VStack(alignment: .leading, spacing: 2) {
+                if showsSpeaker {
+                    speakerLabel.padding(.top, 4)
+                }
+                Text(line.text)
+                    .font(.system(size: 13))
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Menu {
+                LineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(isHovering ? 1 : 0)
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $isEditing, arrowEdge: .trailing) {
-            SpeakerEditor(speaker: speaker, model: model)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .contextMenu {
+            LineMenu(line: line, speaker: speaker, model: model) { isEditingSpeaker = true }
+        }
+        .popover(isPresented: $isEditingSpeaker, arrowEdge: .trailing) {
+            if let speaker {
+                SpeakerEditor(speaker: speaker, model: model)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var speakerLabel: some View {
+        if let speaker {
+            Button {
+                isEditingSpeaker = true
+            } label: {
+                Text(speaker.displayName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(speaker.color)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text("Unknown")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// Actions for one transcript line: move it to another speaker, or edit the
+/// speaker it belongs to.
+private struct LineMenu: View {
+    let line: TranscriptLine
+    let speaker: SpeakerProfile?
+    let model: AppModel
+    let editSpeaker: () -> Void
+
+    var body: some View {
+        let targets = model.activeSpeakers.filter { !$0.isProvisional && $0.id != speaker?.id }
+
+        Menu("Assign line to") {
+            ForEach(targets) { target in
+                Button(target.displayName) {
+                    model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: target.id)
+                }
+            }
+            if !targets.isEmpty { Divider() }
+            Button("New speaker") {
+                model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: nil)
+            }
+        }
+
+        if let speaker {
+            Menu("Merge \(speaker.displayName) into") {
+                ForEach(targets) { target in
+                    Button(target.displayName) { model.merge(speaker.id, into: target.id) }
+                }
+            }
+            .disabled(targets.isEmpty)
+            Divider()
+            Button("Rename \(speaker.displayName)…", action: editSpeaker)
+            Button(speaker.isMe ? "This isn't me" : "This is me") {
+                model.setMe(speaker.id, !speaker.isMe)
+            }
         }
     }
 }

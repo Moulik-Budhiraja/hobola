@@ -167,19 +167,16 @@ actor SpeakerRegistry {
     /// voice is too short to trust as a new person.
     private func match(_ embedding: [Float], seconds: Double, at date: Date) -> UUID? {
         let best = profiles.values
-            .filter { $0.mergedInto == nil }
+            .filter { $0.mergedInto == nil && !$0.centroid.isEmpty }
             .map { ($0.id, SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
             .min { $0.1 < $1.1 }
 
-        if let (id, distance) = best, distance < Self.matchThreshold, var profile = profiles[id] {
+        if let (id, distance) = best, distance < Self.matchThreshold {
             if distance < Self.updateThreshold && seconds >= Self.minUpdateSeconds {
-                let weight = Float(min(profile.speechSeconds, 300))
-                profile.centroid = normalized(
-                    zip(profile.centroid, embedding).map { $0 * weight + $1 * Float(seconds) })
+                addEmbedding(embedding, seconds: seconds, to: id)
             }
-            profile.speechSeconds += seconds
-            profile.lastSeen = date
-            profiles[id] = profile
+            profiles[id]?.speechSeconds += seconds
+            profiles[id]?.lastSeen = date
             promoteIfReady(id)
             return id
         }
@@ -202,6 +199,52 @@ actor SpeakerRegistry {
     }
 
     // MARK: - Editing
+
+    /// Voice embedding for a clip of one person talking, or nil if it is too short.
+    func embedding(for clip: [Float]) -> [Float]? {
+        guard clip.count >= VadManager.sampleRate / 2,
+            let embedding = try? diarizer.extractSpeakerEmbedding(from: clip.prefix(Self.maxEmbeddingSamples))
+        else { return nil }
+        return normalized(embedding)
+    }
+
+    /// Moves a line's speech from one speaker to another after the user
+    /// reassigns it. The user has confirmed the voice, so the embedding updates
+    /// the target's centroid whatever its distance.
+    func reassign(embedding: [Float]?, seconds: Double, from sourceId: UUID?, to destinationId: UUID) {
+        guard sourceId != destinationId, profiles[destinationId] != nil else { return }
+        if let sourceId, let source = profiles[sourceId] {
+            profiles[sourceId]?.speechSeconds = max(source.speechSeconds - seconds, 0)
+        }
+        if let embedding, seconds >= Self.minUpdateSeconds {
+            addEmbedding(embedding, seconds: seconds, to: destinationId)
+        }
+        profiles[destinationId]?.speechSeconds += seconds
+        promoteIfReady(destinationId)
+        save()
+    }
+
+    /// Creates a numbered speaker for a line the user says is someone new.
+    func createSpeaker(embedding: [Float]?, seconds: Double, from sourceId: UUID?, at date: Date) -> UUID {
+        let profile = SpeakerProfile(
+            id: UUID(), number: nextNumber, name: nil, isMe: false, centroid: embedding ?? [],
+            speechSeconds: 0, firstSeen: date, lastSeen: date, mergedInto: nil)
+        nextNumber += 1
+        profiles[profile.id] = profile
+        reassign(embedding: nil, seconds: seconds, from: sourceId, to: profile.id)
+        return profile.id
+    }
+
+    private func addEmbedding(_ embedding: [Float], seconds: Double, to id: UUID) {
+        guard let profile = profiles[id] else { return }
+        if profile.centroid.isEmpty {
+            profiles[id]?.centroid = embedding
+            return
+        }
+        let weight = Float(min(profile.speechSeconds, 300))
+        profiles[id]?.centroid = normalized(
+            zip(profile.centroid, embedding).map { $0 * weight + $1 * Float(seconds) })
+    }
 
     func rename(_ id: UUID, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,8 +271,12 @@ actor SpeakerRegistry {
 
         let sourceWeight = Float(source.speechSeconds)
         let destinationWeight = Float(destination.speechSeconds)
-        destination.centroid = normalized(
-            zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
+        if destination.centroid.isEmpty {
+            destination.centroid = source.centroid
+        } else if !source.centroid.isEmpty {
+            destination.centroid = normalized(
+                zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
+        }
         destination.speechSeconds += source.speechSeconds
         destination.firstSeen = min(destination.firstSeen, source.firstSeen)
         destination.lastSeen = max(destination.lastSeen, source.lastSeen)
