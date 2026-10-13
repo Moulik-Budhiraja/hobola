@@ -1,8 +1,10 @@
 import Foundation
 
 /// The read-only `hobola` command coding agents use to look up the owner's
-/// notes and transcripts. `~/.local/bin/hobola` links to the Hobola binary,
-/// which runs this instead of the app when it's started under that name.
+/// notes and transcripts: their own conversations on this Mac, and the copy
+/// of the workspace's notes the app keeps, which includes notes others shared
+/// and the owner's notes from other Macs. `~/.local/bin/hobola` links to the
+/// Hobola binary, which runs this instead of the app when it's started under that name.
 enum HobolaCLI {
     static let usage = """
         Usage: hobola <command> [options]
@@ -16,7 +18,8 @@ enum HobolaCLI {
                                        A note's transcript.
           people                       Everyone with a name.
 
-        <note> is an ID like T42. <when> is today, yesterday, 3d, 2w or 2026-10-01.
+        <note> is an ID like T42 for a conversation on this Mac, or W-1a2b3c4d
+        for a note from the workspace. <when> is today, yesterday, 3d, 2w or 2026-10-01.
         Queries use SQLite FTS5 syntax: words, "exact phrase", OR, deck*.
         """
 
@@ -43,10 +46,10 @@ enum HobolaCLI {
             case "recent":
                 print(library.recent(filter: try Filter(options, library), limit: try limit(options, default: 20)))
             case "show":
-                print(library.show(try library.topic(options.positional(0, name: "note"))))
+                print(library.show(try library.item(options.positional(0, name: "note"))))
             case "transcript":
-                let topic = try library.topic(options.positional(0, name: "note"))
-                print(try library.transcript(topic, lines: options.value("lines")))
+                let item = try library.item(options.positional(0, name: "note"))
+                print(try library.transcript(item, lines: options.value("lines")))
             case "people":
                 print(library.people())
             default:
@@ -77,11 +80,23 @@ enum HobolaCLI {
             until = try options.value("until").map { try Self.date($0, endOfDay: true) }
         }
 
-        func matches(_ topic: Topic, _ library: Library) -> Bool {
-            if let since, topic.lastLineAt < since { return false }
-            if let until, topic.firstLineAt > until { return false }
-            if let person, !library.people(in: topic.id).contains(where: { $0.handle == person.handle }) { return false }
-            return true
+        func matches(_ item: Item, _ library: Library) -> Bool {
+            if let since, item.end < since { return false }
+            if let until, item.start > until { return false }
+            guard let person else { return true }
+            switch item {
+            case .topic(let topic):
+                return library.people(in: topic.id).contains { $0.handle == person.handle }
+            case .shared(let note):
+                // Someone in another person's note is only known by name.
+                let first = person.name.split(separator: " ").first.map { $0.lowercased() } ?? ""
+                return note.people.contains { other in
+                    if person.isMe { return other.memberId != nil && other.memberId == library.myId }
+                    let names = [other.name, other.fullName ?? other.name].map { $0.lowercased() }
+                    return names.contains(person.name.lowercased())
+                        || other.name.split(separator: " ").first.map { $0.lowercased() } == first
+                }
+            }
         }
 
         /// `today`, `yesterday`, `3d`, `2w`, `12h` or `2026-10-01`. A day as
@@ -109,7 +124,28 @@ enum HobolaCLI {
         }
     }
 
-    /// Topics, notes, speakers and transcripts as saved on disk.
+    /// A conversation on this Mac, or a kept copy of a note from the workspace.
+    enum Item {
+        case topic(Topic)
+        case shared(SharedNote)
+
+        var start: Date {
+            switch self {
+            case .topic(let topic): topic.firstLineAt
+            case .shared(let note): note.startedAt
+            }
+        }
+
+        var end: Date {
+            switch self {
+            case .topic(let topic): topic.lastLineAt
+            case .shared(let note): note.startedAt.addingTimeInterval(TimeInterval(note.durationSeconds))
+            }
+        }
+    }
+
+    /// Topics, notes, speakers and transcripts as saved on disk, and the
+    /// workspace's notes as the app keeps them.
     struct Library {
         struct Line {
             let label: String
@@ -121,106 +157,184 @@ enum HobolaCLI {
         let notes: [Int: Note]
         let speakers: SpeakerDirectory
         let lines: [Int: [Line]]
+        /// Workspace notes, oldest first, without this Mac's own, which are topics.
+        let workspace: [SharedNote]
+        /// Spaces and folders, and the owner's account.
+        let me: ServerMe?
+
+        var myId: String? { me?.user.id }
 
         static func load() throws -> Library {
-            guard let raw = try? Data(contentsOf: TopicStore.fileURL) else {
-                throw RunState.Failure("Hobola has no notes yet. It keeps them in \(TranscriptStore.dataURL.path).")
+            let stored = try (try? Data(contentsOf: TopicStore.fileURL)).map {
+                try TopicStore.decoder.decode(TopicStore.Stored.self, from: $0)
             }
-            let stored = try TopicStore.decoder.decode(TopicStore.Stored.self, from: raw)
             let notes = (try? Data(contentsOf: NoteStore.fileURL))
                 .flatMap { try? TopicStore.decoder.decode(NoteStore.Stored.self, from: $0) }?.notes ?? []
 
             // Numbered per topic in time order, the same way the note writer saw them.
             var lines: [Int: [Line]] = [:]
-            for segment in TranscriptStore.allSegments() {
-                guard let assignment = stored.assignments[segment.id.uuidString], let topic = assignment.topic,
-                    assignment.kind != .noise
-                else { continue }
-                let label = "L\((lines[topic]?.count ?? 0) + 1)"
-                lines[topic, default: []].append(Line(label: label, segment: segment, isAside: assignment.kind == .aside))
+            if let stored {
+                for segment in TranscriptStore.allSegments() {
+                    guard let assignment = stored.assignments[segment.id.uuidString], let topic = assignment.topic,
+                        assignment.kind != .noise
+                    else { continue }
+                    let label = "L\((lines[topic]?.count ?? 0) + 1)"
+                    lines[topic, default: []].append(Line(label: label, segment: segment, isAside: assignment.kind == .aside))
+                }
+            }
+
+            // This Mac's own notes are already here as topics, with their
+            // audio's transcript, unless this Mac's data was cleared since.
+            // Run through the link, this process isn't in the app's bundle, so
+            // the app's settings are read by its domain.
+            let settings = UserDefaults(suiteName: "dev.moulik.hobola") ?? .standard
+            let thisMac = settings.string(forKey: "sharingInstallId").map { "\($0):" }
+            let topicIds = Set((stored?.topics ?? []).map(\.id))
+            let workspace = WorkspaceCopy.loadNotes().values
+                .filter { note in
+                    guard let thisMac, let key = note.sourceKey, key.hasPrefix(thisMac),
+                        let topic = Int(key.dropFirst(thisMac.count))
+                    else { return true }
+                    return !topicIds.contains(topic)
+                }
+                .sorted { $0.startedAt < $1.startedAt }
+
+            guard stored != nil || !workspace.isEmpty else {
+                throw RunState.Failure(
+                    "Hobola has no notes yet. It keeps them in \(TranscriptStore.dataURL.path), and keeps the workspace's notes there once you sign in.")
             }
             return Library(
-                topics: stored.topics.sorted { $0.id < $1.id },
+                topics: (stored?.topics ?? []).sorted { $0.id < $1.id },
                 notes: Dictionary(notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last }),
                 speakers: SpeakerDirectory.load(),
-                lines: lines)
+                lines: lines,
+                workspace: workspace,
+                me: WorkspaceCopy.loadMe())
         }
+
+        var items: [Item] { topics.map(Item.topic) + workspace.map(Item.shared) }
 
         // MARK: Commands
 
         func searchNotes(_ query: String, filter: Filter, limit: Int) throws -> String {
+            let items = self.items
             let index = try SearchIndex(columns: [("title", 5), ("description", 2), ("body", 1)])
-            for topic in topics {
-                let note = notes[topic.id]
-                try index.insert(id: Int64(topic.id), [note?.title ?? topic.title, topic.description, note.map { resolve($0.body) } ?? ""])
+            for (position, item) in items.enumerated() {
+                switch item {
+                case .topic(let topic):
+                    let note = notes[topic.id]
+                    try index.insert(
+                        id: Int64(position), [note?.title ?? topic.title, topic.description, note.map { resolve($0.body) } ?? ""])
+                case .shared(let note):
+                    try index.insert(id: Int64(position), [note.title, "", resolve(note.body, in: note)])
+                }
             }
-            let hits = try index.search(query).compactMap { hit in
-                topics.first { $0.id == Int(hit.id) }.map { (topic: $0, snippet: hit.snippet) }
-            }
-            .filter { filter.matches($0.topic, self) }
+            let hits = try index.search(query)
+                .map { (item: items[Int($0.id)], snippet: $0.snippet) }
+                .filter { filter.matches($0.item, self) }
             guard !hits.isEmpty else {
                 return "No notes match \"\(query)\". Try other words, or search what was said with --transcripts."
             }
             return hits.prefix(limit).map { hit in
-                "\(heading(hit.topic))\n  \(link(hit.topic.id))\n  \(flatten(hit.snippet))"
+                "\(heading(hit.item))\n  \(link(hit.item))\n  \(flatten(hit.snippet))"
             }.joined(separator: "\n\n")
         }
 
         func searchTranscripts(_ query: String, filter: Filter, limit: Int) throws -> String {
             // One row per speaker turn, so each hit shows who said it.
             struct Entry {
-                let topic: Topic
-                let line: Line
-                let speaker: UUID?
+                let item: Item
+                let label: String
+                let start: Date
+                let isAside: Bool
+                let tag: String
             }
             var entries: [Entry] = []
             let index = try SearchIndex(columns: [("text", 1)])
-            for topic in topics where filter.matches(topic, self) {
-                for line in lines[topic.id] ?? [] {
-                    let turns = line.segment.turns ?? []
-                    let parts = turns.isEmpty ? [(speaker: UUID?.none, text: line.segment.text)] : turns.map { (speaker: $0.speakerId, text: $0.text) }
-                    for part in parts {
-                        try index.insert(id: Int64(entries.count), [part.text])
-                        entries.append(Entry(topic: topic, line: line, speaker: part.speaker))
+            func add(_ entry: Entry, _ text: String) throws {
+                try index.insert(id: Int64(entries.count), [text])
+                entries.append(entry)
+            }
+            for item in items where filter.matches(item, self) {
+                switch item {
+                case .topic(let topic):
+                    for line in lines[topic.id] ?? [] {
+                        let turns = line.segment.turns ?? []
+                        let parts = turns.isEmpty ? [(speaker: UUID?.none, text: line.segment.text)] : turns.map { (speaker: $0.speakerId, text: $0.text) }
+                        for part in parts {
+                            try add(
+                                Entry(
+                                    item: item, label: line.label, start: line.segment.start, isAside: line.isAside,
+                                    tag: speakers.tag(for: part.speaker)), part.text)
+                        }
+                    }
+                case .shared(let note):
+                    for line in sharedLines(note) {
+                        try add(
+                            Entry(item: item, label: line.label, start: line.start, isAside: line.isAside, tag: line.tag),
+                            line.text)
                     }
                 }
             }
 
-            var order: [Int] = []
-            var matches: [Int: [String]] = [:]
+            var order: [String] = []
+            var found: [String: (item: Item, lines: [String])] = [:]
             for hit in try index.search(query) {
                 let entry = entries[Int(hit.id)]
-                if matches[entry.topic.id] == nil { order.append(entry.topic.id) }
-                let time = TranscriptText.clock.string(from: entry.line.segment.start)
-                let aside = entry.line.isAside ? "(aside) " : ""
-                matches[entry.topic.id, default: []].append(
-                    "\(entry.line.label) \(time) \(aside)\(speakers.tag(for: entry.speaker)) \(flatten(hit.snippet))")
+                let key = id(entry.item)
+                if found[key] == nil {
+                    order.append(key)
+                    found[key] = (entry.item, [])
+                }
+                let time = TranscriptText.clock.string(from: entry.start)
+                let aside = entry.isAside ? "(aside) " : ""
+                found[key]?.lines.append("\(entry.label) \(time) \(aside)\(entry.tag) \(flatten(hit.snippet))")
             }
             guard !order.isEmpty else { return "Nobody said anything matching \"\(query)\"." }
 
             let shown = 5
-            return order.prefix(limit).compactMap { id in
-                guard let topic = topics.first(where: { $0.id == id }), let lines = matches[id] else { return nil }
-                var out = "\(heading(topic))\n  \(link(id))\n" + lines.prefix(shown).map { "  \($0)" }.joined(separator: "\n")
+            return order.prefix(limit).compactMap { key in
+                guard let (item, lines) = found[key] else { return nil }
+                var out = "\(heading(item))\n  \(link(item))\n" + lines.prefix(shown).map { "  \($0)" }.joined(separator: "\n")
                 if lines.count > shown { out += "\n  (\(lines.count - shown) more)" }
                 return out
             }.joined(separator: "\n\n")
         }
 
         func recent(filter: Filter, limit: Int) -> String {
-            let recent = topics.filter { filter.matches($0, self) }.sorted { $0.lastLineAt > $1.lastLineAt }.prefix(limit)
+            let recent = items.filter { filter.matches($0, self) }.sorted { $0.end > $1.end }.prefix(limit)
             guard !recent.isEmpty else { return "No notes match." }
-            return recent.map { topic in
-                "\(heading(topic))\n  \(link(topic.id))\n  \(topic.description)"
+            return recent.map { item in
+                "\(heading(item))\n  \(link(item))\n  \(summary(item))"
             }.joined(separator: "\n\n")
         }
 
-        func show(_ topic: Topic) -> String {
+        func show(_ item: Item) -> String {
+            switch item {
+            case .topic(let topic): show(topic)
+            case .shared(let note): show(note)
+            }
+        }
+
+        func transcript(_ item: Item, lines range: String?) throws -> String {
+            switch item {
+            case .topic(let topic): return try transcript(topic, lines: range)
+            case .shared(let note):
+                let rows = sharedLines(note).map { line in
+                    TranscriptText.Row(
+                        label: line.label, start: line.start, end: line.end,
+                        text: (line.isAside ? "(aside) " : "") + "\(line.tag) \(line.text)")
+                }
+                return try render(rows, range: range, header: "# Transcript of \(id(item)) \"\(note.title)\" · \(link(item))\n")
+            }
+        }
+
+        private func show(_ topic: Topic) -> String {
             let note = notes[topic.id]
             var out = "# \(note?.title ?? topic.title)\n"
             out += "T\(topic.id) · \(NotesCLI.span(topic.firstLineAt, topic.lastLineAt))\(topic.isClosed ? "" : " · still going")\n"
             out += "People: \(names(in: topic.id))\n"
-            out += "Link: \(link(topic.id))\n"
+            out += "Link: \(link(.topic(topic)))\n"
             if let earlier = topic.continues.flatMap({ id in topics.first { $0.id == id } }) {
                 out += "Continues: T\(earlier.id) \"\(title(earlier))\" (\(day(earlier.firstLineAt)))\n"
             }
@@ -237,12 +351,18 @@ enum HobolaCLI {
             return out
         }
 
-        func transcript(_ topic: Topic, lines range: String?) throws -> String {
-            var rows = (lines[topic.id] ?? []).map { line in
+        private func transcript(_ topic: Topic, lines range: String?) throws -> String {
+            let rows = (lines[topic.id] ?? []).map { line in
                 TranscriptText.Row(
                     label: line.label, start: line.segment.start, end: line.segment.end,
                     text: (line.isAside ? "(aside) " : "") + speakers.render(line.segment))
             }
+            let item = Item.topic(topic)
+            return try render(rows, range: range, header: "# Transcript of T\(topic.id) \"\(title(topic))\" · \(link(item))\n")
+        }
+
+        private func render(_ rows: [TranscriptText.Row], range: String?, header: String) throws -> String {
+            var rows = rows
             if let range {
                 guard let match = range.uppercased().wholeMatch(of: #/L?(\d+)(?:-L?(\d+))?/#), let from = Int(match.1) else {
                     throw RunState.Failure("--lines takes a range like L10-L40.")
@@ -250,7 +370,6 @@ enum HobolaCLI {
                 let to = match.2.flatMap { Int($0) } ?? from
                 rows = Array(rows.dropFirst(max(from - 1, 0)).prefix(max(to - from + 1, 0)))
             }
-            let header = "# Transcript of T\(topic.id) \"\(title(topic))\" · \(link(topic.id))\n"
             guard !rows.isEmpty else { return header + "No lines\(range == nil ? "" : " in \(range!)")." }
             return header + TranscriptText.render(rows)
         }
@@ -277,13 +396,26 @@ enum HobolaCLI {
 
         // MARK: Lookup
 
-        /// `T42`, `42` or `hobola://note/42`.
-        func topic(_ text: String) throws -> Topic {
-            let digits = text.lowercased().replacingOccurrences(of: "hobola://note/", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "t"))
-            guard let id = Int(digits), let topic = topics.first(where: { $0.id == id }) else {
-                throw RunState.Failure("There is no note \(text). Notes are IDs like T42, from hobola search or hobola recent.")
+        /// `T42`, `42` or `hobola://note/42` for a topic here. `W-1a2b3c4d`,
+        /// a full server ID, or a `hobola://shared-note/` or website link for
+        /// a workspace note.
+        func item(_ text: String) throws -> Item {
+            let lowered = text.lowercased()
+            let shared = ["hobola://shared-note/", NotesServer.url("/notes/").absoluteString.lowercased(), "w-"]
+            if let prefix = shared.first(where: { lowered.hasPrefix($0) }) {
+                let key = lowered.dropFirst(prefix.count).replacingOccurrences(of: "-", with: "")
+                if !key.isEmpty, let note = workspace.first(where: { $0.id.lowercased().replacingOccurrences(of: "-", with: "").hasPrefix(key) }) {
+                    return .shared(note)
+                }
+            } else if let note = workspace.first(where: { $0.id.lowercased() == lowered }) {
+                return .shared(note)
             }
-            return topic
+            let digits = lowered.replacingOccurrences(of: "hobola://note/", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "t"))
+            guard let id = Int(digits), let topic = topics.first(where: { $0.id == id }) else {
+                throw RunState.Failure(
+                    "There is no note \(text). Notes are IDs like T42 or W-1a2b3c4d, from hobola search or hobola recent.")
+            }
+            return .topic(topic)
         }
 
         /// A person by name, handle like `S2`, or `me`.
@@ -303,6 +435,13 @@ enum HobolaCLI {
             if partial.count > 1 {
                 throw RunState.Failure("\"\(text)\" could be \(partial.map(\.name).sorted().joined(separator: " or ")). Use the full name.")
             }
+            // Someone only in the workspace's notes, known by name.
+            let named = workspace.flatMap(\.people).first { person in
+                [person.name, person.fullName ?? person.name].contains { name in
+                    name.lowercased() == query || name.lowercased().split(separator: " ").contains { $0.hasPrefix(query) }
+                }
+            }
+            if let named { return SpeakerDirectory.Speaker(handle: nil, name: named.fullName ?? named.name, isMe: false) }
             throw RunState.Failure("Nobody is called \"\(text)\". hobola people lists everyone with a name.")
         }
 
@@ -321,19 +460,46 @@ enum HobolaCLI {
 
         // MARK: Formatting
 
-        func link(_ topicId: Int) -> String { "hobola://note/\(topicId)" }
+        func id(_ item: Item) -> String {
+            switch item {
+            case .topic(let topic): "T\(topic.id)"
+            case .shared(let note): "W-" + note.id.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+            }
+        }
+
+        func link(_ item: Item) -> String {
+            switch item {
+            case .topic(let topic): "hobola://note/\(topic.id)"
+            case .shared(let note): "hobola://shared-note/\(note.id)"
+            }
+        }
 
         private func title(_ topic: Topic) -> String { notes[topic.id]?.title ?? topic.title }
 
-        /// `T42 "Deck plan" · Tue, Oct 6, 14:02–14:48 · Jeffrey, Moulik (me)`.
-        private func heading(_ topic: Topic) -> String {
-            var parts = ["T\(topic.id) \"\(title(topic))\"", NotesCLI.span(topic.firstLineAt, topic.lastLineAt), names(in: topic.id)]
-            if !topic.isClosed {
-                parts.append("still going")
-            } else if notes[topic.id] == nil {
-                parts.append("no note yet")
+        /// `T42 "Deck plan" · Tue, Oct 6, 14:02–14:48 · Jeffrey, Moulik (me)`, and
+        /// for a workspace note whose it is and where.
+        private func heading(_ item: Item) -> String {
+            switch item {
+            case .topic(let topic):
+                var parts = ["T\(topic.id) \"\(title(topic))\"", NotesCLI.span(topic.firstLineAt, topic.lastLineAt), names(in: topic.id)]
+                if !topic.isClosed {
+                    parts.append("still going")
+                } else if notes[topic.id] == nil {
+                    parts.append("no note yet")
+                }
+                return parts.joined(separator: " · ")
+            case .shared(let note):
+                return ["\(id(item)) \"\(note.title)\"", NotesCLI.span(item.start, item.end), names(in: note), place(of: note)]
+                    .joined(separator: " · ")
             }
-            return parts.joined(separator: " · ")
+        }
+
+        /// A topic's description, or where a workspace note is.
+        private func summary(_ item: Item) -> String {
+            switch item {
+            case .topic(let topic): topic.description
+            case .shared(let note): flatten(String(resolve(note.body, in: note).prefix(200)))
+            }
         }
 
         private func names(in topicId: Int) -> String {
@@ -344,7 +510,7 @@ enum HobolaCLI {
             return parts.isEmpty ? "nobody identified" : parts.joined(separator: ", ")
         }
 
-        private func day(_ date: Date) -> String {
+        func day(_ date: Date) -> String {
             date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
         }
 
@@ -365,7 +531,7 @@ enum HobolaCLI {
         }
 
         /// A snippet on one line, without Markdown headings and bullets.
-        private func flatten(_ text: String) -> String {
+        func flatten(_ text: String) -> String {
             text.split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces).replacing(#/^(#+|-)\s+/#, with: "") }
                 .filter { !$0.isEmpty }.joined(separator: " / ")

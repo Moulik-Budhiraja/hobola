@@ -5,7 +5,7 @@ description: Look up the user's in-person conversations recorded by Hobola. Use 
 
 # Hobola notes
 
-Hobola runs on the user's Mac and records the conversations they have in person during the day. It splits the day into topics and writes a note for each one. The `hobola` command reads those notes and transcripts. It can't change anything.
+Hobola runs on the user's Mac and records the conversations they have in person during the day. It splits the day into topics and writes a note for each one. When the user is signed in to their workspace, the Mac also keeps a copy of every workspace note they can see: notes colleagues shared in their spaces, and the user's own notes from their other Macs and iPhone. The `hobola` command reads all of these, from disk, so it works offline. It can't change anything.
 
 The command is installed at `~/.local/bin/hobola`. If `hobola` isn't found, run it by that path. It reads `~/Library/Application Support/Hobola`, so a sandboxed agent may need permission to read that folder.
 
@@ -25,13 +25,13 @@ hobola people
 
 `recent` lists notes newest first, with each note's date, people and a one-line description. A conversation that is still going, or whose note hasn't been written yet, is listed with its description and no note.
 
-`show` prints one note in full: title, when it happened, who was there, its link, the notes it continues or is continued by, and the note body. Notes are IDs like `T42`, and every note has a link like `hobola://note/42` that opens it in the Hobola app. `search` and `recent` print the link with each result too.
+`show` prints one note in full: title, when it happened, who was there, its link, the notes it continues or is continued by, and the note body. Conversations recorded on this Mac are IDs like `T42`, with links like `hobola://note/42`. Workspace notes are IDs like `W-1a2b3c4d`, with links like `hobola://shared-note/<id>`, and their headings say whose note it is and which space and folder it's in, such as `Jeffrey's note in Proletic / Team meetings`. Every link opens the note in the Hobola app. `search` and `recent` print the link with each result too, and list both kinds together.
 
 `transcript` prints a note's transcript, one line per utterance with the time and speaker. Transcripts can run to thousands of lines, so use `--lines` with the line IDs that `search --transcripts` returns.
 
-`people` lists every named speaker with when they were last heard and how many notes they're in. The user is marked `(me)`.
+`people` lists every speaker the user has named on this Mac, with when they were last heard and how many notes they're in. The user is marked `(me)`.
 
-`--with` takes a name as `people` prints it, a first name if only one person has it, or `me`. It matches conversations the person spoke in. `--since` and `--until` take `today`, `yesterday`, a count like `3d` or `2w`, or a date like `2026-10-01`.
+`--with` takes a name as `people` prints it, a first name if only one person has it, or `me`. It also takes the name of someone who is only in workspace notes. It matches conversations the person spoke in. `--since` and `--until` take `today`, `yesterday`, a count like `3d` or `2w`, or a date like `2026-10-01`.
 
 ## How to look things up
 
