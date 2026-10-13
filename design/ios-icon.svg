@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<!-- The Mac icon's artwork, full bleed for iOS, which rounds the corners itself. -->
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26303D"/><stop offset="1" stop-color="#121820"/></linearGradient>
+<linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.10"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<clipPath id="lens"><circle cx="604" cy="512" r="212"/></clipPath></defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<rect width="1024" height="1024" fill="url(#sheen)"/>
+<g transform="translate(512 512) scale(1.12) translate(-512 -512)">
+<circle cx="420" cy="512" r="196" fill="none" stroke="#F4ECDF" stroke-width="32"/>
+<circle cx="604" cy="512" r="196" fill="none" stroke="#F4ECDF" stroke-width="32"/>
+<circle cx="420" cy="512" r="212" fill="#F2B04E" clip-path="url(#lens)"/>
+<g fill="#141A22"><rect x="445" y="462" width="24" height="100" rx="12"/><rect x="500" y="402" width="24" height="220" rx="12"/><rect x="555" y="477" width="24" height="70" rx="12"/></g>
+</g>
+</svg>

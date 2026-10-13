@@ -1,0 +1,172 @@
+import AuthenticationServices
+import SwiftUI
+
+/// Signing in, then Home, laid out like Granola's: spaces and folders behind
+/// the folder button, recordings and the account at the top right, and the
+/// record button floating at the bottom.
+struct RootView: View {
+    @Environment(Account.self) private var account
+    @Environment(Library.self) private var library
+    @Environment(Recordings.self) private var recordings
+    @Environment(Recorder.self) private var recorder
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var path: [Route] = []
+    @State private var sheet: Sheet?
+
+    enum Sheet: Identifiable {
+        case recordings, account
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Group {
+            if account.isSignedIn {
+                home
+            } else {
+                SignInView()
+            }
+        }
+        .overlay(alignment: .top) { Toast(message: library.toast) }
+        .onChange(of: account.isSignedIn) { _, signedIn in
+            if !signedIn {
+                recorder.stop()
+                library.clear()
+                path = []
+                sheet = nil
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, account.isSignedIn else { return }
+            await library.refresh()
+            // Keeps upload and transcription status current while the app is open.
+            while !Task.isCancelled {
+                await recordings.check()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    private var home: some View {
+        NavigationStack(path: $path) {
+            HomeView()
+                .routes()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink(value: Route.places) {
+                            Image(systemName: "folder")
+                        }
+                        .accessibilityLabel("Spaces")
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            sheet = .recordings
+                        } label: {
+                            Image(systemName: "waveform")
+                        }
+                        .accessibilityLabel("Recordings")
+                        Button {
+                            sheet = .account
+                        } label: {
+                            Text(initial(library.me?.user.displayName ?? ""))
+                                .font(Theme.footnoteBold)
+                                .frame(width: 26, height: 26)
+                                .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
+                        }
+                        .accessibilityLabel("Account")
+                    }
+                }
+        }
+        .overlay(alignment: .bottom) {
+            FloatingRecorder { sheet = .recordings }
+        }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .recordings: RecordingsView()
+            case .account: NavigationStack { AccountView() }
+            }
+        }
+        #if DEBUG
+            .onAppear(perform: openDebugScreen)
+        #endif
+    }
+
+    #if DEBUG
+        /// `HOBOLA_SCREEN` opens a screen at launch, for checking screens in
+        /// the simulator: "places", "account", "recordings", "record:<seconds>", "note:<id>",
+        /// "space:<id>", "folder:<space>:<folder>" or "members:<space>".
+        private func openDebugScreen() {
+            guard let screen = ProcessInfo.processInfo.environment["HOBOLA_SCREEN"] else { return }
+            let parts = screen.split(separator: ":").map(String.init)
+            switch parts.first {
+            case "places": path = [.places]
+            case "account": sheet = .account
+            case "recordings": sheet = .recordings
+            case "record" where parts.count == 2:
+                // Records for that many seconds, to check recording and uploading.
+                sheet = .recordings
+                Task {
+                    await recorder.start()
+                    try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 5))
+                    recorder.stop()
+                }
+            case "note" where parts.count == 2: path = [.note(parts[1])]
+            case "space" where parts.count == 2: path = [.places, .space(parts[1])]
+            case "folder" where parts.count == 3:
+                path = [.places, .space(parts[1]), .folder(spaceId: parts[1], folderId: parts[2])]
+            case "members" where parts.count == 2: path = [.places, .space(parts[1]), .members(parts[1])]
+            default: break
+            }
+        }
+    #endif
+}
+
+private struct SignInView: View {
+    @Environment(Account.self) private var account
+    @Environment(\.webAuthenticationSession) private var session
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image("Logo")
+                .resizable()
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            Text("Hobola")
+                .font(Theme.pageTitle)
+            Spacer()
+            if let error = account.signInError {
+                Text(error)
+                    .font(Theme.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                Task { await account.signIn(with: session) }
+            } label: {
+                Text(account.isSigningIn ? "Waiting for Google…" : "Sign In with Google")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .disabled(account.isSigningIn)
+        }
+        .padding(24)
+    }
+}
+
+/// Copied, moved and failed, shown for a moment at the top.
+private struct Toast: View {
+    let message: String?
+
+    var body: some View {
+        if let message {
+            Text(message)
+                .font(Theme.subheadline.weight(.medium))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect()
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(.snappy, value: message)
+        }
+    }
+}

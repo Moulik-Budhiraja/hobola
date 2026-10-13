@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-/// The notes server at notes.proletic.co: its JSON API for the Mac app and
-/// what it sends back. `HOBOLA_SERVER` points a test run at another server.
+/// The notes server at notes.proletic.co: its JSON API for the Mac and
+/// iPhone apps and what it sends back. `HOBOLA_SERVER` points a test run at another server.
 struct NotesServer {
     static let baseURL: URL = {
         if let override = ProcessInfo.processInfo.environment["HOBOLA_SERVER"], let url = URL(string: override) {
@@ -300,6 +300,8 @@ struct SharedNote: Codable, Hashable {
         let label: String
         let isOwner: Bool
         let memberId: String?
+        /// "owner" or "claim" when linked: whether the owner linked them or they said "That's me".
+        var linkedBy: String? = nil
     }
 
     let id: String
@@ -322,7 +324,7 @@ struct SharedNote: Codable, Hashable {
 
 // MARK: - Keychain
 
-/// The Mac's server token, in the login keychain.
+/// The device's server token, in the keychain.
 enum ServerToken {
     private static let service = "dev.moulik.hobola.notes-server"
     private static let account = NotesServer.baseURL.host ?? "notes"
