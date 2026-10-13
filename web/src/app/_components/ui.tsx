@@ -38,34 +38,50 @@ export function nameHue(name: string) {
   return `var(--person-${(hash % 7) + 1})`;
 }
 
-/** The first person in a note, and how many more were there. */
+/**
+ * Up to three people in a note as overlapping circles, the first on top, the
+ * same as the Mac's `FaceStack`. With more than three, the third circle
+ * counts the rest. It is as wide for one person as for three, so titles
+ * beside it line up.
+ */
 export function NoteAvatar({
-  people,
-  onlyOwner,
+  faces,
   fallback,
 }: {
-  people: string[];
-  onlyOwner: boolean;
+  faces: { name: string; slot: number | null }[];
   fallback: LucideIcon;
 }) {
-  const first = people[0];
+  const shown = faces.length > 3 ? faces.slice(0, 2) : faces;
   return (
-    <span className="relative shrink-0">
-      {first ? (
-        <span
-          className="flex size-8 items-center justify-center rounded-full text-[13px] font-semibold text-white"
-          style={{ background: onlyOwner ? "var(--text-3)" : nameHue(first) }}
-        >
-          {initial(first)}
-        </span>
-      ) : (
-        <span className="bg-fill text-text-2 flex size-8 items-center justify-center rounded-full">
-          <Icon icon={fallback} size={14} />
+    <span className="relative h-6 w-15 shrink-0">
+      {faces.length === 0 && (
+        <span className="bg-fill text-text-2 flex size-6 items-center justify-center rounded-full">
+          <Icon icon={fallback} size={12} />
         </span>
       )}
-      {people.length > 1 && (
-        <span className="bg-bg text-text-2 absolute -right-1.5 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full px-[3px] text-[9px] font-semibold">
-          +{people.length - 1}
+      {shown.map((face, index) => (
+        <span
+          key={index}
+          className="ring-bg absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2"
+          style={{
+            left: index * 18,
+            zIndex: 3 - index,
+            background: face.slot
+              ? `var(--person-${face.slot})`
+              : "var(--text-3)",
+          }}
+        >
+          {initial(face.name)}
+        </span>
+      ))}
+      {faces.length > 3 && (
+        <span
+          className="bg-bg ring-bg text-text-2 absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold ring-2"
+          style={{ left: 36 }}
+        >
+          <span className="bg-fill flex size-full items-center justify-center rounded-full pl-[3px]">
+            +{faces.length - 2}
+          </span>
         </span>
       )}
     </span>

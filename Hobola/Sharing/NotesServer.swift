@@ -255,6 +255,14 @@ struct SharedNoteSummary: Codable, Hashable, Identifiable {
     let startedAt: Date
     let durationSeconds: Int
     let people: [String]
+    /// The same people with the hue their speaker number gives them, nil for the owner.
+    /// Missing from servers before 0.1.10.
+    let faces: [Face]?
+
+    struct Face: Codable, Hashable {
+        let name: String
+        let slot: Int?
+    }
 }
 
 /// A note someone published, read from the server.

@@ -93,11 +93,7 @@ function NoteRow({
       <div
         className={`pointer-events-none relative flex h-[52px] items-center gap-3 rounded-lg px-2 ${pinned ? "bg-fill" : "group-hover:bg-fill"}`}
       >
-        <NoteAvatar
-          people={note.people}
-          onlyOwner={note.onlyOwner}
-          fallback={AlignLeft}
-        />
+        <NoteAvatar faces={note.faces} fallback={AlignLeft} />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-semibold">{note.title}</span>
           <span className="text-text-2 block truncate text-[12px]">

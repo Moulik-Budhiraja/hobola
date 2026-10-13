@@ -52,7 +52,13 @@ enum Theme {
         return personColors[(number - 1) % personColors.count]
     }
 
-    /// A hue for someone known only by name, as in other people's shared notes.
+    /// One of the seven hues, counted from 1 as the server sends them. Grey without one.
+    static func color(slot: Int?) -> Color {
+        guard let slot, slot >= 1 else { return Color(nsColor: .systemGray) }
+        return personColors[(slot - 1) % personColors.count]
+    }
+
+    /// A hue for someone known only by name, such as a space member.
     static func color(forName name: String) -> Color {
         let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
         return personColors[hash % personColors.count]
@@ -130,6 +136,65 @@ struct Avatar: View {
         case ..<40: 13
         default: 22
         }
+    }
+}
+
+/// Up to three people in a note as overlapping circles, the first on top. With
+/// more than three, the third circle counts the rest. The width is the same
+/// for any number of people, so titles beside it line up.
+struct FaceStack: View {
+    struct Face {
+        let color: Color
+        let initial: String
+    }
+
+    let faces: [Face]
+    var size: CGFloat = 24
+
+    /// The default stack's width, for things that stand in for it.
+    static let width: CGFloat = 24 + 18 * 2
+
+    private var step: CGFloat { size * 3 / 4 }
+
+    var body: some View {
+        let shown = faces.count > 3 ? Array(faces.prefix(2)) : faces
+        ZStack(alignment: .leading) {
+            if faces.count > 3 {
+                // The count leans right, out from under the circle in front.
+                circle(Theme.fill, text: "+\(faces.count - 2)", textColor: .secondary, nudge: 2)
+                    .offset(x: step * 2)
+            }
+            ForEach(Array(shown.enumerated().reversed()), id: \.offset) { index, face in
+                circle(face.color, text: face.initial, textColor: .white)
+                    .offset(x: step * CGFloat(index))
+            }
+        }
+        .frame(width: size + step * 2, height: size, alignment: .leading)
+    }
+
+    private func circle(_ fill: Color, text: String, textColor: Color, nudge: CGFloat = 0) -> some View {
+        Circle()
+            .fill(fill)
+            .frame(width: size, height: size)
+            .overlay {
+                Text(text)
+                    .font(.system(size: size < 28 ? 10 : 13, weight: .semibold))
+                    .foregroundStyle(textColor)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 2)
+                    .offset(x: nudge)
+            }
+            .background(Circle().fill(Theme.windowBackground).padding(-2))
+    }
+}
+
+extension FaceStack.Face {
+    init(_ speaker: SpeakerProfile?) {
+        self.init(color: Theme.color(for: speaker), initial: speaker?.initial ?? "?")
+    }
+
+    init(_ face: SharedNoteSummary.Face) {
+        self.init(color: Theme.color(slot: face.slot), initial: String(face.name.prefix(1)).uppercased())
     }
 }
 

@@ -341,40 +341,20 @@ private struct SharedNoteRow: View {
         return mine ? Format.duration(TimeInterval(note.durationSeconds)) : note.ownerName ?? ""
     }
 
-    /// The same avatar as My notes: the first person, and how many more.
+    /// The same faces as My notes.
     @ViewBuilder
     private func icon(_ thread: Library.Thread?) -> some View {
-        if let thread, let first = thread.people.first {
-            Avatar(speaker: first, size: 32).overlay(alignment: .bottomTrailing) { more(thread.people.count) }
-        } else if let first = note.people.first {
-            Circle()
-                .fill(Theme.color(forName: first))
-                .frame(width: 32, height: 32)
-                .overlay {
-                    Text(String(first.prefix(1)).uppercased())
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .overlay(alignment: .bottomTrailing) { more(note.people.count) }
+        if let thread, !thread.people.isEmpty {
+            FaceStack(faces: thread.people.map(FaceStack.Face.init))
+        } else if let faces = note.faces, !faces.isEmpty {
+            FaceStack(faces: faces.map(FaceStack.Face.init))
         } else {
             Image(systemName: "text.alignleft")
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: 32, height: 32)
+                .frame(width: 24, height: 24)
                 .background(Theme.fill, in: Circle())
-        }
-    }
-
-    @ViewBuilder
-    private func more(_ count: Int) -> some View {
-        if count > 1 {
-            Text("+\(count - 1)")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 3)
-                .frame(minWidth: 16, minHeight: 16)
-                .background(Theme.windowBackground, in: Capsule())
-                .offset(x: 6, y: 4)
+                .frame(width: FaceStack.width, alignment: .leading)
         }
     }
 }

@@ -49,11 +49,19 @@ export function dayAndTime(date: Date) {
   return `${day(date)}, ${time(date)}`;
 }
 
-/** One of seven person hues, the same for someone everywhere. */
-export function personHue(key: string) {
-  let hash = 0;
-  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-  return `var(--person-${(Math.abs(hash) % 7) + 1})`;
+/**
+ * Which of the seven person hues a voice gets, the same as on the Mac that
+ * recorded it: S1 the first, S8 the first again. Null for the owner and
+ * anything that isn't a numbered speaker, which are grey.
+ */
+export function speakerSlot(handle: string) {
+  const number = /^S(\d+)$/.exec(handle)?.[1];
+  return number ? ((Number(number) - 1) % 7) + 1 : null;
+}
+
+export function personHue(handle: string) {
+  const slot = speakerSlot(handle);
+  return slot ? `var(--person-${slot})` : "var(--text-3)";
 }
 
 export function initial(name: string) {

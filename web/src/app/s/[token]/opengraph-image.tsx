@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 
-import { duration, initial } from "~/app/_components/format";
+import { duration, initial, speakerSlot } from "~/app/_components/format";
 import { linkPreview, type Person } from "~/server/library";
 
 // The card a share link unfurls into. Public links show the start of the
@@ -29,10 +29,9 @@ const personHues = [
   "#66d4cf",
 ];
 
-function personHue(key: string) {
-  let hash = 0;
-  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-  return personHues[Math.abs(hash) % 7]!;
+function personHue(handle: string) {
+  const slot = speakerSlot(handle);
+  return slot ? personHues[slot - 1]! : color.text3;
 }
 
 // The card is made once for everyone, so it can't use the reader's timezone.
@@ -218,7 +217,7 @@ export default async function Image({
               {faces.map(({ person, src }, index) => {
                 const hue = person.isOwner
                   ? color.text3
-                  : personHue(person.memberId ?? person.handle);
+                  : personHue(person.handle);
                 return (
                   <div
                     key={person.handle}

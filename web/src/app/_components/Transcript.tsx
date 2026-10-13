@@ -39,7 +39,7 @@ export function Transcript({
               const color =
                 !person || person.isOwner || !person.handle.startsWith("S")
                   ? "var(--text-2)"
-                  : personHue(person.memberId ?? person.handle);
+                  : personHue(person.handle);
               return (
                 <div key={index} className="flex flex-col gap-0.5">
                   <div className="text-[12px] font-semibold" style={{ color }}>

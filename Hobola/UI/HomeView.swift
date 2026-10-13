@@ -196,30 +196,20 @@ private struct NoteRow: View {
     }
 }
 
-/// The main other person in a note, with a count when there are more.
+/// Who was there, up to three faces, or a page for a note with nobody in it.
 private struct NoteIcon: View {
     let people: [SpeakerProfile?]
 
     var body: some View {
-        if let first = people.first {
-            Avatar(speaker: first, size: 32)
-                .overlay(alignment: .bottomTrailing) {
-                    if people.count > 1 {
-                        Text("+\(people.count - 1)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 3)
-                            .frame(minWidth: 16, minHeight: 16)
-                            .background(Theme.windowBackground, in: Capsule())
-                            .offset(x: 6, y: 4)
-                    }
-                }
-        } else {
+        if people.isEmpty {
             Image(systemName: "text.alignleft")
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: 32, height: 32)
+                .frame(width: 24, height: 24)
                 .background(Theme.fill, in: Circle())
+                .frame(width: FaceStack.width, alignment: .leading)
+        } else {
+            FaceStack(faces: people.map(FaceStack.Face.init))
         }
     }
 }

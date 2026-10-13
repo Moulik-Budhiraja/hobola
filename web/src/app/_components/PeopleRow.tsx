@@ -76,7 +76,7 @@ export function PeopleRow({
       {shown.map((person) => {
         const color = person.isOwner
           ? "var(--text-3)"
-          : personHue(person.memberId ?? person.handle);
+          : personHue(person.handle);
         const canClaim =
           viewerId && !viewerIsIn && !person.memberId && !person.isOwner;
         const canUnclaim =

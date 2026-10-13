@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { speakerSlot } from "~/app/_components/format";
 import { db } from "~/server/db";
 import {
   folderMembers,
@@ -214,8 +215,8 @@ export type NoteListItem = {
   durationSeconds: number;
   /** Who was there, everyone else before the owner. */
   people: string[];
-  /** Nobody but the owner was there. */
-  onlyOwner: boolean;
+  /** The same people as avatars, in the hue their speaker number gives them, or grey for the owner. */
+  faces: { name: string; slot: number | null }[];
 };
 
 function whoWasThere(people: Person[]) {
@@ -224,7 +225,10 @@ function whoWasThere(people: Person[]) {
     .sort((a, b) => Number(a.isOwner) - Number(b.isOwner));
   return {
     people: shown.map((p) => p.name),
-    onlyOwner: shown.every((p) => p.isOwner),
+    faces: shown.map((p) => ({
+      name: p.name,
+      slot: p.isOwner ? null : speakerSlot(p.handle),
+    })),
   };
 }
 
