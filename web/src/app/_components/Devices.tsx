@@ -1,6 +1,6 @@
 "use client";
 
-import { Laptop, UserRound } from "lucide-react";
+import { Laptop, Smartphone, UserRound } from "lucide-react";
 
 import { api } from "~/trpc/react";
 
@@ -10,7 +10,7 @@ import { Icon, nameHue, PageHeader } from "./ui";
 import { useViewer } from "./Viewer";
 import { When } from "./When";
 
-/** The account, and the Macs signed in to it, grouped like the Mac's Settings. */
+/** The account, and the Macs and iPhones signed in to it, grouped like the Mac's Settings. */
 export function AccountView({ signOut }: { signOut: React.ReactNode }) {
   const viewer = useViewer();
   return (
@@ -37,7 +37,10 @@ export function AccountView({ signOut }: { signOut: React.ReactNode }) {
           </div>
         </Group>
         <Group title="Macs">
-          <Devices />
+          <Devices kind="mac" />
+        </Group>
+        <Group title="iPhones">
+          <Devices kind="phone" />
         </Group>
       </div>
     </Page>
@@ -61,7 +64,7 @@ function Group({
   );
 }
 
-function Devices() {
+function Devices({ kind }: { kind: "mac" | "phone" }) {
   const utils = api.useUtils();
   const devices = api.devices.list.useQuery();
   const revoke = api.devices.revoke.useMutation({
@@ -77,22 +80,37 @@ function Devices() {
       utils.devices.list.setData(undefined, context?.previous),
     onSettled: () => utils.devices.list.invalidate(),
   });
+  const setHome = api.devices.setHome.useMutation({
+    onMutate: async ({ id }) => {
+      await utils.devices.list.cancel();
+      const previous = utils.devices.list.getData();
+      utils.devices.list.setData(undefined, (old) =>
+        old?.map((d) => (d.kind === "mac" ? { ...d, home: d.id === id } : d)),
+      );
+      return { previous };
+    },
+    onError: (_error, _input, context) =>
+      utils.devices.list.setData(undefined, context?.previous),
+    onSettled: () => utils.devices.list.invalidate(),
+  });
   if (!devices.data) return <div className="h-14" />;
-  if (devices.data.length === 0) {
+  const shown = devices.data.filter((d) => d.kind === kind);
+  if (shown.length === 0) {
     return (
       <p className="text-text-2 flex min-h-11 items-center px-3">
-        No Macs signed in
+        {kind === "phone" ? "No iPhones signed in" : "No Macs signed in"}
       </p>
     );
   }
-  return devices.data.map((device) => (
+  return shown.map((device) => (
     <div key={device.id} className="flex min-h-14 items-center gap-3 px-3 py-2">
       <span className="text-text-2 flex size-8 shrink-0 items-center justify-center">
-        <Icon icon={Laptop} size={18} />
+        <Icon icon={kind === "phone" ? Smartphone : Laptop} size={18} />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-semibold">{device.name}</span>
         <span className="text-text-2 block truncate text-[12px]">
+          {device.home && "Home Mac · "}
           {device.lastUsedAt ? (
             <>
               Last used <When date={device.lastUsedAt} style="dayAndTime" />
@@ -104,6 +122,15 @@ function Devices() {
           )}
         </span>
       </span>
+      {kind === "mac" && !device.home && (
+        <button
+          type="button"
+          className="text-accent-text hover:bg-fill h-7 rounded-md px-2"
+          onClick={() => setHome.mutate({ id: device.id })}
+        >
+          Make Home Mac
+        </button>
+      )}
       <button
         type="button"
         className="text-text-2 hover:text-danger hover:bg-fill h-7 rounded-md px-2"

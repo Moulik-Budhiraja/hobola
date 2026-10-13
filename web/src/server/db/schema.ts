@@ -306,7 +306,13 @@ export const shareLinks = createTable(
   (t) => [index("share_link_note_idx").on(t.noteId)],
 );
 
-/** A Mac signed in to the server. Only a hash of its token is kept. */
+export type DeviceKind = "mac" | "phone";
+
+/**
+ * A Mac or iPhone signed in to the server. Only a hash of its token is kept.
+ * One of a person's Macs is their home Mac, which transcribes what their
+ * phone records.
+ */
 export const devices = createTable(
   "device",
   (d) => ({
@@ -316,6 +322,8 @@ export const devices = createTable(
       .notNull()
       .references(() => users.id),
     name: d.text().notNull(),
+    kind: d.text().$type<DeviceKind>().notNull().default("mac"),
+    home: d.integer({ mode: "boolean" }).notNull().default(false),
     tokenHash: d.text().notNull(),
     createdAt: d
       .integer({ mode: "timestamp" })
@@ -328,4 +336,39 @@ export const devices = createTable(
     uniqueIndex("device_token_idx").on(t.tokenHash),
     index("device_user_idx").on(t.userId),
   ],
+);
+
+/**
+ * Audio a phone recorded, held until the owner's home Mac transcribes it.
+ * The file is deleted once the Mac has it; the row stays so the phone can
+ * show what happened to it.
+ */
+export const recordings = createTable(
+  "recording",
+  (d) => ({
+    /** Made by the phone, so a retried upload replaces the same one. */
+    id: d.text().notNull().primaryKey(),
+    userId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    /** The phone that recorded it. */
+    deviceId: d
+      .text()
+      .notNull()
+      .references(() => devices.id),
+    startedAt: d.integer({ mode: "timestamp_ms" }).notNull(),
+    durationSeconds: d.real().notNull(),
+    bytes: d.integer().notNull(),
+    uploadedAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    /** When the home Mac downloaded it, and which Mac that was. */
+    claimedAt: d.integer({ mode: "timestamp" }),
+    claimedBy: d.text().references(() => devices.id),
+    /** When the Mac finished with it and the audio was deleted here. */
+    processedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [index("recording_user_idx").on(t.userId, t.processedAt)],
 );

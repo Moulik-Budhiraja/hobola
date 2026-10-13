@@ -7,21 +7,26 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
 import { db } from "~/server/db";
-import { devices, users } from "~/server/db/schema";
+import { type DeviceKind, devices, users } from "~/server/db/schema";
 import { newToken } from "~/server/library";
 
-// The Mac app calls plain JSON routes under /api/mac, and the website's tRPC
-// API for everything people manage there, with a bearer token it got from
-// /connect. Tokens are stored hashed.
+// The Mac and iPhone apps call plain JSON routes under /api/mac and
+// /api/recordings, and the website's tRPC API for everything people manage
+// there, with a bearer token they got from /connect. Tokens are stored hashed.
 
 export const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 
-export async function createDevice(userId: string, name: string) {
+export async function createDevice(
+  userId: string,
+  name: string,
+  kind: DeviceKind = "mac",
+) {
   const token = newToken() + newToken();
   await db.insert(devices).values({
     userId,
-    name: name.slice(0, 120) || "Mac",
+    name: name.slice(0, 120) || (kind === "phone" ? "iPhone" : "Mac"),
+    kind,
     tokenHash: tokenHash(token),
   });
   return token;
@@ -32,9 +37,11 @@ export type MacUser = {
   name: string | null;
   email: string;
   image: string | null;
+  /** The Mac or phone the token belongs to. */
+  device: { id: string; name: string; kind: DeviceKind; home: boolean };
 };
 
-/** The account a Mac's bearer token belongs to, if it's still signed in. */
+/** The account a device's bearer token belongs to, if it's still signed in. */
 export async function deviceUser(headers: Headers): Promise<MacUser | null> {
   const header = headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -56,7 +63,14 @@ export async function deviceUser(headers: Headers): Promise<MacUser | null> {
       .where(eq(devices.id, row.device.id));
   }
   const { id, name, email, image } = row.user;
-  return { id, name, email, image };
+  const { kind, home } = row.device;
+  return {
+    id,
+    name,
+    email,
+    image,
+    device: { id: row.device.id, name: row.device.name, kind, home },
+  };
 }
 
 const statusFor: Partial<Record<TRPCError["code"], number>> = {
@@ -65,9 +79,13 @@ const statusFor: Partial<Record<TRPCError["code"], number>> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  PAYLOAD_TOO_LARGE: 413,
 };
 
-/** Wraps a route handler: checks the token and turns errors into JSON. */
+/**
+ * Wraps a route handler: checks the token and turns errors into JSON. A
+ * handler can return its own Response, such as a file.
+ */
 export function macRoute<C>(
   handler: (user: MacUser, request: Request, context: C) => Promise<unknown>,
 ) {
@@ -78,6 +96,7 @@ export function macRoute<C>(
         return NextResponse.json({ error: "Signed out" }, { status: 401 });
       }
       const result = await handler(user, request, context);
+      if (result instanceof Response) return result;
       return NextResponse.json(result ?? { ok: true });
     } catch (error) {
       if (error instanceof TRPCError) {

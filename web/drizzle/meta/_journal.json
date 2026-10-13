@@ -22,6 +22,13 @@
       "when": 1791855159928,
       "tag": "0002_folder_access",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1791862237659,
+      "tag": "0003_phone_recordings",
+      "breakpoints": true
     }
   ]
 }

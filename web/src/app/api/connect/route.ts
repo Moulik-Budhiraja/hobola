@@ -4,7 +4,7 @@ import { auth } from "~/server/auth";
 import { createDevice } from "~/server/mac";
 import { siteURL } from "~/server/site";
 
-/** Makes a token for the Mac that opened /connect and hands it back through hobola://auth. */
+/** Makes a token for the Mac or iPhone that opened /connect and hands it back through hobola://auth. */
 export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user)
@@ -15,11 +15,12 @@ export async function POST(request: Request) {
     return typeof value === "string" ? value : "";
   };
   const state = field("state");
-  const name = field("name") || "Mac";
+  const kind = field("kind") === "phone" ? "phone" : "mac";
+  const name = field("name") || (kind === "phone" ? "iPhone" : "Mac");
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(state)) {
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
   }
-  const token = await createDevice(session.user.id, name);
+  const token = await createDevice(session.user.id, name, kind);
   const url = `hobola://auth?${new URLSearchParams({ token, state }).toString()}`;
   return new NextResponse(null, { status: 303, headers: { Location: url } });
 }

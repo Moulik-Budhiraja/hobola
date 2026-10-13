@@ -50,3 +50,4 @@ db.sqlite*
 
 # release files in development
 /.releases
+/holding

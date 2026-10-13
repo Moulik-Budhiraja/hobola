@@ -4,12 +4,12 @@ import { db } from "~/server/db";
 import { devices } from "~/server/db/schema";
 import { macRoute, tokenHash } from "~/server/mac";
 
-/** Signs this Mac out by revoking its token. */
+/** Signs this Mac or iPhone out by revoking its token. */
 export const POST = macRoute(async (user, request) => {
   const token = request.headers.get("authorization")?.slice(7).trim() ?? "";
   await db
     .update(devices)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), home: false })
     .where(
       and(
         eq(devices.userId, user.id),

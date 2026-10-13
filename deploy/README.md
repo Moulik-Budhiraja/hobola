@@ -10,6 +10,7 @@ whichever container holds the `hobola-web` alias serves it.
 ├── config/app.env        root-only secrets: Google OAuth, AUTH_SECRET, AUTH_URL
 ├── data/
 │   ├── hobola.db         SQLite (WAL)
+│   ├── holding/          phone recordings until the home Mac has them, then deleted
 │   └── backups/          daily-*.db for 30 days, before-<version>-*.db per deploy
 ├── deploy/               copies of these files
 ├── history/              one JSON file per release
