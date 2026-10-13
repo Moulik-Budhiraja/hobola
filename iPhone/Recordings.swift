@@ -3,7 +3,8 @@ import Observation
 
 /// What the iPhone recorded, on its way to the home Mac. Each file uploads to
 /// the server's holding zone in the background, even after the app is closed.
-/// Once the Mac has transcribed it, the server and this phone both delete it.
+/// The phone deletes each file as soon as the server has it, and the server
+/// deletes its copy once the Mac has transcribed it.
 @MainActor
 @Observable
 final class Recordings {
@@ -145,6 +146,8 @@ final class Recordings {
             clips[index].uploaded = true
             clips[index].server = clips[index].server ?? .waiting
             save()
+            // The server only answers once the file is saved there.
+            try? FileManager.default.removeItem(at: Self.fileURL(for: id))
         } else if status == 401 {
             account?.signedOut()
         }
@@ -184,9 +187,7 @@ final class Recordings {
             guard let row = rows[clips[index].serverId] else { continue }
             clips[index].uploaded = true
             clips[index].server = row.processedAt != nil ? .done : row.claimedAt != nil ? .transcribing : .waiting
-            if clips[index].server == .done {
-                try? FileManager.default.removeItem(at: Self.fileURL(for: clips[index].id))
-            }
+            try? FileManager.default.removeItem(at: Self.fileURL(for: clips[index].id))
         }
         // Finished recordings stay listed for a week, like on the server.
         let weekAgo = Date().addingTimeInterval(-7 * 24 * 60 * 60)
