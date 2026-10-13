@@ -101,11 +101,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// hobola://auth hands back the notes server token after signing in, and
-    /// hobola://note/42 links from agents open that note.
+    /// hobola://note/42 and hobola://shared-note/<id> links from agents open that note.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.scheme == "hobola", url.host == "note", let id = Int(url.lastPathComponent) {
                 MainWindowController.shared.show(model, route: .note(id))
+            } else if url.scheme == "hobola", url.host == "shared-note", !url.lastPathComponent.isEmpty {
+                MainWindowController.shared.show(model, route: .sharedNote(url.lastPathComponent))
             } else {
                 model.sharing.handle(url)
             }
