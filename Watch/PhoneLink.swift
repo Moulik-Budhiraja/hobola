@@ -7,8 +7,11 @@ import WatchKit
 /// iPhone in batches: radio time costs more battery than the audio itself,
 /// and an hour of talking is only about 11 MB. A batch goes when the watch is
 /// charging, half an hour of talking has built up, or the oldest clip has
-/// waited two hours. WatchConnectivity then sends them when it suits the
+/// waited 40 minutes. WatchConnectivity then sends them when it suits the
 /// system. The iPhone uploads them for the home Mac like its own.
+///
+/// The 40 minutes is set by the Mac: it sorts the day into notes an hour
+/// behind, so a clip has to reach it within the hour or it misses the sort.
 ///
 /// The iPhone also says whether it's recording and which account it's
 /// signed in to.
@@ -31,7 +34,7 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     @ObservationIgnored var onContext: (() -> Void)?
 
     private static let batchTalking: TimeInterval = 30 * 60
-    private static let batchAge: TimeInterval = 2 * 60 * 60
+    private static let batchAge: TimeInterval = 40 * 60
 
     static let folderURL: URL = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
