@@ -29,7 +29,11 @@ final class Sharing {
         }
     }
 
+    /// Kept on disk with the notes, so spaces show before the first sync and offline.
     private(set) var me: ServerMe?
+    /// Every note this account can see on the server, by server ID, as kept
+    /// in `WorkspaceCopy`.
+    private(set) var copies: [String: SharedNote] = [:]
     private(set) var isSignedIn = ServerToken.load() != nil
     private(set) var isSigningIn = false
     /// Thread IDs to their published copies.
@@ -44,6 +48,7 @@ final class Sharing {
     @ObservationIgnored private var pendingState: String?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
+    @ObservationIgnored private var isRefreshingCopies = false
 
     /// Tells this Mac's notes apart from the same topic numbers on another Mac.
     let installId: String = {
@@ -61,6 +66,10 @@ final class Sharing {
             let stored = try? JSONDecoder().decode([String: Published].self, from: data)
         {
             published = Dictionary(uniqueKeysWithValues: stored.compactMap { key, value in Int(key).map { ($0, value) } })
+        }
+        if isSignedIn {
+            me = WorkspaceCopy.loadMe()
+            copies = WorkspaceCopy.loadNotes()
         }
     }
 
@@ -110,8 +119,7 @@ final class Sharing {
     func signOut() {
         let server = server
         ServerToken.delete()
-        isSignedIn = false
-        me = nil
+        forgetAccount()
         Task { _ = try? await server?.send("POST", "/api/mac/signout", body: NotesServer.Empty(), as: NotesServer.Empty.self) }
     }
 
@@ -127,10 +135,28 @@ final class Sharing {
         }
     }
 
-    /// Reloads spaces, folders and members, after a change here or on the web.
+    /// The copy belongs to the account, so it goes when the account does.
+    private func forgetAccount() {
+        isSignedIn = false
+        me = nil
+        copies = [:]
+        WorkspaceCopy.remove()
+    }
+
+    /// Reloads spaces, folders and members, and the notes that changed, after
+    /// a change here or on the web.
     func reloadSpaces() async {
-        guard let server, let fresh: ServerMe = try? await server.get("/api/mac/me") else { return }
+        guard let server, let fresh = try? await WorkspaceCopy.fetchMe(server) else { return }
         me = fresh
+        await refreshCopies()
+    }
+
+    /// Brings the copy of the server's notes up to date.
+    func refreshCopies() async {
+        guard let server, !isRefreshingCopies else { return }
+        isRefreshingCopies = true
+        defer { isRefreshingCopies = false }
+        if let fresh = try? await WorkspaceCopy.refresh(copies, from: server) { copies = fresh }
     }
 
     /// Reloads spaces and members, catches up with changes made on the web,
@@ -140,16 +166,16 @@ final class Sharing {
         isSyncing = true
         defer { isSyncing = false }
         do {
-            me = try await server.get("/api/mac/me")
+            me = try await WorkspaceCopy.fetchMe(server)
             try await reconcile(server)
             try await applyClaims(server)
             await syncNotes(server)
+            await refreshCopies()
             await inbox.check(server)
             lastError = nil
         } catch NotesServer.Failure.signedOut {
             ServerToken.delete()
-            isSignedIn = false
-            me = nil
+            forgetAccount()
         } catch {
             lastError = error.localizedDescription
         }
@@ -224,16 +250,20 @@ final class Sharing {
     func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async {
         guard let server, let model else { return }
         let previous = published[thread.id]
+        let previousCopy = previous.flatMap { copies[$0.id] }
         if var entry = previous {
             entry.spaceId = spaceId
             entry.folderId = spaceId == nil ? nil : folderId
             published[thread.id] = entry
+            copies[entry.id] = previousCopy?.moved(to: spaceId, folderId: entry.folderId, in: spaceId.flatMap(space))
         }
         do {
             try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
             lastError = nil
+            await refreshCopies()
         } catch {
             published[thread.id] = previous
+            if let previous { copies[previous.id] = previousCopy }
             lastError = error.localizedDescription
         }
     }
@@ -247,7 +277,7 @@ final class Sharing {
             let folder: Created = try await server.send(
                 "POST", "/api/mac/folders", body: Body(spaceId: spaceId, parentId: nil, name: name))
             await move(thread, to: spaceId, folderId: folder.id)
-            me = try await server.get("/api/mac/me")
+            me = try await WorkspaceCopy.fetchMe(server)
         } catch {
             lastError = error.localizedDescription
         }
@@ -293,14 +323,18 @@ final class Sharing {
 
     // MARK: - Reading
 
-    func notes(inSpace spaceId: String) async throws -> [SharedNoteSummary] {
-        guard let server else { throw NotesServer.Failure.signedOut }
-        return try await server.get("/api/mac/spaces/\(spaceId)/notes")
+    /// The notes kept for a space, newest first.
+    func notes(inSpace spaceId: String) -> [SharedNoteSummary] {
+        copies.values.filter { $0.spaceId == spaceId }.sorted { $0.startedAt > $1.startedAt }.map(SharedNoteSummary.init)
     }
 
+    /// A kept note, or one fetched now when it isn't kept yet, such as from a link.
     func note(_ id: String) async throws -> SharedNote {
+        if let note = copies[id] { return note }
         guard let server else { throw NotesServer.Failure.signedOut }
-        return try await server.get("/api/mac/notes/\(id)")
+        let note: SharedNote = try await server.get("/api/mac/notes/\(id)")
+        await refreshCopies()
+        return copies[id] ?? note
     }
 
     /// Members to link a voice to, the ones whose names match what it's called here first.
@@ -313,5 +347,17 @@ final class Sharing {
             return memberWords.contains(where: { word in words.contains { $0.hasPrefix(word) || word.hasPrefix($0) } }) ? 1 : 0
         }
         return members.sorted { (score($0), $1.displayName) > (score($1), $0.displayName) }
+    }
+}
+
+extension SharedNote {
+    /// The same note in another space or folder, for showing a move at once.
+    fileprivate func moved(to spaceId: String?, folderId: String?, in space: ServerSpace?) -> SharedNote {
+        var note = SharedNote(
+            id: id, title: title, body: body, ownerId: ownerId, ownerName: ownerName, spaceId: spaceId,
+            spaceName: space?.name, folderId: folderId, startedAt: startedAt, durationSeconds: durationSeconds,
+            transcript: transcript, people: people)
+        note.sourceKey = sourceKey
+        return note
     }
 }

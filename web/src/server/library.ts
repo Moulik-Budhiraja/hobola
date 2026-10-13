@@ -1,6 +1,6 @@
 import "server-only";
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import {
   and,
@@ -396,6 +396,75 @@ export async function canRead(userId: string | null, noteId: string) {
   if (note.folderId === null) return true;
   const visible = await visibleFolders(userId, [note.spaceId]);
   return visible.some((f) => f.id === note.folderId);
+}
+
+// MARK: - Copies on the Mac
+
+/**
+ * Changes when anything the Mac keeps of a note changes: its text, where it
+ * is, or who was there and what they're called.
+ */
+function noteVersion(
+  note: {
+    updatedAt: Date;
+    spaceId: string | null;
+    folderId: string | null;
+  },
+  people: Person[],
+) {
+  const who = people
+    .map((p) => [p.handle, p.label, p.memberId, p.linkedBy, p.fullName, p.name])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return createHash("sha1")
+    .update(
+      JSON.stringify([
+        note.updatedAt.getTime(),
+        note.spaceId,
+        note.folderId,
+        who,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
+ * Every note someone can see, their own and those in their spaces, with a
+ * version for each. The Mac keeps a copy of each one and fetches those whose
+ * version changed.
+ */
+export async function noteVersions(userId: string) {
+  const mine = eq(notes.ownerId, userId);
+  const shared = await visibleIn(userId, await spaceIdsFor(userId));
+  const rows = await db
+    .select({
+      id: notes.id,
+      updatedAt: notes.updatedAt,
+      spaceId: notes.spaceId,
+      folderId: notes.folderId,
+    })
+    .from(notes)
+    .where(shared ? or(mine, shared) : mine);
+  const people = rows.length > 0 ? await peopleOf(rows.map((r) => r.id)) : [];
+  const byNote = new Map<string, Person[]>();
+  for (const person of people) {
+    byNote.set(person.noteId, [...(byNote.get(person.noteId) ?? []), person]);
+  }
+  return rows.map((row) => ({
+    id: row.id,
+    version: noteVersion(row, byNote.get(row.id) ?? []),
+  }));
+}
+
+/** Full notes for the Mac's copies, leaving out any this person can't read. */
+export async function notesForCopy(userId: string, noteIds: string[]) {
+  const out: (NoteDetail & { version: string })[] = [];
+  for (const id of noteIds) {
+    if (!(await canRead(userId, id))) continue;
+    const note = await noteDetail(id);
+    if (note) out.push({ ...note, version: noteVersion(note, note.people) });
+  }
+  return out;
 }
 
 /** A full note for reading. Callers check access first. */

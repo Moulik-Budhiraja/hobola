@@ -325,7 +325,9 @@ extension SharedNote {
         let people = people.map { person -> Person in
             guard person.handle == handle else { return person }
             return Person(
-                handle: person.handle, name: user?.displayName ?? person.label, label: person.label,
+                handle: person.handle,
+                name: user.map { String($0.displayName.split(separator: " ").first ?? "") } ?? person.label,
+                label: person.label,
                 isOwner: person.isOwner, memberId: user?.id, linkedBy: user == nil ? nil : "claim")
         }
         return SharedNote(

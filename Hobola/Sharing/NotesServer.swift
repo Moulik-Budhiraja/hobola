@@ -36,6 +36,11 @@ struct NotesServer {
     func send<Body: Encodable, Response: Decodable>(
         _ method: String, _ path: String, body: Body?, as type: Response.Type = Response.self
     ) async throws -> Response {
+        try Self.decoder.decode(Response.self, from: try await data(method, path, body: body))
+    }
+
+    /// The response as it came, for keeping on disk.
+    func data<Body: Encodable>(_ method: String, _ path: String, body: Body?) async throws -> Data {
         var request = URLRequest(url: Self.url(path))
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -51,7 +56,7 @@ struct NotesServer {
             let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "Server error \(status)"
             throw Failure.server(status: status, message: message)
         }
-        return try Self.decoder.decode(Response.self, from: data)
+        return data
     }
 
     /// Downloads a file, such as a phone recording, to a temporary location.
@@ -302,6 +307,9 @@ struct SharedNote: Codable, Hashable {
         let memberId: String?
         /// "owner" or "claim" when linked: whether the owner linked them or they said "That's me".
         var linkedBy: String? = nil
+        /// The account's full name, where `name` is a first name. Missing
+        /// from servers before 0.1.12.
+        var fullName: String? = nil
     }
 
     let id: String
@@ -316,6 +324,11 @@ struct SharedNote: Codable, Hashable {
     let durationSeconds: Int
     let transcript: [Conversation]
     let people: [Person]
+    /// The Mac and topic it came from, as `<install>:<topic>`.
+    var sourceKey: String? = nil
+    /// Changes whenever the note, where it is, or its people change. Set on
+    /// the copies the Mac keeps.
+    var version: String? = nil
 
     func person(_ handle: String?) -> Person? {
         people.first { $0.handle == handle }

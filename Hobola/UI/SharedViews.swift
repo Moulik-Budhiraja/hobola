@@ -8,8 +8,6 @@ struct SharedSpaceView: View {
     let folderId: String?
 
     @Environment(Navigation.self) private var navigation
-    @State private var notes: [SharedNoteSummary]?
-    @State private var error: String?
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var isAddingFolder = false
@@ -23,13 +21,7 @@ struct SharedSpaceView: View {
         let space = sharing.space(spaceId)
         let folder = folderId.flatMap { id in space?.folders.first { $0.id == id } }
         let folders = space?.children(of: folderId) ?? []
-        // Your own notes go where you last moved them, before the list reloads.
-        let moved = Dictionary(sharing.published.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let placed = (notes ?? []).compactMap { note -> (SharedNoteSummary, String?)? in
-            let entry = moved[note.id]
-            guard (entry?.spaceId ?? note.spaceId) == spaceId else { return nil }
-            return (note, entry.map(\.folderId) ?? note.folderId)
-        }
+        let placed = sharing.notes(inSpace: spaceId).map { ($0, $0.folderId) }
         // The space shows every note in it, and a folder the folders inside it
         // too, each saying which folder it's in.
         let inside = placed.filter { space?.isInside($0.1, folderId) ?? ($0.1 == folderId) }
@@ -114,17 +106,9 @@ struct SharedSpaceView: View {
                 .padding(.top, 48)
             }
 
-            Group {
-                if notes != nil {
-                    SharedNoteList(model: model, notes: shown) { note in
-                        guard let id = folderOf[note.id] ?? nil, id != folderId else { return nil }
-                        return space?.folders.first { $0.id == id }
-                    }
-                } else if let error {
-                    Text(error).font(Theme.body).foregroundStyle(.secondary)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
+            SharedNoteList(model: model, notes: shown) { note in
+                guard let id = folderOf[note.id] ?? nil, id != folderId else { return nil }
+                return space?.folders.first { $0.id == id }
             }
             .padding(.top, folders.isEmpty && !isAddingFolder ? 48 : 32)
         }
@@ -147,8 +131,8 @@ struct SharedSpaceView: View {
                 .padding(.trailing, 24)
             }
         }
-        .task(id: "\(spaceId)/\(folderId ?? "")") { await load() }
-        .onChange(of: sharing.published) { Task { await load() } }
+        // The kept copy shows at once. This catches up with the server.
+        .task(id: "\(spaceId)/\(folderId ?? "")") { await sharing.refreshCopies() }
     }
 }
 
@@ -188,13 +172,6 @@ extension SharedSpaceView {
         }
     }
 
-    fileprivate func load() async {
-        do {
-            notes = try await model.sharing.notes(inSpace: spaceId)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
 }
 
 private struct FolderRow: View {
@@ -366,10 +343,13 @@ struct SharedNoteView: View {
     let noteId: String
 
     @Environment(Navigation.self) private var navigation
-    @State private var note: SharedNote?
+    /// A note that isn't kept yet, such as one opened from a link.
+    @State private var fetched: SharedNote?
     @State private var error: String?
 
     var body: some View {
+        // The kept copy, so the page follows changes made elsewhere.
+        let note = model.sharing.copies[noteId] ?? fetched
         HStack(spacing: 0) {
             Page(showsBack: true, backTitle: navigation.backTitle(model.library, model), centered: true) {
                 if let note {
@@ -414,8 +394,9 @@ struct SharedNoteView: View {
             }
         }
         .task(id: noteId) {
+            guard model.sharing.copies[noteId] == nil else { return }
             do {
-                note = try await model.sharing.note(noteId)
+                fetched = try await model.sharing.note(noteId)
             } catch {
                 self.error = error.localizedDescription
             }
@@ -427,7 +408,7 @@ struct SharedNoteView: View {
         let people = note.people.filter { $0.handle.hasPrefix("S") }.map(\.name)
         var parts = ["\(Format.dayAndTime(note.startedAt)) · \(Format.duration(TimeInterval(note.durationSeconds)))"]
         if !people.isEmpty { parts.append(people.joined(separator: ", ")) }
-        parts.append(note.spaceName ?? "My notes")
+        parts.append(note.spaceId.flatMap { model.sharing.space($0)?.name } ?? note.spaceName ?? "My notes")
         return parts.joined(separator: " · ")
     }
 
