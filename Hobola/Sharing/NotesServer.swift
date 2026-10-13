@@ -57,6 +57,69 @@ struct NotesServer {
     struct Empty: Codable {}
     private struct ErrorBody: Decodable { let error: String }
 
+    // MARK: The website's API
+
+    /// Reads from the website's tRPC API, the same procedures and access
+    /// rules the website uses. Inputs and results go as superjson's `json`.
+    func query<Input: Encodable, Response: Decodable>(
+        _ procedure: String, _ input: Input, as type: Response.Type = Response.self
+    ) async throws -> Response {
+        let json = String(decoding: try JSONEncoder().encode(Wrapped(json: input)), as: UTF8.self)
+        var components = URLComponents(url: Self.url("/api/trpc/\(procedure)"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "input", value: json)]
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "GET"
+        return try await trpc(request, as: Response.self)
+    }
+
+    /// Changes something through the website's tRPC API.
+    @discardableResult
+    func mutate<Input: Encodable, Response: Decodable>(
+        _ procedure: String, _ input: Input, as type: Response.Type = Empty.self
+    ) async throws -> Response {
+        var request = URLRequest(url: Self.url("/api/trpc/\(procedure)"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Wrapped(json: input))
+        return try await trpc(request, as: Response.self)
+    }
+
+    private struct Wrapped<Value: Encodable>: Encodable { let json: Value }
+
+    private struct Envelope<Value: Decodable>: Decodable {
+        struct Result: Decodable {
+            struct Payload: Decodable { let json: Value? }
+            let data: Payload
+        }
+        let result: Result
+    }
+
+    private struct TRPCError: Decodable {
+        struct Body: Decodable {
+            struct Shape: Decodable { let message: String }
+            let json: Shape
+        }
+        let error: Body
+    }
+
+    private func trpc<Response: Decodable>(_ request: URLRequest, as type: Response.Type) async throws -> Response {
+        var request = request
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw Failure.signedOut }
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(TRPCError.self, from: data))?.error.json.message
+            throw Failure.server(status: status, message: message ?? "Server error \(status)")
+        }
+        let envelope = try Self.decoder.decode(Envelope<Response>.self, from: data)
+        if let value = envelope.result.data.json { return value }
+        // Procedures that return nothing.
+        if let empty = Empty() as? Response { return empty }
+        throw Failure.server(status: status, message: "Empty response")
+    }
+
     /// The server writes dates as ISO 8601, with or without milliseconds.
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -137,6 +200,35 @@ struct ServerMe: Codable {
     let user: ServerUser
     let spaces: [ServerSpace]
     let members: [ServerUser]
+}
+
+/// Who is in a space, and who has been invited but hasn't signed in yet.
+struct ServerMembers: Decodable {
+    struct Member: Decodable, Identifiable, Hashable {
+        let id: String
+        let name: String?
+        let email: String
+        let role: String
+
+        var displayName: String { name ?? email }
+        var isOwner: Bool { role == "owner" }
+    }
+
+    let joined: [Member]
+    let invited: [String]
+}
+
+struct ServerFolderAccess: Decodable {
+    let restricted: Bool
+    let memberIds: [String]
+}
+
+/// A share link to a note.
+struct ServerLink: Decodable, Identifiable, Hashable {
+    let id: String
+    let access: String
+    let transcript: Bool
+    let revokedAt: Date?
 }
 
 struct PublishedRef: Codable {

@@ -10,6 +10,13 @@ struct SharedSpaceView: View {
     @Environment(Navigation.self) private var navigation
     @State private var notes: [SharedNoteSummary]?
     @State private var error: String?
+    @State private var isRenaming = false
+    @State private var newName = ""
+    @State private var isAddingFolder = false
+    @State private var folderName = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case rename, folder }
 
     var body: some View {
         let sharing = model.sharing
@@ -46,10 +53,21 @@ struct SharedSpaceView: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 8)
                 }
-                Text(folder?.name ?? space?.name ?? "Space")
-                    .font(Theme.pageTitle)
-                    .tracking(-0.68)
-                    .padding(.top, folder == nil ? 8 : 0)
+                Group {
+                    if isRenaming {
+                        TextField("Name", text: $newName)
+                            .textFieldStyle(.plain)
+                            .multilineTextAlignment(.center)
+                            .focused($focus, equals: .rename)
+                            .onSubmit { rename(folder: folder) }
+                            .onExitCommand { isRenaming = false }
+                    } else {
+                        Text(folder?.name ?? space?.name ?? "Space")
+                    }
+                }
+                .font(Theme.pageTitle)
+                .tracking(-0.68)
+                .padding(.top, folder == nil ? 8 : 0)
                 HStack(spacing: 12) {
                     Label("\(shown.count) \(shown.count == 1 ? "note" : "notes")", systemImage: "note.text")
                     Label("\(people) \(people == 1 ? "person" : "people")", systemImage: "person.2")
@@ -63,14 +81,32 @@ struct SharedSpaceView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 48)
 
-            if !folders.isEmpty {
+            if !folders.isEmpty || isAddingFolder {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Folders")
                         .font(Theme.headline)
                         .foregroundStyle(.secondary)
                         .padding(.bottom, 4)
+                    if isAddingFolder {
+                        HStack(spacing: 12) {
+                            FolderSymbol(restricted: false)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .background(Theme.fill, in: Circle())
+                            TextField("Folder name", text: $folderName)
+                                .textFieldStyle(.plain)
+                                .font(Theme.headline)
+                                .focused($focus, equals: .folder)
+                                .onSubmit(createFolder)
+                                .onExitCommand { isAddingFolder = false }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 52)
+                    }
                     ForEach(folders) { child in
-                        FolderRow(name: child.name, restricted: child.restricted == true) {
+                        FolderRow(
+                            name: child.name, restricted: child.restricted == true, count: child.noteCount ?? 0
+                        ) {
                             navigation.push(.sharedSpace(spaceId, folder: child.id))
                         }
                     }
@@ -90,7 +126,26 @@ struct SharedSpaceView: View {
                     ProgressView().controlSize(.small)
                 }
             }
-            .padding(.top, folders.isEmpty ? 48 : 32)
+            .padding(.top, folders.isEmpty && !isAddingFolder ? 48 : 32)
+        }
+        .overlay(alignment: .topTrailing) {
+            if let space {
+                SpaceToolbar(
+                    model: model, space: space, folder: folder,
+                    onNewFolder: {
+                        folderName = ""
+                        isAddingFolder = true
+                        focus = .folder
+                    },
+                    onRename: {
+                        newName = folder?.name ?? space.name
+                        isRenaming = true
+                        focus = .rename
+                    }
+                )
+                .frame(height: 52)
+                .padding(.trailing, 24)
+            }
         }
         .task(id: "\(spaceId)/\(folderId ?? "")") { await load() }
         .onChange(of: sharing.published) { Task { await load() } }
@@ -98,6 +153,41 @@ struct SharedSpaceView: View {
 }
 
 extension SharedSpaceView {
+    fileprivate func rename(folder: ServerFolder?) {
+        isRenaming = false
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let sharing = model.sharing
+        let spaceId = spaceId
+        Task {
+            do {
+                if let folder {
+                    try await sharing.renameFolder(folder.id, to: name)
+                } else {
+                    try await sharing.renameSpace(spaceId, to: name)
+                }
+            } catch {
+                showFailure(error)
+            }
+        }
+    }
+
+    fileprivate func createFolder() {
+        isAddingFolder = false
+        let name = folderName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let sharing = model.sharing
+        let spaceId = spaceId
+        let parentId = folderId
+        Task {
+            do {
+                _ = try await sharing.createFolder(in: spaceId, parentId: parentId, named: name)
+            } catch {
+                showFailure(error)
+            }
+        }
+    }
+
     fileprivate func load() async {
         do {
             notes = try await model.sharing.notes(inSpace: spaceId)
@@ -110,6 +200,7 @@ extension SharedSpaceView {
 private struct FolderRow: View {
     let name: String
     let restricted: Bool
+    var count = 0
     let action: () -> Void
 
     @State private var isHovering = false
@@ -124,6 +215,12 @@ private struct FolderRow: View {
                 Text(name)
                     .font(Theme.headline)
                 Spacer()
+                if count > 0 {
+                    Text("\(count)")
+                        .font(Theme.body)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 52)

@@ -60,7 +60,7 @@ final class Sharing {
         }
     }
 
-    private var server: NotesServer? {
+    var server: NotesServer? {
         ServerToken.load().map(NotesServer.init(token:))
     }
 
@@ -121,6 +121,12 @@ final class Sharing {
                 try? await Task.sleep(for: .seconds(120))
             }
         }
+    }
+
+    /// Reloads spaces, folders and members, after a change here or on the web.
+    func reloadSpaces() async {
+        guard let server, let fresh: ServerMe = try? await server.get("/api/mac/me") else { return }
+        me = fresh
     }
 
     /// Reloads spaces and members, catches up with changes made on the web,

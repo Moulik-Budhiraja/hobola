@@ -191,6 +191,7 @@ struct ShareItems: View {
     var anchor: PanelAnchor?
 
     @AppStorage("sharesTranscript") private var includesTranscript = true
+    @State private var links: [ServerLink] = []
 
     var body: some View {
         let sharing = model.sharing
@@ -220,6 +221,19 @@ struct ShareItems: View {
                     let thread = thread
                     Task { await sharing.openInBrowser(thread) }
                 }
+                if !links.isEmpty {
+                    MenuDivider()
+                    MenuSectionLabel(title: "Links that work now")
+                    ForEach(links) { link in
+                        LiveLinkRow(
+                            link: link,
+                            copy: {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(sharing.url(of: link).absoluteString, forType: .string)
+                            },
+                            turnOff: { turnOff(link) })
+                    }
+                }
             }
             if let document {
                 MenuDivider()
@@ -237,6 +251,58 @@ struct ShareItems: View {
                 }
             }
         }
+        .task {
+            guard sharing.isSignedIn, sharing.published[thread.id] != nil else { return }
+            links = (try? await sharing.links(thread)) ?? []
+        }
+    }
+}
+
+extension ShareItems {
+    /// Takes the link off the list at once, and reloads the list if the server refuses.
+    fileprivate func turnOff(_ link: ServerLink) {
+        let sharing = model.sharing
+        let thread = thread
+        links.removeAll { $0.id == link.id }
+        Task {
+            do {
+                try await sharing.turnOff(link, of: thread)
+            } catch {
+                links = (try? await sharing.links(thread)) ?? links
+            }
+        }
+    }
+}
+
+/// One live link: who it's for, then Copy and Turn Off.
+private struct LiveLinkRow: View {
+    let link: ServerLink
+    let copy: () -> Void
+    let turnOff: () -> Void
+
+    var body: some View {
+        let access = Sharing.LinkAccess(rawValue: link.access)?.title ?? link.access
+        HStack(spacing: 10) {
+            Text(access)
+                .font(Theme.body)
+                .lineLimit(1)
+            if !link.transcript {
+                Text("No transcript")
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 8)
+            Button("Copy", action: copy)
+                .buttonStyle(.plain)
+                .font(Theme.body)
+                .foregroundStyle(Theme.live)
+            Button("Turn Off", action: turnOff)
+                .buttonStyle(.plain)
+                .font(Theme.body)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
     }
 }
 

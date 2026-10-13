@@ -10,8 +10,9 @@ import { db } from "~/server/db";
 import { devices, users } from "~/server/db/schema";
 import { newToken } from "~/server/library";
 
-// The Mac app calls plain JSON routes under /api/mac with a bearer token it
-// got from /connect. Tokens are stored hashed.
+// The Mac app calls plain JSON routes under /api/mac, and the website's tRPC
+// API for everything people manage there, with a bearer token it got from
+// /connect. Tokens are stored hashed.
 
 export const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
@@ -33,8 +34,9 @@ export type MacUser = {
   image: string | null;
 };
 
-async function authenticate(request: Request): Promise<MacUser | null> {
-  const header = request.headers.get("authorization") ?? "";
+/** The account a Mac's bearer token belongs to, if it's still signed in. */
+export async function deviceUser(headers: Headers): Promise<MacUser | null> {
+  const header = headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return null;
   const [row] = await db
@@ -71,7 +73,7 @@ export function macRoute<C>(
 ) {
   return async (request: Request, context: C) => {
     try {
-      const user = await authenticate(request);
+      const user = await deviceUser(request.headers);
       if (!user) {
         return NextResponse.json({ error: "Signed out" }, { status: 401 });
       }

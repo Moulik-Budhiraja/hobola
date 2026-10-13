@@ -8,11 +8,27 @@
  */
 
 import { initTRPC, TRPCError } from "@trpc/server";
+import { type Session } from "next-auth";
 import superjson from "superjson";
 import { ZodError } from "zod";
 
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
+import { deviceUser } from "~/server/mac";
+
+async function deviceSession(headers: Headers): Promise<Session | null> {
+  const user = await deviceUser(headers);
+  if (!user) return null;
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      image: user.image,
+    },
+    expires: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
 
 /**
  * 1. CONTEXT
@@ -27,7 +43,9 @@ import { db } from "~/server/db";
  * @see https://trpc.io/docs/server/context
  */
 export const createTRPCContext = async (opts: { headers: Headers }) => {
-  const session = await auth();
+  // The website signs in with a cookie, the Mac app with its device token,
+  // so both manage spaces through the same procedures and access rules.
+  const session = (await auth()) ?? (await deviceSession(opts.headers));
 
   return {
     db,

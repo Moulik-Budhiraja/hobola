@@ -86,6 +86,8 @@ enum Route: Hashable {
     case sharedSpace(String, folder: String?)
     /// Someone's note on the notes server.
     case sharedNote(String)
+    /// Who is in a space.
+    case spaceMembers(String)
 
     /// Where a back link goes when there's nothing to go back to.
     var parent: Route {
@@ -154,6 +156,7 @@ struct MainView: View {
                 case "person": route.flatMap { UUID(uuidString: $0.last ?? "") }.map { navigation.select(.person($0)) }
                 case "shared-space": route?.last.map { navigation.select(.sharedSpace($0, folder: nil)) }
                 case "shared-note": route?.last.map { navigation.select(.sharedNote($0)) }
+                case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
                 }
             }
@@ -207,6 +210,9 @@ struct MainView: View {
             case .sharedNote(let id):
                 SharedNoteView(model: model, noteId: id)
                     .id(id)
+            case .spaceMembers(let id):
+                MembersView(model: model, spaceId: id)
+                    .id(id)
             }
         }
     }
@@ -234,6 +240,9 @@ private struct Sidebar: View {
     @Environment(Navigation.self) private var navigation
     @FocusState private var isSearching: Bool
     @State private var isEditingOwner = false
+    @State private var isAddingSpace = false
+    @State private var newSpaceName = ""
+    @FocusState private var isNamingSpace: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -256,12 +265,28 @@ private struct Sidebar: View {
             }
             .padding(.top, 16)
 
-            Text("Spaces")
-                .font(Theme.captionBold)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 8)
-                .padding(.top, 24)
-                .padding(.bottom, 4)
+            HStack {
+                Text("Spaces")
+                Spacer()
+                if model.sharing.isSignedIn {
+                    Button {
+                        newSpaceName = ""
+                        isAddingSpace = true
+                        isNamingSpace = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Space")
+                }
+            }
+            .font(Theme.captionBold)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 8)
+            .padding(.top, 24)
+            .padding(.bottom, 4)
             ScrollView {
             VStack(spacing: 2) {
                 SidebarRow(title: "My notes", trailing: "\(library.threads.count)", selected: isSelected(.space)) {
@@ -271,13 +296,16 @@ private struct Sidebar: View {
                 }
                 if let spaces = model.sharing.me?.spaces {
                     ForEach(spaces) { space in
-                        SidebarRow(title: space.name, selected: isSelected(.sharedSpace(space.id, folder: nil))) {
-                            icon("person.2", selected: isSelected(.sharedSpace(space.id, folder: nil)))
+                        let selected =
+                            isSelected(.sharedSpace(space.id, folder: nil)) || isSelected(.spaceMembers(space.id))
+                        SidebarRow(title: space.name, selected: selected) {
+                            icon("person.2", selected: selected)
                         } action: {
                             navigation.select(.sharedSpace(space.id, folder: nil))
                         }
                         folderRows(space, parentId: nil, depth: 1)
                     }
+                    if isAddingSpace { newSpaceRow }
                 } else if !model.sharing.isSignedIn {
                     SidebarRow(title: "Sign In…", selected: false) {
                         icon("person.crop.circle.badge.plus", selected: false)
@@ -332,6 +360,34 @@ private struct Sidebar: View {
                 .padding(.leading, CGFloat(depth) * 12)
                 folderRows(space, parentId: folder.id, depth: depth + 1)
             })
+    }
+
+    /// Names a new space, which opens once it's made.
+    private var newSpaceRow: some View {
+        HStack(spacing: 8) {
+            icon("person.2", selected: false).frame(width: 18)
+            TextField("Space name", text: $newSpaceName)
+                .textFieldStyle(.plain)
+                .font(Theme.body)
+                .focused($isNamingSpace)
+                .onSubmit {
+                    let name = newSpaceName.trimmingCharacters(in: .whitespaces)
+                    isAddingSpace = false
+                    guard !name.isEmpty else { return }
+                    Task {
+                        if let id = try? await model.sharing.createSpace(named: name) {
+                            navigation.select(.sharedSpace(id, folder: nil))
+                        }
+                    }
+                }
+                .onExitCommand { isAddingSpace = false }
+                .onChange(of: isNamingSpace) { _, focused in
+                    if !focused && newSpaceName.isEmpty { isAddingSpace = false }
+                }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(Theme.selection, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func icon(_ name: String, selected: Bool) -> some View {
@@ -544,6 +600,7 @@ extension Navigation {
             model.sharing.space(id).map { space in folder.flatMap { f in space.folders.first { $0.id == f }?.name } ?? space.name }
                 ?? "Space"
         case .sharedNote: "Note"
+        case .spaceMembers: "Members"
         }
     }
 }
