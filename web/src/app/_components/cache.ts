@@ -49,10 +49,20 @@ export function pathTo(space: Space, folderId: string | null) {
   return path;
 }
 
-function inScope(scope: NoteScope, note: NoteItem, viewerId: string) {
+/** Whether a list shows a note: a folder's list holds the folders inside it too. */
+function inScope(
+  scope: NoteScope,
+  note: NoteItem,
+  viewerId: string,
+  spaces: Spaces | undefined,
+) {
   if (scope.kind === "recent") return true;
   if (scope.kind === "mine") return note.ownerId === viewerId;
-  return note.spaceId === scope.spaceId && note.folderId === scope.folderId;
+  if (note.spaceId !== scope.spaceId) return false;
+  if (scope.folderId === null) return true;
+  const space = spaces?.find((s) => s.id === scope.spaceId);
+  if (!space) return note.folderId === scope.folderId;
+  return pathTo(space, note.folderId).some((f) => f.id === scope.folderId);
 }
 
 function count(spaces: Spaces, place: Place, by: number): Spaces {
@@ -105,7 +115,7 @@ export function useMoveNote() {
           const rest = data.filter((n) => n.id !== input.id);
           queryClient.setQueryData(
             key,
-            inScope(scope, moved, viewer.id)
+            inScope(scope, moved, viewer.id, spaces)
               ? [...rest, moved].sort(
                   (a, b) =>
                     new Date(b.startedAt).getTime() -

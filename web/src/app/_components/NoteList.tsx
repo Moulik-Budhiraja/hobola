@@ -23,11 +23,12 @@ export function useMounted() {
 /** Notes grouped by the day they started, newest first, like the Mac's lists. */
 export function NoteList({
   scope,
-  showPlace = true,
+  here,
 }: {
   scope: NoteScope;
-  /** Show which space or folder each note is in. */
-  showPlace?: boolean;
+  /** The space or folder the list is in. Notes filed elsewhere, such as in
+   * a folder inside it, say where. */
+  here?: { spaceId: string; folderId: string | null };
 }) {
   const [notes] = api.notes.list.useSuspenseQuery(scope);
   const mounted = useMounted();
@@ -46,7 +47,7 @@ export function NoteList({
           <h2 className="text-text-2 px-2 pb-1 font-semibold">{label}</h2>
           <ul className="flex flex-col gap-1">
             {items.map((note) => (
-              <NoteRow key={note.id} note={note} showPlace={showPlace} />
+              <NoteRow key={note.id} note={note} here={here} />
             ))}
           </ul>
         </section>
@@ -59,7 +60,13 @@ export function NoteList({
  * A 52 pt row. Pointing at it loads the note, and for its owner shows where
  * it's filed as a pill to move it, and a menu to copy links.
  */
-function NoteRow({ note, showPlace }: { note: NoteItem; showPlace: boolean }) {
+function NoteRow({
+  note,
+  here,
+}: {
+  note: NoteItem;
+  here?: { spaceId: string; folderId: string | null };
+}) {
   const viewer = useViewer();
   const utils = api.useUtils();
   const { data: spaces = [] } = api.spaces.list.useQuery();
@@ -100,19 +107,21 @@ function NoteRow({ note, showPlace }: { note: NoteItem; showPlace: boolean }) {
         <span
           className={`text-text-2 flex shrink-0 items-center gap-4 ${mine ? (pinned ? "hidden" : "group-hover:hidden") : ""}`}
         >
-          {showPlace && place.kind !== "mine" && (
-            <span className="flex max-w-[180px] items-center gap-1.5 max-sm:hidden">
-              <Icon
-                icon={placeIcon(
-                  place.kind,
-                  place.kind === "folder" && place.folder.restricted,
-                )}
-                size={13}
-                className="shrink-0"
-              />
-              <span className="truncate">{place.name}</span>
-            </span>
-          )}
+          {place.kind !== "mine" &&
+            (here?.spaceId !== note.spaceId ||
+              here.folderId !== note.folderId) && (
+              <span className="flex max-w-[180px] items-center gap-1.5 max-sm:hidden">
+                <Icon
+                  icon={placeIcon(
+                    place.kind,
+                    place.kind === "folder" && place.folder.restricted,
+                  )}
+                  size={13}
+                  className="shrink-0"
+                />
+                <span className="truncate">{place.name}</span>
+              </span>
+            )}
           <span className="tabular-nums">{time(new Date(note.startedAt))}</span>
         </span>
         {mine && (

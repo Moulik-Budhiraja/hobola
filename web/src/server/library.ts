@@ -241,23 +241,38 @@ async function visibleIn(userId: string, spaceIds: string[]) {
 }
 
 /**
- * Notes in a space that someone is in, newest first. `folderId` undefined
- * means everywhere in the space they can see, null the top of the space.
+ * Notes in a space that someone is in, newest first: everywhere in the space
+ * they can see, or in one folder and the folders inside it.
  */
 export async function notesIn(
   userId: string,
   spaceId: string,
-  folderId?: string | null,
+  folderId: string | null = null,
 ) {
   await requireRole(userId, spaceId);
-  if (folderId === undefined)
+  if (folderId === null) {
     return listNotes(await visibleIn(userId, [spaceId]));
-  if (folderId !== null) await requireFolderVisible(userId, spaceId, folderId);
+  }
+  const visible = await visibleFolders(userId, [spaceId]);
+  if (!visible.some((f) => f.id === folderId)) {
+    fail("NOT_FOUND", "No such folder");
+  }
+  const inside = new Set([folderId]);
+  for (let added = true; added;) {
+    added = false;
+    for (const folder of visible) {
+      if (
+        folder.parentId &&
+        inside.has(folder.parentId) &&
+        !inside.has(folder.id)
+      ) {
+        inside.add(folder.id);
+        added = true;
+      }
+    }
+  }
   return listNotes(
-    and(
-      eq(notes.spaceId, spaceId),
-      folderId === null ? isNull(notes.folderId) : eq(notes.folderId, folderId),
-    ),
+    and(eq(notes.spaceId, spaceId), inArray(notes.folderId, [...inside])),
   );
 }
 
@@ -403,6 +418,32 @@ export async function folderPath(folderId: string) {
     next = folder.parentId;
   }
   return path;
+}
+
+/** Makes a folder in a space this person is in, under one they can see. */
+export async function createFolder(
+  userId: string,
+  input: {
+    id?: string;
+    spaceId: string;
+    parentId: string | null;
+    name: string;
+  },
+) {
+  await requireRole(userId, input.spaceId);
+  if (input.parentId) {
+    await requireFolderVisible(userId, input.spaceId, input.parentId);
+  }
+  const [folder] = await db
+    .insert(folders)
+    .values({
+      id: input.id,
+      spaceId: input.spaceId,
+      parentId: input.parentId,
+      name: input.name,
+    })
+    .returning({ id: folders.id });
+  return folder!;
 }
 
 // MARK: - Folder access
