@@ -27,8 +27,10 @@ build=$(python3 scripts/releases/release.py next-build "$feed" "$version")
 
 key_file=$(ls "$config"/AuthKey_*.p8 | head -1)
 sparkle=$(find ../../../build/SourcePackages/artifacts build/SourcePackages/artifacts -name generate_keys -type f -print -quit 2>/dev/null || true)
-sparkle_tmp=$(mktemp)
-trap 'rm -f "$sparkle_tmp" "$feed"' EXIT
+# generate_keys won't write over an existing file, so it gets a fresh folder.
+sparkle_tmp_dir=$(mktemp -d)
+sparkle_tmp="$sparkle_tmp_dir/private-key"
+trap 'rm -rf "$sparkle_tmp_dir" "$feed"' EXIT
 "$sparkle" --account hobola-github-actions -x "$sparkle_tmp" >/dev/null
 
 APPLE_CERTIFICATE_BASE64=$(base64 -i "$config/developer-id.p12" | tr -d '\n') \
