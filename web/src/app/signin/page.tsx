@@ -20,7 +20,11 @@ export default async function SignInPage({
   if (await auth()) redirect(next);
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-8 px-4">
-      <h1 className="font-serif text-[40px] tracking-[-0.02em]">Hobola</h1>
+      <div className="flex flex-col items-center gap-4">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/hobola.svg" alt="" width={64} height={64} />
+        <h1 className="font-serif text-[40px] tracking-[-0.02em]">Hobola</h1>
+      </div>
       <form
         action={async () => {
           "use server";

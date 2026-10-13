@@ -11,6 +11,8 @@ export default async function DownloadPage() {
   const release = await latestRelease();
   return (
     <Page title="Hobola for Mac">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/hobola.svg" alt="" width={96} height={96} className="mb-8" />
       {release ? (
         <div className="flex flex-col items-start gap-4">
           <a

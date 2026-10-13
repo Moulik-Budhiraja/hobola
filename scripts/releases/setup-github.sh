@@ -50,8 +50,9 @@ tr -d '\n' < "$config/certificate-password" | set_secret APPLE_CERTIFICATE_PASSW
 base64 -i "$key_file" | tr -d '\n' | set_secret APPLE_API_KEY_BASE64
 printf '%s' "$key_id" | set_secret APPLE_KEY_ID
 printf '%s' "$APPLE_ISSUER_ID" | set_secret APPLE_ISSUER_ID
-sparkle_tmp=$(mktemp)
-trap 'rm -f "$sparkle_tmp"' EXIT
+sparkle_tmp_dir=$(mktemp -d)
+sparkle_tmp="$sparkle_tmp_dir/private-key"
+trap 'rm -f "$sparkle_tmp"; rmdir "$sparkle_tmp_dir"' EXIT
 "$sparkle" --account hobola-github-actions -x "$sparkle_tmp" >/dev/null
 tr -d '\n' < "$sparkle_tmp" | set_secret SPARKLE_PRIVATE_KEY
 set_secret DEPLOY_SSH_KEY < "$deploy_key"
