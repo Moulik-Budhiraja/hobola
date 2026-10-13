@@ -7,12 +7,12 @@ import os
 ///
 /// - Only talking is kept (see `SpeechRecorder`), at 16 kHz and 24 kbps, so
 ///   the quiet most of the day costs no encoding, storage or sending.
-/// - The microphone is read in the largest buffers it allows, so the watch
-///   wakes rarely.
-/// - Nothing is kept while the iPhone is recording or this account's Mac is
-///   listening nearby; they're already hearing it.
-/// - Clips are sent to the iPhone in batches (see `PhoneLink`), not one by one.
-/// - The screen only updates while it's being looked at.
+/// - Nothing runs on a timer and Bluetooth is never used. Everything happens
+///   in the audio callback that has to run anyway, or when a clip finishes.
+/// - Nothing is kept while the iPhone says it's recording; the hold runs out
+///   by itself if the iPhone goes quiet (see `WatchProtocol.freshFor`).
+/// - Clips go to the iPhone in batches (see `PhoneLink`), not one by one.
+/// - The level meter only runs while the screen is being looked at.
 @MainActor
 @Observable
 final class WatchRecorder {
@@ -24,8 +24,6 @@ final class WatchRecorder {
     }
 
     private(set) var state: State = .off
-    private(set) var isPhoneRecording = false
-    private(set) var isMacNearby = false
     /// 0 to 1, only updated while the screen is on.
     private(set) var level: Float = 0
     private(set) var error: String?
@@ -33,14 +31,17 @@ final class WatchRecorder {
     private(set) var keptToday: TimeInterval = UserDefaults.standard.double(forKey: "keptToday")
 
     /// Whether the level meter is on screen, so levels are worth passing on.
-    var isVisible = false
+    var isVisible = false {
+        didSet {
+            speech.reportsLevel = isVisible
+            if isVisible { rollDay() } else { level = 0 }
+        }
+    }
 
     @ObservationIgnored let phone: PhoneLink
     @ObservationIgnored private let speech: SpeechRecorder
-    @ObservationIgnored private let nearby = MacNearby(every: 90)
     @ObservationIgnored private var sessionId = UUID()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var clock: Task<Void, Never>?
 
     private static let log = Logger(subsystem: "dev.moulik.hobola.ios.watchkitapp", category: "recorder")
     /// Recording was on when the app last ran, so it starts again on launch.
@@ -55,17 +56,10 @@ final class WatchRecorder {
             Task { @MainActor in self?.finished(clip) }
         }
         speech.onLevel = { [weak self] level in
-            Task { @MainActor in
-                guard let self, self.isVisible else { return }
-                self.level = level
-            }
+            Task { @MainActor in self?.level = level }
         }
         speech.onStopped = { [weak self] in
             Task { @MainActor in self?.restartAfterChange() }
-        }
-        nearby.onChange = { [weak self] isNearby in
-            self?.isMacNearby = isNearby
-            self?.updateHolding()
         }
         phone.onContext = { [weak self] in self?.contextChanged() }
         let center = NotificationCenter.default
@@ -82,8 +76,10 @@ final class WatchRecorder {
     }
 
     var isOn: Bool { state != .off }
+    /// The iPhone is recording, so nothing is kept here.
+    var isPhoneRecording: Bool { phone.isPhoneRecording }
     /// Listening and keeping what it hears.
-    var isKeeping: Bool { state == .listening && !isPhoneRecording && !isMacNearby }
+    var isKeeping: Bool { state == .listening && !isPhoneRecording }
 
     func toggle() {
         if isOn { stop() } else { start() }
@@ -96,25 +92,11 @@ final class WatchRecorder {
         guard listen() else { return }
         UserDefaults.standard.set(true, forKey: Self.wasOnKey)
         contextChanged()
-        clock = Task { [weak self] in
-            // The iPhone's word goes stale when it's out of range, and the
-            // day's total starts again at midnight.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                self?.contextChanged()
-                self?.rollDay()
-                self?.phone.sendIfDue()
-            }
-        }
     }
 
     func stop() {
         guard isOn else { return }
-        clock?.cancel()
-        clock = nil
-        nearby.watch(account: nil)
-        isMacNearby = false
-        speech.isHolding = false
+        speech.holdsUntil = nil
         speech.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         state = .off
@@ -156,20 +138,13 @@ final class WatchRecorder {
         }
     }
 
-    // MARK: Pausing for the iPhone and the Mac
+    // MARK: Pausing for the iPhone
 
+    /// Holds while the iPhone's latest word says it's recording, until that
+    /// word goes stale. The recorder lets go by itself, so nothing has to wake
+    /// up to check.
     private func contextChanged() {
-        isPhoneRecording = phone.isPhoneRecording
-        if isOn { nearby.watch(account: phone.account) }
-        updateHolding()
-    }
-
-    private func updateHolding() {
-        let holding = isPhoneRecording || isMacNearby
-        if speech.isHolding != holding {
-            speech.isHolding = holding
-            Self.log.info("Holding: \(holding) (iPhone \(self.isPhoneRecording), Mac \(self.isMacNearby))")
-        }
+        speech.holdsUntil = phone.phoneHoldsUntil
     }
 
     // MARK: Interruptions

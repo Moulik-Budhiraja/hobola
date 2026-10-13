@@ -13,7 +13,7 @@ struct HobolaWatchApp: App {
 }
 
 /// One button, and what the watch is doing: listening, paused because the
-/// iPhone or Mac is already recording, or off. Then how much talking it has
+/// iPhone is already recording, or off. Then how much talking it has
 /// kept today and how much is still to go to the iPhone.
 struct WatchView: View {
     @Environment(WatchRecorder.self) private var recorder
@@ -65,9 +65,7 @@ struct WatchView: View {
         case .off: "Off"
         case .interrupted: "Paused for a call"
         case .listening:
-            if recorder.isPhoneRecording { "Paused · iPhone" }
-            else if recorder.isMacNearby { "Paused · Mac nearby" }
-            else { "Listening" }
+            recorder.isPhoneRecording ? "Paused · iPhone" : "Listening"
         }
     }
 }

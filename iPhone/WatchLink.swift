@@ -4,12 +4,11 @@ import WatchConnectivity
 /// The iPhone's side of the Apple Watch app. Recordings from the watch arrive
 /// as files, which join the upload queue like the iPhone's own. The iPhone
 /// tells the watch whether it's recording, so they don't both keep the same
-/// conversation, and which account's Mac to look for.
+/// conversation.
 @MainActor
 final class WatchLink: NSObject, WCSessionDelegate {
     private let recordings: Recordings
     private var phoneRecording = false
-    private var account: String?
     private var heartbeat: Task<Void, Never>?
 
     init(recordings: Recordings) {
@@ -20,10 +19,9 @@ final class WatchLink: NSObject, WCSessionDelegate {
         WCSession.default.activate()
     }
 
-    func update(phoneRecording: Bool, account: String?) {
-        guard phoneRecording != self.phoneRecording || account != self.account else { return }
+    func update(phoneRecording: Bool) {
+        guard phoneRecording != self.phoneRecording else { return }
         self.phoneRecording = phoneRecording
-        self.account = account
         send()
         heartbeat?.cancel()
         heartbeat = nil
@@ -41,12 +39,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
         guard WCSession.isSupported(), session.activationState == .activated, session.isPaired,
             session.isWatchAppInstalled
         else { return }
-        var context: [String: Any] = [
+        try? session.updateApplicationContext([
             WatchProtocol.phoneRecording: phoneRecording,
             WatchProtocol.updatedAt: Date().timeIntervalSince1970,
-        ]
-        if let account { context[WatchProtocol.account] = account }
-        try? session.updateApplicationContext(context)
+        ])
     }
 
     // MARK: WCSessionDelegate

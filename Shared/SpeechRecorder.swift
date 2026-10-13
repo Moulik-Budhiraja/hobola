@@ -43,7 +43,8 @@ final class SpeechRecorder: @unchecked Sendable {
 
     /// Called on a background thread when a clip is finished.
     var onClip: (@Sendable (Clip) -> Void)?
-    /// 0 to 1, called on a background thread a few times a second.
+    /// 0 to 1, called on a background thread a few times a second, only
+    /// while `reportsLevel` is on.
     var onLevel: (@Sendable (Float) -> Void)?
     /// Called on the main thread when the engine stopped by itself, such as
     /// when the microphone changed. Starting again usually works.
@@ -58,6 +59,8 @@ final class SpeechRecorder: @unchecked Sendable {
     // Everything below is only touched from the tap, which runs serially,
     // or after the tap is removed.
     private var holding = false
+    private var holdUntil: Date?
+    private var levels = false
     private var floor: Float = -50
     private var loudFor: TimeInterval = 0
     private var quietFor: TimeInterval = 0
@@ -130,6 +133,20 @@ final class SpeechRecorder: @unchecked Sendable {
     var isHolding: Bool {
         get { lock.withLock { holding } }
         set { lock.withLock { holding = newValue } }
+    }
+
+    /// Holds until this time, then keeps again by itself, so whoever sets it
+    /// needn't wake up to undo it. Nil doesn't hold.
+    var holdsUntil: Date? {
+        get { lock.withLock { holdUntil } }
+        set { lock.withLock { holdUntil = newValue } }
+    }
+
+    /// Whether `onLevel` is called. Off while nobody is looking, so the
+    /// recorder doesn't wake anything else up.
+    var reportsLevel: Bool {
+        get { lock.withLock { levels } }
+        set { lock.withLock { levels = newValue } }
     }
 
     var isRunning: Bool { engine != nil }
@@ -215,12 +232,12 @@ final class SpeechRecorder: @unchecked Sendable {
         floor = level < floor ? level : floor + Float(seconds) * 0.15
         let loud = level > max(floor + tuning.margin, tuning.minimumLevel)
 
-        if Date().timeIntervalSince(lastLevel) > 0.2 {
-            lastLevel = Date()
+        if levels, start.timeIntervalSince(lastLevel) > 0.2 {
+            lastLevel = start
             onLevel?(max(0, min(1, (level + 60) / 60)))
         }
 
-        if holding {
+        if holding || holdUntil.map({ start < $0 }) == true {
             finishClip()
             preroll = []
             loudFor = 0

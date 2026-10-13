@@ -21,22 +21,20 @@ struct HobolaPhoneApp: App {
         let library = Library(account: account)
         _library = State(initialValue: library)
 
-        // The Live Activity, the watch and the Mac beacon follow the recorder
-        // and the account. These closures keep them alive with the app.
+        // The Live Activity and the watch follow the recorder, and the Mac
+        // beacon follows the account. These closures keep them alive with the app.
         let live = LiveRecording()
         live.endStale()
         let watch = WatchLink(recordings: recordings)
         recorder.accountId = Library.storedAccountId
-        watch.update(phoneRecording: false, account: recorder.accountId)
         recorder.onChange = { [weak recorder] in
             guard let recorder else { return }
             live.update(for: recorder)
-            watch.update(phoneRecording: recorder.state == .recording, account: recorder.accountId)
+            watch.update(phoneRecording: recorder.state == .recording)
         }
         library.onAccount = { [weak recorder] id in
             guard let recorder else { return }
             recorder.accountId = id
-            watch.update(phoneRecording: recorder.state == .recording, account: id)
         }
         RecordingControl.stop = { [weak recorder] in recorder?.stop() }
     }

@@ -32,6 +32,13 @@ final class Recorder {
     var accountId: String? {
         didSet { if accountId != oldValue, isRecording { nearby.watch(account: accountId) } }
     }
+    /// Whether the app is on screen, so the level meter is worth updating.
+    var isVisible = false {
+        didSet {
+            speech.reportsLevel = isVisible
+            if !isVisible { level = 0 }
+        }
+    }
     /// Called when recording starts, stops or pauses, for the Live Activity and the watch.
     @ObservationIgnored var onChange: (() -> Void)?
 

@@ -9,12 +9,12 @@ enum WatchProtocol {
     /// again every few minutes while recording, so a watch that stops hearing
     /// it, because it's out of range, starts recording again.
     static let updatedAt = "updatedAt"
-    /// The signed-in account's ID, which picks the Mac beacon to look for.
-    static let account = "account"
 
-    /// How long the iPhone's word lasts.
-    static let freshFor: TimeInterval = 15 * 60
-    static let heartbeat: TimeInterval = 5 * 60
+    /// How long the iPhone's word lasts. Each message wakes the watch, so the
+    /// iPhone repeats itself rarely, and the watch waits a little over two
+    /// repeats before deciding the iPhone is gone.
+    static let freshFor: TimeInterval = 25 * 60
+    static let heartbeat: TimeInterval = 10 * 60
 
     // A recording file's metadata, from the watch.
     static let clipId = "id"

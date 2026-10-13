@@ -150,7 +150,6 @@ targets:
       - Hobola/Format.swift
       - Hobola/ObjCException.m
       - Shared/SpeechRecorder.swift
-      - Shared/Beacon.swift
       - Shared/WatchProtocol.swift
     info:
       path: Watch/Info.plist
@@ -163,7 +162,6 @@ targets:
         # Keeps recording with the wrist down.
         WKBackgroundModes: [audio]
         NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
-        NSBluetoothAlwaysUsageDescription: Hobola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp

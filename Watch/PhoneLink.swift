@@ -13,8 +13,7 @@ import WatchKit
 /// The 40 minutes is set by the Mac: it sorts the day into notes an hour
 /// behind, so a clip has to reach it within the hour or it misses the sort.
 ///
-/// The iPhone also says whether it's recording and which account it's
-/// signed in to.
+/// The iPhone also says whether it's recording.
 @MainActor
 @Observable
 final class PhoneLink: NSObject, WCSessionDelegate {
@@ -29,9 +28,10 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     /// What the iPhone last said.
     private(set) var phoneRecording = false
     private(set) var phoneUpdatedAt: Date?
-    private(set) var account: String? = UserDefaults.standard.string(forKey: "accountId")
 
     @ObservationIgnored var onContext: (() -> Void)?
+    /// One wake-up, when the oldest waiting clip is due, rather than checking often.
+    @ObservationIgnored private var deadline: Task<Void, Never>?
 
     private static let batchTalking: TimeInterval = 30 * 60
     private static let batchAge: TimeInterval = 40 * 60
@@ -61,11 +61,14 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         WCSession.default.activate()
     }
 
-    /// The iPhone said it's recording, recently enough that it's still in range.
-    var isPhoneRecording: Bool {
-        guard phoneRecording, let phoneUpdatedAt else { return false }
-        return Date().timeIntervalSince(phoneUpdatedAt) < WatchProtocol.freshFor
+    /// Until when the iPhone's latest word counts: it said it's recording,
+    /// and it says so again every few minutes while it's in range.
+    var phoneHoldsUntil: Date? {
+        guard phoneRecording, let phoneUpdatedAt else { return nil }
+        return phoneUpdatedAt.addingTimeInterval(WatchProtocol.freshFor)
     }
+
+    var isPhoneRecording: Bool { phoneHoldsUntil.map { Date() < $0 } ?? false }
 
     var pendingTalking: TimeInterval { pending.reduce(0) { $0 + $1.duration } }
 
@@ -87,7 +90,12 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         let oldest = pending.map(\.startedAt).min() ?? Date()
         let due = force || charging || pendingTalking >= Self.batchTalking
             || Date().timeIntervalSince(oldest) >= Self.batchAge
-        guard due else { return }
+        guard due else {
+            scheduleDeadline(at: oldest.addingTimeInterval(Self.batchAge))
+            return
+        }
+        deadline?.cancel()
+        deadline = nil
         let session = WCSession.default
         guard session.activationState == .activated, session.isCompanionAppInstalled else { return }
         let sending = Set(session.outstandingFileTransfers.compactMap {
@@ -105,6 +113,16 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         }
     }
 
+    private func scheduleDeadline(at date: Date) {
+        guard deadline == nil else { return }
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(date.timeIntervalSinceNow, 1)))
+            guard !Task.isCancelled else { return }
+            self?.deadline = nil
+            self?.sendIfDue()
+        }
+    }
+
     private func sent(_ id: UUID) {
         pending.removeAll { $0.id == id }
         save()
@@ -114,10 +132,6 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     private func apply(_ context: [String: Any]) {
         phoneRecording = context[WatchProtocol.phoneRecording] as? Bool ?? false
         phoneUpdatedAt = (context[WatchProtocol.updatedAt] as? Double).map(Date.init(timeIntervalSince1970:))
-        if let account = context[WatchProtocol.account] as? String, account != self.account {
-            self.account = account
-            UserDefaults.standard.set(account, forKey: "accountId")
-        }
         onContext?()
     }
 
