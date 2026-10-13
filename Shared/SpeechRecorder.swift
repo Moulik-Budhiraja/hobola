@@ -69,6 +69,9 @@ final class SpeechRecorder: @unchecked Sendable {
     private var tail: [AVAudioPCMBuffer] = []
     private var writer: Writer?
     private var lastLevel = Date.distantPast
+    /// When the last buffer ended, to notice the system not delivering audio.
+    private var lastEnd: Date?
+    private var missedTotal: TimeInterval = 0
 
     private final class Writer {
         let id: UUID
@@ -151,6 +154,10 @@ final class SpeechRecorder: @unchecked Sendable {
 
     var isRunning: Bool { engine != nil }
 
+    /// Seconds the microphone was on but no audio arrived, such as when the
+    /// system suspended the app. Counts up for the life of the recorder.
+    var missed: TimeInterval { lock.withLock { missedTotal } }
+
     /// Starts listening. The audio session must already be active.
     func start() throws {
         stop()
@@ -204,6 +211,7 @@ final class SpeechRecorder: @unchecked Sendable {
             finishClip()
             preroll = []
             loudFor = 0
+            lastEnd = nil
         }
     }
 
@@ -222,7 +230,12 @@ final class SpeechRecorder: @unchecked Sendable {
         let frames = Int(buffer.frameLength)
         guard rate > 0, frames > 0, let samples = buffer.floatChannelData?[0] else { return }
         let seconds = Double(frames) / rate
-        let start = Date().addingTimeInterval(-seconds)
+        let now = Date()
+        let start = now.addingTimeInterval(-seconds)
+        if let lastEnd, start.timeIntervalSince(lastEnd) > 1 {
+            missedTotal += start.timeIntervalSince(lastEnd)
+        }
+        lastEnd = now
 
         var rms: Float = 0
         vDSP_rmsqv(samples, 1, &rms, vDSP_Length(frames))

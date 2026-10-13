@@ -29,12 +29,21 @@ final class WatchRecorder {
     private(set) var error: String?
     /// Seconds of talking kept today.
     private(set) var keptToday: TimeInterval = UserDefaults.standard.double(forKey: "keptToday")
+    /// Battery drain and time without audio while recording, for checking
+    /// how well it lasts. Refreshed when the screen comes on.
+    private(set) var battery: String?
 
     /// Whether the level meter is on screen, so levels are worth passing on.
     var isVisible = false {
         didSet {
             speech.reportsLevel = isVisible
-            if isVisible { rollDay() } else { level = 0 }
+            if isVisible {
+                rollDay()
+                BatteryLog.note(missed: speech.missed)
+                battery = isOn ? BatteryLog.summary() : nil
+            } else {
+                level = 0
+            }
         }
     }
 
@@ -71,7 +80,8 @@ final class WatchRecorder {
                 MainActor.assumeIsolated { self?.interrupted(type) }
             })
         if UserDefaults.standard.bool(forKey: Self.wasOnKey) {
-            start()
+            BatteryLog.relaunched()
+            start(fresh: false)
         }
     }
 
@@ -85,11 +95,13 @@ final class WatchRecorder {
         if isOn { stop() } else { start() }
     }
 
-    func start() {
+    func start(fresh: Bool = true) {
         guard !isOn else { return }
         error = nil
         sessionId = UUID()
         guard listen() else { return }
+        if fresh { BatteryLog.begin() }
+        battery = nil
         UserDefaults.standard.set(true, forKey: Self.wasOnKey)
         contextChanged()
     }
@@ -101,6 +113,7 @@ final class WatchRecorder {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         state = .off
         level = 0
+        battery = nil
         UserDefaults.standard.set(false, forKey: Self.wasOnKey)
         // A stop is a good moment to send what's waiting.
         phone.sendIfDue(force: true)
@@ -125,6 +138,7 @@ final class WatchRecorder {
     private func finished(_ clip: SpeechRecorder.Clip) {
         rollDay()
         keptToday += clip.duration
+        BatteryLog.note(missed: speech.missed)
         UserDefaults.standard.set(keptToday, forKey: "keptToday")
         phone.queue(clip, sessionId: sessionId)
     }

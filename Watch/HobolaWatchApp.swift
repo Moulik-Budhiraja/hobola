@@ -47,6 +47,9 @@ struct WatchView: View {
                 if recorder.phone.pendingTalking > 0 {
                     Text("\(Format.duration(recorder.phone.pendingTalking)) to send")
                 }
+                if let battery = recorder.battery {
+                    Text(battery)
+                }
                 if let error = recorder.error {
                     Text(error).lineLimit(2)
                 }
