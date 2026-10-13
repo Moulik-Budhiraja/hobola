@@ -140,6 +140,7 @@ struct MainView: View {
         }
         .ignoresSafeArea()
         .environment(navigation)
+        .environment(model)
         #if DEBUG
             // HOBOLA_ROUTE=people, review, note:<id>, person:<uuid>, shared-space:<id> or
             // shared-note:<id> opens that page, for screenshots.

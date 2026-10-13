@@ -90,7 +90,7 @@ struct NoteList: View {
     var excluding: UUID?
 
     var body: some View {
-        let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastTalked) }
+        let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastStarted) }
         VStack(alignment: .leading, spacing: 24) {
             if threads.isEmpty {
                 Text("No notes yet")
@@ -103,7 +103,7 @@ struct NoteList: View {
                         .font(Theme.headline)
                         .foregroundStyle(.secondary)
                         .padding(.bottom, 4)
-                    ForEach(days[day] ?? []) { thread in
+                    ForEach((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted }) { thread in
                         NoteRow(thread: thread, excluding: excluding)
                     }
                 }
@@ -112,15 +112,20 @@ struct NoteList: View {
     }
 }
 
+/// A 52 pt row. Pointing at a sorted note shows where it's filed as a pill
+/// that moves it, and a menu of links, in place of the time.
 private struct NoteRow: View {
     let thread: Library.Thread
     let excluding: UUID?
 
     @Environment(Navigation.self) private var navigation
+    @Environment(AppModel.self) private var model
     @State private var isHovering = false
+    @State private var openMenus = 0
 
     var body: some View {
         let people = thread.people.filter { excluding == nil || $0?.id != excluding }
+        let showsControls = (isHovering || openMenus > 0) && !thread.isUnsorted && model.sharing.isSignedIn
         Button {
             navigation.push(.note(thread.id))
         } label: {
@@ -143,20 +148,36 @@ private struct NoteRow: View {
                     }
                     .font(Theme.body)
                     .foregroundStyle(Theme.live)
+                    .opacity(showsControls ? 0 : 1)
                 } else {
-                    Text(Format.time(thread.lastTalked))
+                    Text(Format.time(thread.lastStarted))
                         .font(Theme.body)
                         .foregroundStyle(.secondary)
+                        .opacity(showsControls ? 0 : 1)
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 52)
-            .background(isHovering ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(isHovering || openMenus > 0 ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if showsControls {
+                HStack(spacing: 4) {
+                    LocationMenu(model: model, thread: thread, onOpenChange: track)
+                    RowMoreMenu(model: model, thread: thread, onOpenChange: track)
+                }
+                .padding(.trailing, 8)
+            }
+        }
         .padding(.horizontal, -8)
         .onHover { isHovering = $0 }
+    }
+
+    /// Keeps the row lit while one of its menus is open.
+    private func track(_ isOpen: Bool) {
+        openMenus = max(0, openMenus + (isOpen ? 1 : -1))
     }
 }
 

@@ -109,26 +109,54 @@ struct MenuContentView: View {
     }
 }
 
-/// Which microphone Hobola listens with, as a menu on a grey square button.
+/// Which microphone Hobola listens with, as a themed menu on a grey square button.
 private struct MicrophoneMenu: View {
     let model: AppModel
 
     var body: some View {
-        Menu {
-            MicrophonePicker(model: model)
-        } label: {
+        ThemedMenu(width: 280, debugName: "mic") { close in
+            MicrophoneItems(model: model, close: close)
+        } label: { isOpen in
             Image(systemName: "mic")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.88))
                 .frame(width: 30, height: 28)
-                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .background(.primary.opacity(isOpen ? 0.18 : 0.1), in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
         .help("Microphone")
+    }
+}
+
+/// The system default, then every connected microphone, as themed rows.
+private struct MicrophoneItems: View {
+    let model: AppModel
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MenuSectionLabel(title: "Microphone")
+            MenuRow(
+                title: "System Default", symbol: "mic", trailing: model.defaultInput?.name,
+                checked: model.inputDeviceUID == nil
+            ) {
+                choose(nil)
+            }
+            MenuDivider()
+            ForEach(model.inputDevices) { device in
+                MenuRow(title: device.name, symbol: "mic", checked: model.inputDeviceUID == device.uid) {
+                    choose(device.uid)
+                }
+            }
+            if let uid = model.inputDeviceUID, !model.inputDevices.contains(where: { $0.uid == uid }) {
+                MenuRow(title: "Not Connected", symbol: "mic.slash", checked: true) {}
+            }
+        }
+    }
+
+    private func choose(_ uid: String?) {
+        close()
+        model.inputDeviceUID = uid
     }
 }
 
@@ -244,24 +272,42 @@ struct SpeakerEditor: View {
 
             if !speaker.isMe, !speaker.isProvisional, let members = model.sharing.me?.members {
                 let linked = members.first { $0.id == speaker.memberId }
-                Menu(linked.map { "Account: \($0.displayName)" } ?? "Link to Account…") {
-                    ForEach(model.sharing.members(matching: name.isEmpty ? speaker.displayName : name)) { member in
-                        Button(member.displayName) { model.linkMember(speaker.id, to: member.id) }
+                ThemedMenu(width: 240, alignment: .leading) { close in
+                    let matches = model.sharing.members(matching: name.isEmpty ? speaker.displayName : name)
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(matches) { member in
+                                    MenuRow(
+                                        title: member.displayName, symbol: "person.crop.circle",
+                                        checked: member.id == speaker.memberId
+                                    ) {
+                                        close()
+                                        model.linkMember(speaker.id, to: member.id)
+                                    }
+                                }
+                            }
+                        }
+                        .scrollIndicators(.never)
+                        .frame(height: min(CGFloat(matches.count) * 28, 280))
+                        if linked != nil {
+                            MenuDivider()
+                            MenuRow(title: "Unlink", symbol: "link.badge.plus") {
+                                close()
+                                model.linkMember(speaker.id, to: nil)
+                            }
+                        }
                     }
-                    if linked != nil {
-                        Divider()
-                        Button("Unlink") { model.linkMember(speaker.id, to: nil) }
-                    }
+                } label: { isOpen in
+                    PillLabel(
+                        title: linked.map { "Account: \($0.displayName)" } ?? "Link to Account…",
+                        symbol: "person.crop.circle", isOpen: isOpen)
                 }
             }
 
-            let targets = model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
-            Menu("Merge into…") {
-                ForEach(targets) { target in
-                    Button(target.displayName) { model.merge(speaker.id, into: target.id) }
-                }
+            SpeakerMergeMenu(model: model, speaker: speaker) { isOpen, _ in
+                PillLabel(title: "Merge into…", symbol: "arrow.triangle.merge", isOpen: isOpen)
             }
-            .disabled(targets.isEmpty)
         }
         .padding(16)
         .frame(width: 240)
@@ -273,5 +319,43 @@ struct SpeakerEditor: View {
         if name != (speaker.name ?? "") {
             model.rename(speaker.id, to: name)
         }
+    }
+}
+
+/// Speakers to merge one into, as a themed menu: you first, then everyone else.
+struct SpeakerMergeMenu<Label: View>: View {
+    let model: AppModel
+    let speaker: SpeakerProfile
+    @ViewBuilder let label: (_ isOpen: Bool, _ isEmpty: Bool) -> Label
+
+    var body: some View {
+        let targets = model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
+        ThemedMenu(width: 240, alignment: .leading) { close in
+            VStack(spacing: 0) {
+                if let me = targets.first(where: \.isMe) {
+                    MenuRow(title: "Me", symbol: "person") {
+                        close()
+                        model.merge(speaker.id, into: me.id)
+                    }
+                    MenuDivider()
+                }
+                let others = targets.filter { !$0.isMe }
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(others) { target in
+                            MenuRow(title: target.displayName, symbol: "person") {
+                                close()
+                                model.merge(speaker.id, into: target.id)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.never)
+                .frame(height: min(CGFloat(others.count) * 28, 280))
+            }
+        } label: { isOpen in
+            label(isOpen, targets.isEmpty)
+        }
+        .disabled(targets.isEmpty)
     }
 }

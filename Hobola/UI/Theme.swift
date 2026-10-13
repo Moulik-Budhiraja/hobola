@@ -28,6 +28,8 @@ enum Theme {
     static let sidebarBackground = dynamic(light: 0xF2F2F2, dark: 0x262626)
     static let paneBackground = dynamic(light: 0xFAFAFA, dark: 0x232323)
     static let cardBackground = dynamic(light: 0xF5F5F7, dark: 0x2C2C2E)
+    /// Themed dropdowns, the same as the website's.
+    static let menuBackground = dynamic(light: 0xFFFFFF, dark: 0x2A2A2A)
 
     /// One hue per numbered speaker, as (light, dark). Orange is left out
     /// because amber means "needs review", and blue because it means "live".

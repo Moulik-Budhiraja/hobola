@@ -260,7 +260,7 @@ function Contents({
       )}
 
       <div className={children.length > 0 || adding ? "mt-8" : "mt-12"}>
-        <NoteList scope={scope} showPlace={false} />
+        <NoteList scope={scope} here={{ spaceId: space.id, folderId }} />
       </div>
     </Page>
   );

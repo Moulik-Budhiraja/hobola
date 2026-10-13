@@ -36,11 +36,25 @@ def items(path):
     return root, channel, channel.findall('item')
 
 
+def version_build(release_version):
+    """A build number that rises with the version: 1.2.3 is 100200300.
+    The last two digits leave room for rollbacks, which republish an older
+    version under a higher build."""
+    major, minor, patch = version(release_version)
+    return ((major * 1000 + minor) * 1000 + patch) * 100
+
+
 def next_build(feed, release_version, rollback=False):
+    """A forward release's build comes from its version alone, so releases
+    that run at the same time never collide, and whichever finishes last
+    can't put an older version on top."""
     _, _, releases = items(feed)
-    if not rollback and releases and version(release_version) <= max(version(field(item, 'shortVersionString')) for item in releases):
+    latest = max((int(field(item, 'version')) for item in releases), default=0)
+    if rollback:
+        return latest + 1
+    if releases and version(release_version) <= max(version(field(item, 'shortVersionString')) for item in releases):
         raise ValueError('App version must increase')
-    return max((int(field(item, 'version')) for item in releases), default=0) + 1
+    return max(version_build(release_version), latest + 1)
 
 
 def tag_plan(tag, kind):
@@ -156,18 +170,15 @@ def publish(stage, public):
             if max((int(field(i, 'version')) for i in previous), default=0) < build:
                 atomic(public / 'appcast.xml', record.with_suffix('.xml').read_bytes())
             return
-        if previous:
-            latest = max(previous, key=lambda entry: int(field(entry, 'version')))
-            if build <= int(field(latest, 'version')):
-                # A retry may acknowledge the already published, byte-identical release.
-                target = public / 'releases' / name
-                if build == int(field(latest, 'version')) and ET.tostring(item) == ET.tostring(latest) and target.is_file() and digest(target) == digest(source):
-                    return
-                raise ValueError('Refusing to replace an existing or newer release')
-            if build != next_build(public / 'appcast.xml', release_version, rollback):
-                raise ValueError('Build must increase by exactly one; regenerate against current feed')
-        elif build != 1:
-            raise ValueError('First published build must be one; seed the existing feed first')
+        if any(int(field(entry, 'version')) == build for entry in previous):
+            # A retry may acknowledge the already published, byte-identical release.
+            same = next(entry for entry in previous if int(field(entry, 'version')) == build)
+            target = public / 'releases' / name
+            if ET.tostring(item) == ET.tostring(same) and target.is_file() and digest(target) == digest(source):
+                return
+            raise ValueError('Refusing to replace an existing release')
+        if any(field(entry, 'shortVersionString') == release_version for entry in previous) and not rollback:
+            raise ValueError('This version is already published under another build')
         destination = public / 'releases' / name
         destination.parent.mkdir(exist_ok=True)
         if destination.exists():
@@ -190,7 +201,11 @@ def publish(stage, public):
             finally:
                 temporary.unlink(missing_ok=True)
         if previous:
-            channel.insert(1, item)
+            # Newest first. A release that finishes after a newer one goes
+            # under it, so the feed keeps offering the newest.
+            older = [entry for entry in previous if int(field(entry, 'version')) < build]
+            position = list(channel).index(older[0]) if older else list(channel).index(previous[-1]) + 1
+            channel.insert(position, item)
         published_feed = ET.tostring(root, encoding='utf-8', xml_declaration=True)
         record.parent.mkdir(parents=True, exist_ok=True)
         # Keep a complete feed and provenance for every publication, including rollbacks.

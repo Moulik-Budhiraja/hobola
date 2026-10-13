@@ -5,6 +5,7 @@ import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { type db as database } from "~/server/db";
 import { folderMembers, folders, notes } from "~/server/db/schema";
 import {
+  createFolder,
   fail,
   folderAccess,
   folderPath,
@@ -41,21 +42,7 @@ export const foldersRouter = createTRPCRouter({
         name,
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      await requireRole(ctx.session.user.id, input.spaceId);
-      if (input.parentId) {
-        await requireFolderVisible(
-          ctx.session.user.id,
-          input.spaceId,
-          input.parentId,
-        );
-      }
-      const [folder] = await ctx.db
-        .insert(folders)
-        .values({ ...input, id: input.id ?? undefined })
-        .returning({ id: folders.id });
-      return folder!;
-    }),
+    .mutation(({ ctx, input }) => createFolder(ctx.session.user.id, input)),
 
   rename: protectedProcedure
     .input(z.object({ id: z.string(), name }))
