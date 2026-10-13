@@ -2,11 +2,22 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  or,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "~/server/db";
 import {
+  folderMembers,
   folders,
   type LinkAccess,
   notePeople,
@@ -20,9 +31,11 @@ import {
 } from "~/server/db/schema";
 
 // Everything the website and the Mac app read and change, with the access
-// rules in one place. A space is visible only to its members. Every note is
-// in its owner's My notes, and is also visible to its space's members when
-// it's in a space, or to anyone with a share link.
+// rules in one place. A space is visible only to its members. A folder is
+// visible to everyone in its space unless it, or a folder above it, is
+// restricted to certain members. Every note is in its owner's My notes, and
+// is also visible to whoever can see where it's filed, or to anyone with a
+// share link.
 
 export function fail(code: TRPCError["code"], message?: string): never {
   throw new TRPCError({ code, message });
@@ -52,16 +65,80 @@ export type FolderNode = {
   id: string;
   name: string;
   parentId: string | null;
+  /** Only some of the space's members can see it. */
+  restricted: boolean;
+  noteCount: number;
 };
 
 export type SpaceSummary = {
   id: string;
   name: string;
   role: SpaceRole;
+  /** Notes at the top of the space, outside any folder. */
+  noteCount: number;
+  /** The folders this person can see. */
   folders: FolderNode[];
 };
 
-/** The spaces someone is in, with every folder, sorted by name. */
+async function spaceIdsFor(userId: string) {
+  const rows = await db
+    .select({ spaceId: spaceMembers.spaceId })
+    .from(spaceMembers)
+    .where(eq(spaceMembers.userId, userId));
+  return rows.map((r) => r.spaceId);
+}
+
+/**
+ * The folders someone can see in these spaces, sorted by name: those with
+ * no restricted folder above them that leaves them out.
+ */
+async function visibleFolders(userId: string, spaceIds: string[]) {
+  if (spaceIds.length === 0) return [];
+  const rows = await db
+    .select({
+      id: folders.id,
+      name: folders.name,
+      parentId: folders.parentId,
+      spaceId: folders.spaceId,
+      restricted: folders.restricted,
+    })
+    .from(folders)
+    .where(inArray(folders.spaceId, spaceIds))
+    .orderBy(asc(folders.name));
+  const restricted = rows.filter((r) => r.restricted).map((r) => r.id);
+  const allowed = new Set(
+    restricted.length === 0
+      ? []
+      : (
+          await db
+            .select({ folderId: folderMembers.folderId })
+            .from(folderMembers)
+            .where(
+              and(
+                eq(folderMembers.userId, userId),
+                inArray(folderMembers.folderId, restricted),
+              ),
+            )
+        ).map((r) => r.folderId),
+  );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const seen = new Map<string, boolean>();
+  const visible = (id: string, depth = 0): boolean => {
+    const known = seen.get(id);
+    if (known !== undefined) return known;
+    const folder = byId.get(id);
+    const result =
+      !!folder &&
+      depth < 64 &&
+      (!folder.restricted || allowed.has(id)) &&
+      (folder.parentId === null || visible(folder.parentId, depth + 1));
+    seen.set(id, result);
+    return result;
+  };
+  return rows.filter((r) => visible(r.id));
+}
+
+/** The spaces someone is in, with the folders they can see, sorted by name. */
 export async function spacesFor(userId: string): Promise<SpaceSummary[]> {
   const rows = await db
     .select({ id: spaces.id, name: spaces.name, role: spaceMembers.role })
@@ -70,27 +147,45 @@ export async function spacesFor(userId: string): Promise<SpaceSummary[]> {
     .where(eq(spaceMembers.userId, userId))
     .orderBy(asc(spaces.name));
   if (rows.length === 0) return [];
-  const folderRows = await db
+  const spaceIds = rows.map((r) => r.id);
+  const folderRows = await visibleFolders(userId, spaceIds);
+  const counts = await db
     .select({
-      id: folders.id,
-      name: folders.name,
-      parentId: folders.parentId,
-      spaceId: folders.spaceId,
+      spaceId: notes.spaceId,
+      folderId: notes.folderId,
+      count: count(),
     })
-    .from(folders)
-    .where(
-      inArray(
-        folders.spaceId,
-        rows.map((r) => r.id),
-      ),
-    )
-    .orderBy(asc(folders.name));
+    .from(notes)
+    .where(inArray(notes.spaceId, spaceIds))
+    .groupBy(notes.spaceId, notes.folderId);
+  const countOf = (spaceId: string, folderId: string | null) =>
+    counts.find((c) => c.spaceId === spaceId && c.folderId === folderId)
+      ?.count ?? 0;
   return rows.map((space) => ({
     ...space,
+    noteCount: countOf(space.id, null),
     folders: folderRows
       .filter((f) => f.spaceId === space.id)
-      .map(({ id, name, parentId }) => ({ id, name, parentId })),
+      .map(({ id, name, parentId, restricted }) => ({
+        id,
+        name,
+        parentId,
+        restricted,
+        noteCount: countOf(space.id, id),
+      })),
   }));
+}
+
+/** Fails unless the folder is in the space and this person can see it. */
+export async function requireFolderVisible(
+  userId: string,
+  spaceId: string,
+  folderId: string,
+) {
+  const visible = await visibleFolders(userId, [spaceId]);
+  if (!visible.some((f) => f.id === folderId)) {
+    fail("NOT_FOUND", "No such folder");
+  }
 }
 
 /** Everyone who has signed in, for linking people and inviting to spaces. */
@@ -117,21 +212,53 @@ export type NoteListItem = {
   ownerName: string | null;
   startedAt: Date;
   durationSeconds: number;
+  /** Who was there, everyone else before the owner. */
   people: string[];
+  /** Nobody but the owner was there. */
+  onlyOwner: boolean;
 };
 
-/** Notes in a space, newest first. `folderId` undefined means every folder. */
-export async function notesIn(spaceId: string, folderId?: string | null) {
-  const where =
-    folderId === undefined
-      ? eq(notes.spaceId, spaceId)
-      : and(
-          eq(notes.spaceId, spaceId),
-          folderId === null
-            ? isNull(notes.folderId)
-            : eq(notes.folderId, folderId),
-        );
-  return listNotes(where);
+function whoWasThere(people: Person[]) {
+  const shown = people
+    .filter((p) => p.handle.startsWith("S"))
+    .sort((a, b) => Number(a.isOwner) - Number(b.isOwner));
+  return {
+    people: shown.map((p) => p.name),
+    onlyOwner: shown.every((p) => p.isOwner),
+  };
+}
+
+/** Where in some spaces this person can see notes: the tops and the folders they can see. */
+async function visibleIn(userId: string, spaceIds: string[]) {
+  if (spaceIds.length === 0) return undefined;
+  const folderIds = (await visibleFolders(userId, spaceIds)).map((f) => f.id);
+  return and(
+    inArray(notes.spaceId, spaceIds),
+    folderIds.length > 0
+      ? or(isNull(notes.folderId), inArray(notes.folderId, folderIds))
+      : isNull(notes.folderId),
+  );
+}
+
+/**
+ * Notes in a space that someone is in, newest first. `folderId` undefined
+ * means everywhere in the space they can see, null the top of the space.
+ */
+export async function notesIn(
+  userId: string,
+  spaceId: string,
+  folderId?: string | null,
+) {
+  await requireRole(userId, spaceId);
+  if (folderId === undefined)
+    return listNotes(await visibleIn(userId, [spaceId]));
+  if (folderId !== null) await requireFolderVisible(userId, spaceId, folderId);
+  return listNotes(
+    and(
+      eq(notes.spaceId, spaceId),
+      folderId === null ? isNull(notes.folderId) : eq(notes.folderId, folderId),
+    ),
+  );
 }
 
 /** Someone's own notes, wherever they are. */
@@ -139,14 +266,11 @@ export async function myNotes(userId: string) {
   return listNotes(eq(notes.ownerId, userId));
 }
 
-/** The newest of someone's own notes and the notes in their spaces. */
-export async function recentNotes(userId: string, limit = 50) {
-  const spaceIds = (await spacesFor(userId)).map((s) => s.id);
+/** The newest of someone's own notes and the notes they can see in their spaces. */
+export async function recentNotes(userId: string, limit = 100) {
   const mine = eq(notes.ownerId, userId);
-  return listNotes(
-    spaceIds.length > 0 ? or(mine, inArray(notes.spaceId, spaceIds)) : mine,
-    limit,
-  );
+  const shared = await visibleIn(userId, await spaceIdsFor(userId));
+  return listNotes(shared ? or(mine, shared) : mine, limit);
 }
 
 async function listNotes(
@@ -173,9 +297,7 @@ async function listNotes(
   const people = await peopleOf(rows.map((r) => r.id));
   return rows.map((row) => ({
     ...row,
-    people: people
-      .filter((p) => p.noteId === row.id && p.handle.startsWith("S"))
-      .map((p) => p.name),
+    ...whoWasThere(people.filter((p) => p.noteId === row.id)),
   }));
 }
 
@@ -220,12 +342,21 @@ async function peopleOf(noteIds: string[]): Promise<Person[]> {
 
 export async function canRead(userId: string | null, noteId: string) {
   const [note] = await db
-    .select({ ownerId: notes.ownerId, spaceId: notes.spaceId })
+    .select({
+      ownerId: notes.ownerId,
+      spaceId: notes.spaceId,
+      folderId: notes.folderId,
+    })
     .from(notes)
     .where(eq(notes.id, noteId));
   if (!note || !userId) return false;
   if (note.ownerId === userId) return true;
-  return note.spaceId !== null && (await roleIn(userId, note.spaceId)) !== null;
+  if (note.spaceId === null || !(await roleIn(userId, note.spaceId))) {
+    return false;
+  }
+  if (note.folderId === null) return true;
+  const visible = await visibleFolders(userId, [note.spaceId]);
+  return visible.some((f) => f.id === note.folderId);
 }
 
 /** A full note for reading. Callers check access first. */
@@ -256,7 +387,7 @@ export type NoteDetail = NonNullable<Awaited<ReturnType<typeof noteDetail>>>;
 
 /** From the top folder down to this one. */
 export async function folderPath(folderId: string) {
-  const path: FolderNode[] = [];
+  const path: { id: string; name: string; parentId: string | null }[] = [];
   let next: string | null = folderId;
   while (next && path.length < 64) {
     const [folder] = await db
@@ -274,12 +405,67 @@ export async function folderPath(folderId: string) {
   return path;
 }
 
-export async function requireFolderIn(spaceId: string, folderId: string) {
+// MARK: - Folder access
+
+/** Who can see a folder: everyone in the space, or the members listed. */
+export async function folderAccess(userId: string, folderId: string) {
   const [folder] = await db
-    .select({ id: folders.id })
+    .select({ spaceId: folders.spaceId, restricted: folders.restricted })
     .from(folders)
-    .where(and(eq(folders.id, folderId), eq(folders.spaceId, spaceId)));
+    .where(eq(folders.id, folderId));
   if (!folder) fail("NOT_FOUND", "No such folder");
+  await requireRole(userId, folder.spaceId);
+  await requireFolderVisible(userId, folder.spaceId, folderId);
+  const rows = await db
+    .select({ userId: folderMembers.userId })
+    .from(folderMembers)
+    .where(eq(folderMembers.folderId, folderId));
+  return {
+    restricted: folder.restricted,
+    memberIds: rows.map((r) => r.userId),
+  };
+}
+
+/**
+ * Opens a folder to its whole space, or restricts it to some of the space's
+ * members. Whoever restricts it stays in, so nobody locks themselves out.
+ */
+export async function setFolderAccess(
+  userId: string,
+  folderId: string,
+  restricted: boolean,
+  memberIds: string[],
+) {
+  const [folder] = await db
+    .select({ spaceId: folders.spaceId })
+    .from(folders)
+    .where(eq(folders.id, folderId));
+  if (!folder) fail("NOT_FOUND", "No such folder");
+  await requireRole(userId, folder.spaceId);
+  await requireFolderVisible(userId, folder.spaceId, folderId);
+  const inSpace = new Set(
+    (
+      await db
+        .select({ userId: spaceMembers.userId })
+        .from(spaceMembers)
+        .where(eq(spaceMembers.spaceId, folder.spaceId))
+    ).map((r) => r.userId),
+  );
+  const ids = restricted
+    ? [...new Set([userId, ...memberIds])].filter((id) => inSpace.has(id))
+    : [];
+  await db.transaction(async (tx) => {
+    await tx
+      .update(folders)
+      .set({ restricted })
+      .where(eq(folders.id, folderId));
+    await tx.delete(folderMembers).where(eq(folderMembers.folderId, folderId));
+    if (ids.length > 0) {
+      await tx
+        .insert(folderMembers)
+        .values(ids.map((id) => ({ folderId, userId: id })));
+    }
+  });
 }
 
 // MARK: - Publishing from the Mac
@@ -330,7 +516,9 @@ export type PublishInput = z.infer<typeof publishInput>;
 export async function publish(ownerId: string, input: PublishInput) {
   if (input.spaceId) {
     await requireRole(ownerId, input.spaceId);
-    if (input.folderId) await requireFolderIn(input.spaceId, input.folderId);
+    if (input.folderId) {
+      await requireFolderVisible(ownerId, input.spaceId, input.folderId);
+    }
   }
   const values = {
     spaceId: input.spaceId,
@@ -423,6 +611,17 @@ export async function deleteSpace(spaceId: string) {
     .update(notes)
     .set({ spaceId: null, folderId: null })
     .where(eq(notes.spaceId, spaceId));
+  const folderIds = (
+    await db
+      .select({ id: folders.id })
+      .from(folders)
+      .where(eq(folders.spaceId, spaceId))
+  ).map((f) => f.id);
+  if (folderIds.length > 0) {
+    await db
+      .delete(folderMembers)
+      .where(inArray(folderMembers.folderId, folderIds));
+  }
   await db.delete(folders).where(eq(folders.spaceId, spaceId));
   await db.delete(spaceInvites).where(eq(spaceInvites.spaceId, spaceId));
   await db.delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
@@ -502,6 +701,7 @@ export async function linkFor(
   userId: string,
   noteId: string,
   access: LinkAccess,
+  transcript = true,
 ) {
   const note = await requireOwnNote(userId, noteId);
   if (access === "space" && !note.spaceId) {
@@ -514,6 +714,7 @@ export async function linkFor(
       and(
         eq(shareLinks.noteId, noteId),
         eq(shareLinks.access, access),
+        eq(shareLinks.transcript, transcript),
         isNull(shareLinks.revokedAt),
       ),
     );
@@ -521,13 +722,13 @@ export async function linkFor(
   const id = newToken();
   await db
     .insert(shareLinks)
-    .values({ id, noteId, access, createdById: userId });
+    .values({ id, noteId, access, transcript, createdById: userId });
   return id;
 }
 
 /**
  * What a link opens. `needsSignIn` when the link is for people signed in and
- * nobody is, `denied` when the viewer isn't in the note's space.
+ * nobody is, `denied` when the viewer can't see where the note is filed.
  */
 export async function openLink(token: string, userId: string | null) {
   const [link] = await db
@@ -542,5 +743,9 @@ export async function openLink(token: string, userId: string | null) {
   }
   const note = await noteDetail(link.noteId);
   if (!note) return { state: "missing" as const };
-  return { state: "open" as const, note, access: link.access };
+  return {
+    state: "open" as const,
+    note: link.transcript ? note : { ...note, transcript: [] },
+    access: link.access,
+  };
 }

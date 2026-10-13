@@ -15,6 +15,7 @@
   --line: rgb(0 0 0 / 0.08);
   --fill: rgb(0 0 0 / 0.05);
   --selection: rgb(0 0 0 / 0.07);
+  --menu: #ffffff;
   --accent: #0a84ff;
   --accent-text: #0064d2;
   --danger: #d70015;
@@ -40,6 +41,7 @@
     --line: rgb(255 255 255 / 0.08);
     --fill: rgb(255 255 255 / 0.06);
     --selection: rgb(255 255 255 / 0.08);
+    --menu: #2a2a2a;
     --accent-text: #409cff;
     --danger: #ff6961;
     --person-1: #30d158;
@@ -67,6 +69,7 @@
   --color-line: var(--line);
   --color-fill: var(--fill);
   --color-selection: var(--selection);
+  --color-menu: var(--menu);
   --color-accent: var(--accent);
   --color-accent-text: var(--accent-text);
   --color-danger: var(--danger);
@@ -80,6 +83,10 @@ body {
   font-size: 13px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: default;
 }
 
 /* Note bodies, rendered from the note writer's Markdown. */

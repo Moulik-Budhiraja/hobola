@@ -1,22 +1,17 @@
-/** A list page: a bar with a title and actions, then a centred column. */
+/** A page in the main column: a 52 pt bar for its actions, then a centred column, as on the Mac. */
 export function Page({
-  title,
   actions,
   children,
 }: {
-  title: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <div className="mx-auto max-w-[720px] px-6 pb-16">
-      <div className="flex min-h-[52px] items-center justify-end gap-4">
+    <div className="px-4 pb-16 md:px-12">
+      <div className="flex h-[52px] items-center justify-end gap-1">
         {actions}
       </div>
-      <h1 className="font-serif text-[34px] leading-[1.15] tracking-[-0.02em]">
-        {title}
-      </h1>
-      <div className="mt-8">{children}</div>
+      <div className="mx-auto max-w-[720px]">{children}</div>
     </div>
   );
 }

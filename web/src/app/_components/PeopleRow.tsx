@@ -16,15 +16,55 @@ export function PeopleRow({
   people,
   ownerName,
   viewerId,
+  viewerName,
 }: {
   noteId: string;
   people: Person[];
   ownerName: string;
   viewerId: string | null;
+  viewerName?: string;
 }) {
   const router = useRouter();
+  const utils = api.useUtils();
+  // In the app the note is in the cache and changes there at once. A shared
+  // link's page came from the server, so it reloads instead.
   const claim = api.notes.claim.useMutation({
-    onSuccess: () => router.refresh(),
+    onMutate: async (input) => {
+      await utils.notes.get.cancel({ id: noteId });
+      const previous = utils.notes.get.getData({ id: noteId });
+      if (previous) {
+        utils.notes.get.setData(
+          { id: noteId },
+          {
+            ...previous,
+            people: previous.people.map((p) =>
+              p.handle !== input.handle
+                ? p
+                : input.claimed
+                  ? {
+                      ...p,
+                      memberId: viewerId,
+                      linkedBy: "claim" as const,
+                      name: viewerName ?? p.label,
+                    }
+                  : { ...p, memberId: null, linkedBy: null, name: p.label },
+            ),
+          },
+        );
+      }
+      return { previous };
+    },
+    onError: (_error, _input, context) => {
+      if (context?.previous) {
+        utils.notes.get.setData({ id: noteId }, context.previous);
+      }
+    },
+    onSettled: () => {
+      if (utils.notes.get.getData({ id: noteId })) {
+        void utils.notes.get.invalidate({ id: noteId });
+        void utils.notes.list.invalidate();
+      } else router.refresh();
+    },
   });
   const shown = people
     .filter((p) => p.isOwner || p.handle.startsWith("S"))
@@ -70,7 +110,7 @@ export function PeopleRow({
             {canClaim && (
               <button
                 className="text-accent-text text-[12px] hover:underline disabled:opacity-50"
-                disabled={claim.isPending}
+
                 onClick={() =>
                   claim.mutate({
                     id: noteId,
@@ -85,7 +125,7 @@ export function PeopleRow({
             {canUnclaim && (
               <button
                 className="text-text-2 text-[12px] hover:underline disabled:opacity-50"
-                disabled={claim.isPending}
+
                 onClick={() =>
                   claim.mutate({
                     id: noteId,

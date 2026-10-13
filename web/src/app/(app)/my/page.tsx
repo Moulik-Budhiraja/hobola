@@ -1,16 +1,13 @@
-import { NoteList } from "~/app/_components/NoteList";
-import { Page } from "~/app/_components/Page";
-import { myNotes } from "~/server/library";
-import { requireUser } from "~/server/session";
+import { MyNotesView } from "~/app/_components/HomeView";
+import { api, HydrateClient } from "~/trpc/server";
 
 export const metadata = { title: "My notes" };
 
-/** Every note this person's Macs have synced, shared or not. */
-export default async function MyNotesPage() {
-  const user = await requireUser("/my");
+export default function MyNotesPage() {
+  void api.notes.list.prefetch({ kind: "mine" });
   return (
-    <Page title="My notes">
-      <NoteList notes={await myNotes(user.id)} showOwner={false} />
-    </Page>
+    <HydrateClient>
+      <MyNotesView />
+    </HydrateClient>
   );
 }

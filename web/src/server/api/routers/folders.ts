@@ -3,52 +3,56 @@ import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { type db as database } from "~/server/db";
-import { folders, notes } from "~/server/db/schema";
+import { folderMembers, folders, notes } from "~/server/db/schema";
 import {
   fail,
+  folderAccess,
   folderPath,
-  notesIn,
-  requireFolderIn,
+  requireFolderVisible,
   requireRole,
+  setFolderAccess,
 } from "~/server/library";
 
 type Database = typeof database;
 
 const name = z.string().trim().min(1).max(120);
 
-async function folderSpace(db: Database, id: string) {
+/** A folder this person can see, or a failure. */
+async function visibleFolder(db: Database, userId: string, id: string) {
   const [folder] = await db
     .select({ spaceId: folders.spaceId, parentId: folders.parentId })
     .from(folders)
     .where(eq(folders.id, id));
   if (!folder) fail("NOT_FOUND", "No such folder");
+  await requireRole(userId, folder.spaceId);
+  await requireFolderVisible(userId, folder.spaceId, id);
   return folder;
 }
 
-/** Any member of a space can organise its folders. */
+/** Anyone who can see a folder can organise it and change who sees it. */
 export const foldersRouter = createTRPCRouter({
-  get: protectedProcedure
-    .input(z.object({ id: z.string() }))
-    .query(async ({ ctx, input }) => {
-      const folder = await folderSpace(ctx.db, input.id);
-      await requireRole(ctx.session.user.id, folder.spaceId);
-      return {
-        spaceId: folder.spaceId,
-        path: await folderPath(input.id),
-        notes: await notesIn(folder.spaceId, input.id),
-      };
-    }),
-
   create: protectedProcedure
     .input(
-      z.object({ spaceId: z.string(), parentId: z.string().nullable(), name }),
+      z.object({
+        /** Made by the browser, so the new folder can show before it's saved. */
+        id: z.string().uuid().optional(),
+        spaceId: z.string(),
+        parentId: z.string().nullable(),
+        name,
+      }),
     )
     .mutation(async ({ ctx, input }) => {
       await requireRole(ctx.session.user.id, input.spaceId);
-      if (input.parentId) await requireFolderIn(input.spaceId, input.parentId);
+      if (input.parentId) {
+        await requireFolderVisible(
+          ctx.session.user.id,
+          input.spaceId,
+          input.parentId,
+        );
+      }
       const [folder] = await ctx.db
         .insert(folders)
-        .values(input)
+        .values({ ...input, id: input.id ?? undefined })
         .returning({ id: folders.id });
       return folder!;
     }),
@@ -56,8 +60,7 @@ export const foldersRouter = createTRPCRouter({
   rename: protectedProcedure
     .input(z.object({ id: z.string(), name }))
     .mutation(async ({ ctx, input }) => {
-      const folder = await folderSpace(ctx.db, input.id);
-      await requireRole(ctx.session.user.id, folder.spaceId);
+      await visibleFolder(ctx.db, ctx.session.user.id, input.id);
       await ctx.db
         .update(folders)
         .set({ name: input.name })
@@ -68,10 +71,13 @@ export const foldersRouter = createTRPCRouter({
   move: protectedProcedure
     .input(z.object({ id: z.string(), parentId: z.string().nullable() }))
     .mutation(async ({ ctx, input }) => {
-      const folder = await folderSpace(ctx.db, input.id);
-      await requireRole(ctx.session.user.id, folder.spaceId);
+      const folder = await visibleFolder(ctx.db, ctx.session.user.id, input.id);
       if (input.parentId) {
-        await requireFolderIn(folder.spaceId, input.parentId);
+        await requireFolderVisible(
+          ctx.session.user.id,
+          folder.spaceId,
+          input.parentId,
+        );
         const path = await folderPath(input.parentId);
         if (path.some((f) => f.id === input.id)) {
           fail("BAD_REQUEST", "A folder can't go inside itself");
@@ -87,8 +93,7 @@ export const foldersRouter = createTRPCRouter({
   delete: protectedProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      const folder = await folderSpace(ctx.db, input.id);
-      await requireRole(ctx.session.user.id, folder.spaceId);
+      const folder = await visibleFolder(ctx.db, ctx.session.user.id, input.id);
       await ctx.db.transaction(async (tx) => {
         await tx
           .update(folders)
@@ -98,15 +103,31 @@ export const foldersRouter = createTRPCRouter({
           .update(notes)
           .set({ folderId: folder.parentId })
           .where(eq(notes.folderId, input.id));
+        await tx
+          .delete(folderMembers)
+          .where(eq(folderMembers.folderId, input.id));
         await tx.delete(folders).where(eq(folders.id, input.id));
       });
     }),
 
-  /** Notes at the top of a space, outside any folder. */
-  root: protectedProcedure
-    .input(z.object({ spaceId: z.string() }))
-    .query(async ({ ctx, input }) => {
-      await requireRole(ctx.session.user.id, input.spaceId);
-      return notesIn(input.spaceId, null);
-    }),
+  access: protectedProcedure
+    .input(z.object({ id: z.string() }))
+    .query(({ ctx, input }) => folderAccess(ctx.session.user.id, input.id)),
+
+  setAccess: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        restricted: z.boolean(),
+        memberIds: z.array(z.string()).max(500),
+      }),
+    )
+    .mutation(({ ctx, input }) =>
+      setFolderAccess(
+        ctx.session.user.id,
+        input.id,
+        input.restricted,
+        input.memberIds,
+      ),
+    ),
 });

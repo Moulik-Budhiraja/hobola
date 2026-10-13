@@ -15,6 +15,13 @@
       "when": 1791854248561,
       "tag": "0001_personal_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1791855159928,
+      "tag": "0002_folder_access",
+      "breakpoints": true
     }
   ]
 }

@@ -1,13 +1,11 @@
-import { NoteList } from "~/app/_components/NoteList";
-import { Page } from "~/app/_components/Page";
-import { recentNotes } from "~/server/library";
-import { requireUser } from "~/server/session";
+import { HomeView } from "~/app/_components/HomeView";
+import { api, HydrateClient } from "~/trpc/server";
 
-export default async function Home() {
-  const user = await requireUser();
+export default function Home() {
+  void api.notes.list.prefetch({ kind: "recent" });
   return (
-    <Page title="Home">
-      <NoteList notes={await recentNotes(user.id)} />
-    </Page>
+    <HydrateClient>
+      <HomeView />
+    </HydrateClient>
   );
 }

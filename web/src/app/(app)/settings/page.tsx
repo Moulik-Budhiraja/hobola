@@ -1,29 +1,27 @@
-import { Devices } from "~/app/_components/Devices";
-import { Page } from "~/app/_components/Page";
+import { AccountView } from "~/app/_components/Devices";
 import { signOut } from "~/server/auth";
-import { requireUser } from "~/server/session";
+import { api, HydrateClient } from "~/trpc/server";
 
 export const metadata = { title: "Account" };
 
-export default async function SettingsPage() {
-  const user = await requireUser("/settings");
+export default function SettingsPage() {
+  void api.devices.list.prefetch();
   return (
-    <Page
-      title={user.name}
-      actions={
-        <form
-          action={async () => {
-            "use server";
-            await signOut({ redirectTo: "/signin" });
-          }}
-        >
-          <button className="text-text-2 hover:text-text">Sign out</button>
-        </form>
-      }
-    >
-      <p className="text-text-2 -mt-6 mb-8">{user.email}</p>
-      <h2 className="mb-2 text-[13px] font-semibold">Macs</h2>
-      <Devices />
-    </Page>
+    <HydrateClient>
+      <AccountView
+        signOut={
+          <form
+            action={async () => {
+              "use server";
+              await signOut({ redirectTo: "/signin" });
+            }}
+          >
+            <button className="border-line bg-bg hover:bg-fill h-7 rounded-md border px-2.5">
+              Sign Out
+            </button>
+          </form>
+        }
+      />
+    </HydrateClient>
   );
 }

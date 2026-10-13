@@ -1,73 +1,180 @@
 "use client";
 
+import { ExternalLink, MoreHorizontal, AlignLeft } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import type { NoteListItem } from "~/server/library";
+import { api } from "~/trpc/react";
 
-import { day, duration, time } from "./format";
+import { placeOf, type NoteItem, type NoteScope } from "./cache";
+import { day, time } from "./format";
+import { CopyLinkItems } from "./LinkItems";
+import { MoveMenu, placeIcon } from "./MoveMenu";
+import { Icon, MenuItem, MenuSeparator, NoteAvatar, Popover } from "./ui";
+import { useViewer } from "./Viewer";
 
-/** Notes grouped by the day they started, newest first. */
+/** True once the page is running in the browser, for anything in the reader's timezone. */
+export function useMounted() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return mounted;
+}
+
+/** Notes grouped by the day they started, newest first, like the Mac's lists. */
 export function NoteList({
-  notes,
-  showOwner = true,
+  scope,
+  showPlace = true,
 }: {
-  notes: NoteListItem[];
-  showOwner?: boolean;
+  scope: NoteScope;
+  /** Show which space or folder each note is in. */
+  showPlace?: boolean;
 }) {
-  const [groups, setGroups] = useState<[string, NoteListItem[]][] | null>(null);
-  // Days depend on the reader's timezone, so grouping waits for the browser.
-  useEffect(() => {
-    const map = new Map<string, NoteListItem[]>();
-    for (const note of notes) {
-      const key = day(new Date(note.startedAt));
-      map.set(key, [...(map.get(key) ?? []), note]);
-    }
-    setGroups([...map.entries()]);
-  }, [notes]);
-
-  if (notes.length === 0) return <p className="text-text-2">No notes yet</p>;
-  if (!groups) return null;
+  const [notes] = api.notes.list.useSuspenseQuery(scope);
+  const mounted = useMounted();
+  if (notes.length === 0)
+    return <p className="text-text-2 px-2">No notes yet</p>;
+  if (!mounted) return null;
+  const groups = new Map<string, NoteItem[]>();
+  for (const note of notes) {
+    const key = day(new Date(note.startedAt));
+    groups.set(key, [...(groups.get(key) ?? []), note]);
+  }
   return (
     <div className="flex flex-col gap-6">
-      {groups.map(([label, items]) => (
-        <section key={label}>
-          <h2 className="text-text-3 mb-1 text-[11px] font-semibold">
-            {label}
-          </h2>
-          <ul>
+      {[...groups.entries()].map(([label, items]) => (
+        <section key={label} className="flex flex-col gap-1">
+          <h2 className="text-text-2 px-2 pb-1 font-semibold">{label}</h2>
+          <ul className="flex flex-col gap-1">
             {items.map((note) => (
-              <li
-                key={note.id}
-                className="border-line border-b last:border-b-0"
-              >
-                <Link
-                  href={`/notes/${note.id}`}
-                  className="hover:bg-fill -mx-2 flex items-baseline gap-4 rounded-md px-2 py-2.5"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium">
-                      {note.title}
-                    </span>
-                    <span className="text-text-2 block truncate">
-                      {[
-                        showOwner ? note.ownerName : null,
-                        note.people.join(", "),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </span>
-                  <span className="text-text-2 shrink-0 tabular-nums">
-                    {time(new Date(note.startedAt))} ·{" "}
-                    {duration(note.durationSeconds)}
-                  </span>
-                </Link>
-              </li>
+              <NoteRow key={note.id} note={note} showPlace={showPlace} />
             ))}
           </ul>
         </section>
       ))}
     </div>
+  );
+}
+
+/**
+ * A 52 pt row. Pointing at it loads the note, and for its owner shows where
+ * it's filed as a pill to move it, and a menu to copy links.
+ */
+function NoteRow({ note, showPlace }: { note: NoteItem; showPlace: boolean }) {
+  const viewer = useViewer();
+  const utils = api.useUtils();
+  const { data: spaces = [] } = api.spaces.list.useQuery();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const mine = note.ownerId === viewer.id;
+  const place = placeOf(spaces, note);
+  const pinned = menuOpen || moveOpen;
+  const subtitle =
+    note.people.length > 0
+      ? note.people.join(", ")
+      : mine
+        ? "Me"
+        : (note.ownerName ?? "");
+
+  return (
+    <li className="group relative">
+      <Link
+        href={`/notes/${note.id}`}
+        aria-label={note.title}
+        onMouseEnter={() => void utils.notes.get.prefetch({ id: note.id })}
+        className="absolute inset-0 rounded-lg"
+      />
+      <div
+        className={`pointer-events-none relative flex h-[52px] items-center gap-3 rounded-lg px-2 ${pinned ? "bg-fill" : "group-hover:bg-fill"}`}
+      >
+        <NoteAvatar
+          people={note.people}
+          onlyOwner={note.onlyOwner}
+          fallback={AlignLeft}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold">{note.title}</span>
+          <span className="text-text-2 block truncate text-[12px]">
+            {subtitle}
+          </span>
+        </span>
+        <span
+          className={`text-text-2 flex shrink-0 items-center gap-4 ${mine ? (pinned ? "hidden" : "group-hover:hidden") : ""}`}
+        >
+          {showPlace && place.kind !== "mine" && (
+            <span className="flex max-w-[180px] items-center gap-1.5 max-sm:hidden">
+              <Icon
+                icon={placeIcon(
+                  place.kind,
+                  place.kind === "folder" && place.folder.restricted,
+                )}
+                size={13}
+                className="shrink-0"
+              />
+              <span className="truncate">{place.name}</span>
+            </span>
+          )}
+          <span className="tabular-nums">{time(new Date(note.startedAt))}</span>
+        </span>
+        {mine && (
+          <span
+            className={`pointer-events-auto shrink-0 items-center gap-1 ${pinned ? "flex" : "hidden group-hover:flex"}`}
+          >
+            <MoveMenu
+              noteId={note.id}
+              place={note}
+              onOpenChange={setMoveOpen}
+            />
+            <RowMenu
+              noteId={note.id}
+              inSpace={note.spaceId !== null}
+              onOpenChange={setMenuOpen}
+            />
+          </span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function RowMenu({
+  noteId,
+  inSpace,
+  onOpenChange,
+}: {
+  noteId: string;
+  inSpace: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Popover
+      width={240}
+      onOpenChange={onOpenChange}
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          title="More"
+          onClick={toggle}
+          className={`text-text-2 hover:text-text flex size-7 items-center justify-center rounded-full ${open ? "bg-fill" : "hover:bg-fill"}`}
+        >
+          <Icon icon={MoreHorizontal} size={16} />
+        </button>
+      )}
+    >
+      {(close) => (
+        <>
+          <CopyLinkItems noteId={noteId} inSpace={inSpace} close={close} />
+          <MenuSeparator />
+          <MenuItem
+            icon={ExternalLink}
+            onClick={() => {
+              close();
+              window.open(`/notes/${noteId}`, "_blank");
+            }}
+          >
+            Open in New Tab
+          </MenuItem>
+        </>
+      )}
+    </Popover>
   );
 }
