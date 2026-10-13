@@ -63,7 +63,7 @@ class PublicationTests(unittest.TestCase):
     def test_stale_or_colliding_publication_does_not_replace_feed(self):
         self.stage_release(); release.publish(self.stage,self.public)
         original = (self.public/'appcast.xml').read_bytes()
-        for version, build, body in [('0.1.5',2,b'fixture'), ('0.2.0',2,b'changed'), ('0.3.0',4,b'fixture')]:
+        for version, build, body in [('0.1.5',2,b'fixture'), ('0.2.0',2,b'changed'), ('0.2.0',5,b'fixture')]:
             self.stage_release(version,build,body)
             with self.assertRaises(ValueError): release.publish(self.stage,self.public)
             self.assertEqual((self.public/'appcast.xml').read_bytes(), original)
@@ -79,7 +79,7 @@ class PublicationTests(unittest.TestCase):
         (self.public/'releases').mkdir()
         (self.public/'releases/Hobola-v0.2.0-build2.dmg').write_bytes(b'other')
         with self.assertRaises(ValueError): release.publish(self.stage,self.public)
-        self.assertEqual(release.next_build(self.public/'appcast.xml','0.2.0'),2)
+        self.assertEqual(release.next_build(self.public/'appcast.xml','0.2.0'),200000)
 
     def test_app_rollback_keeps_history_and_uses_higher_build(self):
         self.stage_release('0.2.0',2); release.publish(self.stage,self.public)
@@ -93,6 +93,19 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(release.field(entries[0],'shortVersionString'),'0.2.0')
         self.assertTrue((self.public.parent/'history'/f'{event}.json').exists())
         self.assertTrue((self.public.parent/'history/app/v0.3.0.json').exists())
+
+    def test_releases_finishing_out_of_order_keep_the_newest_on_top(self):
+        # 0.3.0 and 0.2.0 both took their builds before either published.
+        build2, build3 = release.next_build(self.public/'appcast.xml','0.2.0'), release.next_build(self.public/'appcast.xml','0.3.0')
+        self.assertLess(build2, build3)
+        self.stage_release('0.3.0',build3); release.publish(self.stage,self.public)
+        self.stage_release('0.2.0',build2); release.publish(self.stage,self.public)
+        entries=release.items(self.public/'appcast.xml')[2]
+        self.assertEqual([release.field(i,'shortVersionString') for i in entries],['0.3.0','0.2.0','0.1.0'])
+        self.assertTrue((self.public/f'releases/Hobola-v0.2.0-build{build2}.dmg').exists())
+        # A rollback still goes on top, and the next version goes above it.
+        self.assertEqual(release.next_build(self.public/'appcast.xml','0.2.0',rollback=True),build3+1)
+        self.assertGreater(release.next_build(self.public/'appcast.xml','0.3.1'),build3+1)
 
     def test_version_must_increase_and_be_stable(self):
         for version in ['0.1.0','0.0.9','v1.0.0','1.0.0-beta','01.2.3']:
