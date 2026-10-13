@@ -330,6 +330,8 @@ private struct NoteTextView: NSViewRepresentable {
         textView.textContainerInset = .zero
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
+        // SwiftUI sets the frame from sizeThatFits.
+        textView.isVerticallyResizable = false
         textView.linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
         textView.delegate = context.coordinator
         return textView
@@ -343,16 +345,32 @@ private struct NoteTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView textView: NSTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let container = textView.textContainer,
-            let layout = textView.layoutManager
-        else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        guard let width = proposal.width, width > 0 else { return nil }
+        return CGSize(width: width, height: context.coordinator.height(of: text, width: width))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var openLink: ((URL) -> Void)?
+
+        // Measured apart from the text view. Its own layout is mid-resize when
+        // SwiftUI asks, and came back short, so the text ran past the frame
+        // and the page didn't scroll.
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let container = NSTextContainer()
+
+        override init() {
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
+            if !storage.isEqual(to: text) { storage.setAttributedString(text) }
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            return ceil(layout.usedRect(for: container).height)
+        }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL else { return false }
