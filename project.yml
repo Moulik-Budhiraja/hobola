@@ -29,6 +29,7 @@ targets:
     platform: macOS
     sources:
       - Hobola
+      - Shared/Beacon.swift
       - path: Prompts
         buildPhase: resources
     dependencies:
@@ -60,6 +61,7 @@ targets:
         # app crashes later somewhere unrelated, so crash where it's raised.
         NSApplicationCrashOnExceptions: true
         NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
+        NSBluetoothAlwaysUsageDescription: Hobola tells your iPhone and Apple Watch when this Mac is listening, so they don't record the same conversation.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
@@ -80,6 +82,11 @@ targets:
       - iPhone
       - Hobola/Format.swift
       - Hobola/Sharing/NotesServer.swift
+      - Hobola/ObjCException.m
+      - Shared
+    dependencies:
+      - target: HobolaLive
+      - target: HobolaWatch
     info:
       path: iPhone/Info.plist
       properties:
@@ -91,9 +98,12 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        # Keeps recording with the screen locked or another app open.
-        UIBackgroundModes: [audio]
+        # Keeps recording with the screen locked or another app open, and
+        # looks for a listening Mac nearby meanwhile.
+        UIBackgroundModes: [audio, bluetooth-central]
         NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
+        NSBluetoothAlwaysUsageDescription: Hobola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
+        NSSupportsLiveActivities: true
         # Lets debug builds talk to a notes server on this Mac (HOBOLA_SERVER).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -105,3 +115,60 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Hobola/Hobola-Bridging-Header.h
+
+  # The recording on the lock screen and in the Dynamic Island.
+  HobolaLive:
+    type: app-extension
+    platform: iOS
+    sources:
+      - LiveActivity
+      - iPhone/Live/RecordingActivity.swift
+    info:
+      path: LiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: Hobola
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.live
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+
+  # The watch only records, for the iPhone to send on. watchOS 10 is as far
+  # as a Series 4 goes.
+  HobolaWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - Watch
+      - Hobola/Format.swift
+      - Hobola/ObjCException.m
+      - Shared/SpeechRecorder.swift
+      - Shared/Beacon.swift
+      - Shared/WatchProtocol.swift
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Hobola
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: dev.moulik.hobola.ios
+        # Keeps recording with the wrist down.
+        WKBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
+        NSBluetoothAlwaysUsageDescription: Hobola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp
+        PRODUCT_NAME: Hobola
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Hobola/Hobola-Bridging-Header.h

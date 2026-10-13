@@ -29,7 +29,9 @@ final class Sharing {
         }
     }
 
-    private(set) var me: ServerMe?
+    private(set) var me: ServerMe? {
+        didSet { if me?.user.id != oldValue?.user.id { model?.updateBeacon() } }
+    }
     private(set) var isSignedIn = ServerToken.load() != nil
     private(set) var isSigningIn = false
     /// Thread IDs to their published copies.
