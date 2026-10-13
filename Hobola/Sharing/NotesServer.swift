@@ -93,16 +93,32 @@ struct ServerFolder: Codable, Hashable, Identifiable {
     let parentId: String?
     /// Only some of the space's members can see it. Older servers leave it out.
     let restricted: Bool?
+    let noteCount: Int?
 }
 
 struct ServerSpace: Codable, Hashable, Identifiable {
     let id: String
     let name: String
     let role: String
+    /// Notes at the top of the space, outside any folder.
+    let noteCount: Int?
     let folders: [ServerFolder]
 
     func children(of parentId: String?) -> [ServerFolder] {
         folders.filter { $0.parentId == parentId }
+    }
+
+    /// Whether a folder is this one or inside it. A nil ancestor is the whole space.
+    func isInside(_ folderId: String?, _ ancestor: String?) -> Bool {
+        guard let ancestor else { return true }
+        var next = folderId
+        var steps = 0
+        while let id = next, steps < 64 {
+            if id == ancestor { return true }
+            next = folders.first { $0.id == id }?.parentId
+            steps += 1
+        }
+        return false
     }
 
     /// "Proletic / Hobola / Design".

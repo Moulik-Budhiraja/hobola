@@ -1,0 +1,281 @@
+import AppKit
+import SwiftUI
+
+// Dropdowns drawn like the website's: a rounded panel under the button with
+// 28 pt rows, icons, counts and checkmarks, and a search field where there
+// are many choices. Right-click menus stay native.
+
+/// A button that opens a themed panel under itself. The panel closes on a
+/// click outside it, Escape, or when `content` calls the close action.
+struct ThemedMenu<Label: View, Content: View>: View {
+    var width: CGFloat = 260
+    var alignment: HorizontalAlignment = .trailing
+    var onOpenChange: ((Bool) -> Void)?
+    /// HOBOLA_OPEN_MENU=<name> opens it at launch in a debug build, for screenshots.
+    var debugName: String?
+    @ViewBuilder let content: (_ close: @escaping () -> Void) -> Content
+    @ViewBuilder let label: (_ isOpen: Bool) -> Label
+
+    @State private var presenter = MenuPanelPresenter()
+    @State private var anchor = PanelAnchor()
+
+    var body: some View {
+        Button {
+            if presenter.isOpen {
+                presenter.close()
+            } else {
+                open()
+            }
+        } label: {
+            label(presenter.isOpen)
+        }
+        .buttonStyle(.plain)
+        .background(PanelAnchorView(anchor: anchor))
+        .onDisappear { presenter.close() }
+        #if DEBUG
+            .task {
+                guard let debugName, ProcessInfo.processInfo.environment["HOBOLA_OPEN_MENU"] == debugName else { return }
+                try? await Task.sleep(for: .seconds(2))
+                open()
+            }
+        #endif
+    }
+
+    private func open() {
+        guard let view = anchor.view else { return }
+        presenter.open(
+            from: view, width: width, alignment: alignment,
+            content: { close in AnyView(content(close)) },
+            onChange: onOpenChange)
+    }
+}
+
+/// The view a panel opens under.
+final class PanelAnchor {
+    weak var view: NSView?
+}
+
+struct PanelAnchorView: NSViewRepresentable {
+    let anchor: PanelAnchor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        anchor.view = view
+    }
+}
+
+/// Opens and closes one panel, and watches for the clicks and keys that close it.
+@MainActor
+@Observable
+final class MenuPanelPresenter {
+    private(set) var isOpen = false
+    @ObservationIgnored private var panel: MenuPanel?
+    @ObservationIgnored private var monitors: [Any] = []
+    @ObservationIgnored private var resizeObserver: NSObjectProtocol?
+    @ObservationIgnored private var onChange: ((Bool) -> Void)?
+
+    func open(
+        from view: NSView, width: CGFloat, alignment: HorizontalAlignment,
+        content: (@escaping () -> Void) -> AnyView, onChange: ((Bool) -> Void)?
+    ) {
+        guard let window = view.window else { return }
+        close()
+        self.onChange = onChange
+        let root = content { [weak self] in self?.close() }
+            .frame(width: width)
+            .padding(4)
+            .background(Theme.menuBackground, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.separator))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        // The panel follows its content's size, as when a search narrows the list.
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = [.preferredContentSize]
+        let size = host.view.fittingSize
+
+        let panel = MenuPanel(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        panel.contentViewController = host
+        panel.setContentSize(size)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.isReleasedWhenClosed = false
+        panel.appearance = window.effectiveAppearance
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: panel, queue: .main
+        ) { [weak panel, weak view] _ in
+            MainActor.assumeIsolated {
+                guard let panel, let view else { return }
+                Self.place(panel, under: view, alignment: alignment)
+            }
+        }
+        Self.place(panel, under: view, alignment: alignment)
+        window.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+
+        monitors = [
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+                [weak self, weak view] event in
+                if event.window !== self?.panel {
+                    self?.close()
+                    // A click on the button that opened it only closes it.
+                    if let view, event.window === view.window,
+                        view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+                    {
+                        return nil
+                    }
+                }
+                return event
+            },
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 {  // Escape
+                    self?.close()
+                    return nil
+                }
+                return event
+            },
+            NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                self?.close()
+            },
+        ].compactMap { $0 }
+        self.panel = panel
+        isOpen = true
+        onChange?(true)
+    }
+
+    func close() {
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors = []
+        if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
+        resizeObserver = nil
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        self.panel = nil
+        isOpen = false
+        onChange?(false)
+    }
+
+    /// Under the view, lined up with its leading or trailing edge, kept on screen.
+    private static func place(_ panel: NSPanel, under view: NSView, alignment: HorizontalAlignment) {
+        guard let window = view.window else { return }
+        let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
+        let size = panel.frame.size
+        var x = alignment == .leading ? rect.minX : rect.maxX - size.width
+        var y = rect.minY - 4 - size.height
+        if let screen = window.screen?.visibleFrame {
+            x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
+            if y < screen.minY + 8 { y = rect.maxY + 4 }
+        }
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+}
+
+/// A borderless panel that can take typing, for menus with a search field.
+final class MenuPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+// MARK: - Rows
+
+/// One choice: an icon, its title, a count or shortcut, and a checkmark.
+struct MenuRow: View {
+    let title: String
+    var symbol: String?
+    var icon: AnyView?
+    var trailing: String?
+    var checked = false
+    var isDestructive = false
+    var depth = 0
+    var isActive = false
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let icon {
+                    icon.frame(width: 18).foregroundStyle(.secondary)
+                } else if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18)
+                }
+                Text(title)
+                    .font(Theme.body)
+                    .lineLimit(1)
+                    .foregroundStyle(isDestructive ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+                Spacer(minLength: 8)
+                if let trailing {
+                    Text(trailing)
+                        .font(Theme.caption)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+                if checked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.live)
+                }
+            }
+            .padding(.leading, 8 + CGFloat(depth) * 16)
+            .padding(.trailing, 8)
+            .frame(height: 28)
+            .background(isHovering || isActive ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+    }
+}
+
+struct MenuSectionLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(Theme.captionBold)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MenuDivider: View {
+    var body: some View {
+        Theme.separator.frame(height: 1).padding(.horizontal, 4).padding(.vertical, 4)
+    }
+}
+
+/// The grey square or capsule a themed menu's button is drawn as.
+struct PillLabel: View {
+    let title: String
+    var symbol: String?
+    var icon: AnyView?
+    let isOpen: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon { icon } else if let symbol { Image(systemName: symbol).font(.system(size: 11)) }
+            Text(title).font(Theme.body).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(isOpen ? .primary : .secondary)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(isOpen ? Theme.fill : Theme.windowBackground, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.separator))
+        .contentShape(Capsule())
+    }
+}

@@ -62,6 +62,8 @@ struct Library {
         var lines: [Line] { conversations.flatMap(\.lines) }
         var start: Date { conversations.first?.start ?? .distantPast }
         var lastTalked: Date { conversations.last?.end ?? .distantPast }
+        /// When the latest conversation started, the time lists show.
+        var lastStarted: Date { conversations.last?.start ?? .distantPast }
         var duration: TimeInterval { conversations.reduce(0) { $0 + $1.duration } }
 
         var title: String {

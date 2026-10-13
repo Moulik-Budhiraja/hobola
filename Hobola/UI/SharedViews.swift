@@ -16,7 +16,18 @@ struct SharedSpaceView: View {
         let space = sharing.space(spaceId)
         let folder = folderId.flatMap { id in space?.folders.first { $0.id == id } }
         let folders = space?.children(of: folderId) ?? []
-        let shown = (notes ?? []).filter { $0.folderId == folderId }
+        // Your own notes go where you last moved them, before the list reloads.
+        let moved = Dictionary(sharing.published.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let placed = (notes ?? []).compactMap { note -> (SharedNoteSummary, String?)? in
+            let entry = moved[note.id]
+            guard (entry?.spaceId ?? note.spaceId) == spaceId else { return nil }
+            return (note, entry.map(\.folderId) ?? note.folderId)
+        }
+        // The space shows every note in it, and a folder the folders inside it
+        // too, each saying which folder it's in.
+        let inside = placed.filter { space?.isInside($0.1, folderId) ?? ($0.1 == folderId) }
+        let shown = inside.map(\.0)
+        let folderOf = Dictionary(inside.map { ($0.0.id, $0.1) }, uniquingKeysWith: { first, _ in first })
         let people = Set(shown.flatMap(\.people)).count
         Page(centered: true) {
             VStack(spacing: 8) {
@@ -69,7 +80,10 @@ struct SharedSpaceView: View {
 
             Group {
                 if notes != nil {
-                    SharedNoteList(model: model, notes: shown)
+                    SharedNoteList(model: model, notes: shown) { note in
+                        guard let id = folderOf[note.id] ?? nil, id != folderId else { return nil }
+                        return space?.folders.first { $0.id == id }
+                    }
                 } else if let error {
                     Text(error).font(Theme.body).foregroundStyle(.secondary)
                 } else {
@@ -78,12 +92,17 @@ struct SharedSpaceView: View {
             }
             .padding(.top, folders.isEmpty ? 48 : 32)
         }
-        .task(id: "\(spaceId)/\(folderId ?? "")") {
-            do {
-                notes = try await sharing.notes(inSpace: spaceId)
-            } catch {
-                self.error = error.localizedDescription
-            }
+        .task(id: "\(spaceId)/\(folderId ?? "")") { await load() }
+        .onChange(of: sharing.published) { Task { await load() } }
+    }
+}
+
+extension SharedSpaceView {
+    fileprivate func load() async {
+        do {
+            notes = try await model.sharing.notes(inSpace: spaceId)
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }
@@ -119,6 +138,8 @@ private struct FolderRow: View {
 private struct SharedNoteList: View {
     let model: AppModel
     let notes: [SharedNoteSummary]
+    /// The folder a note is in, when it's not the one being shown.
+    let folder: (SharedNoteSummary) -> ServerFolder?
 
     var body: some View {
         let days = Dictionary(grouping: notes) { Calendar.current.startOfDay(for: $0.startedAt) }
@@ -135,7 +156,7 @@ private struct SharedNoteList: View {
                         .foregroundStyle(.secondary)
                         .padding(.bottom, 4)
                     ForEach(days[day] ?? []) { note in
-                        SharedNoteRow(model: model, note: note)
+                        SharedNoteRow(model: model, note: note, folder: folder(note))
                     }
                 }
             }
@@ -147,14 +168,17 @@ private struct SharedNoteList: View {
 private struct SharedNoteRow: View {
     let model: AppModel
     let note: SharedNoteSummary
+    let folder: ServerFolder?
 
     @Environment(Navigation.self) private var navigation
     @State private var isHovering = false
+    @State private var openMenus = 0
 
     var body: some View {
         let mine = note.ownerId == model.sharing.me?.user.id
         let threadId = mine ? model.sharing.published.first(where: { $0.value.id == note.id })?.key : nil
         let thread = threadId.flatMap { model.library.thread($0) }
+        let showsControls = (isHovering || openMenus > 0) && thread != nil
         Button {
             // Your own notes open as they are on this Mac, with their audio.
             if let thread {
@@ -174,17 +198,41 @@ private struct SharedNoteRow: View {
                 }
                 .lineLimit(1)
                 Spacer(minLength: 16)
-                Text(Format.time(note.startedAt))
-                    .font(Theme.body)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    if let folder {
+                        HStack(spacing: 6) {
+                            FolderSymbol(restricted: folder.restricted == true, size: 12)
+                            Text(folder.name).lineLimit(1)
+                        }
+                    }
+                    Text(Format.time(note.startedAt))
+                }
+                .font(Theme.body)
+                .foregroundStyle(.secondary)
+                .opacity(showsControls ? 0 : 1)
             }
             .padding(.horizontal, 8)
             .frame(height: 52)
-            .background(isHovering ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(
+                isHovering || openMenus > 0 ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            // Your own notes can be moved and shared from here.
+            if showsControls, let thread {
+                HStack(spacing: 4) {
+                    LocationMenu(model: model, thread: thread, onOpenChange: track)
+                    RowMoreMenu(model: model, thread: thread, onOpenChange: track)
+                }
+                .padding(.trailing, 8)
+            }
+        }
         .onHover { isHovering = $0 }
+    }
+
+    private func track(_ isOpen: Bool) {
+        openMenus = max(0, openMenus + (isOpen ? 1 : -1))
     }
 
     /// Who was there, the note's owner among them.
@@ -374,16 +422,17 @@ private struct SharedTranscript: View {
 /// A folder, with a small lock when only some of its space can see it.
 struct FolderSymbol: View {
     let restricted: Bool
+    var size: CGFloat = 13
     var weight: Font.Weight = .regular
 
     var body: some View {
         Image(systemName: "folder")
-            .font(.system(size: 13, weight: weight))
+            .font(.system(size: size, weight: weight))
             .overlay(alignment: .bottomTrailing) {
                 if restricted {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 8, weight: .bold))
-                        .offset(x: 4, y: 3)
+                        .font(.system(size: (size * 0.6).rounded(), weight: .bold))
+                        .offset(x: size * 0.3, y: size * 0.23)
                 }
             }
     }

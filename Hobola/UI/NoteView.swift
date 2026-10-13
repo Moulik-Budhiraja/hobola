@@ -88,46 +88,40 @@ struct NoteView: View {
     }
 }
 
-/// Copies, saves or shares the note as Markdown.
+/// Where the note is filed, as a pill that moves it, and Share for links,
+/// Markdown, export and the share sheet.
 private struct ShareMenu: View {
     let model: AppModel
     let thread: Library.Thread
 
     @AppStorage("sharesTranscript") private var includesTranscript = true
-    @State private var anchor = Anchor()
+    @State private var anchor = PanelAnchor()
 
     var body: some View {
-        Menu {
-            if !thread.isUnsorted {
-                spaceItems
-                Divider()
+        HStack(spacing: 8) {
+            if model.sharing.isSignedIn && !thread.isUnsorted {
+                LocationMenu(model: model, thread: thread)
             }
-            Button("Copy as Markdown") { document.copy() }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-            Button("Export…") { document.export(from: anchor.view?.window) }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-            Button("Share…") { if let view = anchor.view { document.share(from: view) } }
-            Toggle("Include Transcript", isOn: $includesTranscript)
-        } label: {
-            HStack(spacing: 8) {
-                if let location = sharing.location(of: thread) {
-                    Text(location)
-                        .font(Theme.body)
-                        .lineLimit(1)
+            ThemedMenu(width: 260, debugName: "share") { close in
+                ShareItems(model: model, thread: thread, close: close, document: { document }, anchor: anchor)
+            } label: { isOpen in
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .offset(y: -1)
+                    Text("Share")
+                        .font(Theme.headline)
                 }
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+                .background(Theme.live.opacity(isOpen ? 0.85 : 1), in: Capsule())
+                .contentShape(Capsule())
             }
-            .foregroundStyle(.secondary)
+            .background(PanelAnchorView(anchor: anchor))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Share")
-        .background(AnchorView(anchor: anchor))
         .background {
-            // The shortcuts work while the menu is closed too.
+            // The shortcuts work while the menu is closed.
             Group {
                 Button("") { document.copy() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -138,102 +132,9 @@ private struct ShareMenu: View {
         }
     }
 
-    private var sharing: Sharing { model.sharing }
-
-    /// Links and spaces for the note's copy on the server.
-    @ViewBuilder
-    private var spaceItems: some View {
-        if !sharing.isSignedIn {
-            Button("Sign In to Share Links…") { sharing.signIn() }
-        } else {
-            let entry = sharing.published[thread.id]
-            Menu("Copy Link") {
-                ForEach(Sharing.LinkAccess.allCases.filter { entry?.spaceId != nil || $0 != .space }, id: \.self) {
-                    access in
-                    Button(access.title) {
-                        Task { await sharing.copyLink(thread, access: access, transcript: includesTranscript) }
-                    }
-                }
-            }
-            Button("Open in Browser") { Task { await sharing.openInBrowser(thread) } }
-            if let spaces = sharing.me?.spaces, !spaces.isEmpty {
-                Menu(entry?.spaceId == nil ? "Add to Space" : "Move To") {
-                    SpaceMenu(spaces: spaces) { move(to: $0, folderId: $1) }
-                }
-            }
-            if entry?.spaceId != nil {
-                Button("Remove from Space") { move(to: nil, folderId: nil) }
-            }
-        }
-    }
-
-    private func move(to spaceId: String?, folderId: String?) {
-        let thread = thread
-        Task { await sharing.move(thread, to: spaceId, folderId: folderId) }
-    }
-
     /// Built when used, since the transcript can be long.
     private var document: NoteDocument {
         NoteDocument(thread: thread, model: model, includesTranscript: includesTranscript)
-    }
-
-    /// The menu's view, for placing the share sheet and the save sheet.
-    final class Anchor {
-        weak var view: NSView?
-    }
-
-    private struct AnchorView: NSViewRepresentable {
-        let anchor: Anchor
-
-        func makeNSView(context: Context) -> NSView {
-            let view = NSView()
-            anchor.view = view
-            return view
-        }
-
-        func updateNSView(_ view: NSView, context: Context) {
-            anchor.view = view
-        }
-    }
-}
-
-/// Every space, with its folders as submenus.
-private struct SpaceMenu: View {
-    let spaces: [ServerSpace]
-    let choose: (_ spaceId: String, _ folderId: String?) -> Void
-
-    var body: some View {
-        ForEach(spaces) { space in
-            if space.folders.isEmpty {
-                Button(space.name) { choose(space.id, nil) }
-            } else {
-                Menu(space.name) {
-                    Button(space.name) { choose(space.id, nil) }
-                    Divider()
-                    FolderItems(space: space, parentId: nil, choose: choose)
-                }
-            }
-        }
-    }
-
-    private struct FolderItems: View {
-        let space: ServerSpace
-        let parentId: String?
-        let choose: (_ spaceId: String, _ folderId: String?) -> Void
-
-        var body: some View {
-            ForEach(space.children(of: parentId)) { folder in
-                if space.children(of: folder.id).isEmpty {
-                    Button(folder.name) { choose(space.id, folder.id) }
-                } else {
-                    Menu(folder.name) {
-                        Button(folder.name) { choose(space.id, folder.id) }
-                        Divider()
-                        AnyView(FolderItems(space: space, parentId: folder.id, choose: choose))
-                    }
-                }
-            }
-        }
     }
 }
 

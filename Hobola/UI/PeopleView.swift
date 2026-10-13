@@ -217,14 +217,9 @@ struct PersonView: View {
                         .popover(isPresented: $isRenaming, arrowEdge: .bottom) {
                             SpeakerEditor(speaker: speaker, model: model)
                         }
-                    Menu("Merge into…") {
-                        ForEach(mergeTargets) { target in
-                            Button(target.displayName) { model.merge(speaker.id, into: target.id) }
-                        }
+                    SpeakerMergeMenu(model: model, speaker: speaker) { isOpen, _ in
+                        PillLabel(title: "Merge into…", symbol: "arrow.triangle.merge", isOpen: isOpen)
                     }
-                    .menuIndicator(.hidden)
-                    .disabled(mergeTargets.isEmpty)
-                    .fixedSize()
                 }
             }
             .padding(.top, 12)
@@ -235,9 +230,6 @@ struct PersonView: View {
         }
     }
 
-    private var mergeTargets: [SpeakerProfile] {
-        model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
-    }
 
     private func subtitle(_ stats: Library.PersonStats) -> String {
         let notes = "\(stats.notes) note\(stats.notes == 1 ? "" : "s")"
@@ -248,31 +240,17 @@ struct PersonView: View {
     }
 }
 
-/// A "Merge into…" link with a menu of speakers.
+/// A "Merge into…" link with a themed menu of speakers.
 private struct MergeMenu: View {
     let model: AppModel
     let speaker: SpeakerProfile
 
     var body: some View {
-        let targets = model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
-        Menu {
-            if let me = targets.first(where: \.isMe) {
-                Button("Me") { model.merge(speaker.id, into: me.id) }
-                Divider()
-            }
-            ForEach(targets.filter { !$0.isMe }) { target in
-                Button(target.displayName) { model.merge(speaker.id, into: target.id) }
-            }
-        } label: {
+        SpeakerMergeMenu(model: model, speaker: speaker) { _, isEmpty in
             Text("Merge into…")
                 .font(Theme.body)
-                .foregroundStyle(targets.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.live))
+                .foregroundStyle(isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.live))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(targets.isEmpty)
     }
 }
 

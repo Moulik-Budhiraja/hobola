@@ -209,11 +209,34 @@ final class Sharing {
     }
 
     /// Moves a note to a space or folder, or back to only My notes with a nil space.
+    /// Shows the move at once and puts it back if the server refuses it.
     func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async {
         guard let server, let model else { return }
+        let previous = published[thread.id]
+        if var entry = previous {
+            entry.spaceId = spaceId
+            entry.folderId = spaceId == nil ? nil : folderId
+            published[thread.id] = entry
+        }
         do {
             try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
             lastError = nil
+        } catch {
+            published[thread.id] = previous
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Makes a folder at the top of a space and moves the note into it.
+    func moveToNewFolder(_ thread: Library.Thread, spaceId: String, name: String) async {
+        guard let server else { return }
+        struct Body: Encodable { let spaceId: String; let parentId: String?; let name: String }
+        struct Created: Decodable { let id: String }
+        do {
+            let folder: Created = try await server.send(
+                "POST", "/api/mac/folders", body: Body(spaceId: spaceId, parentId: nil, name: name))
+            await move(thread, to: spaceId, folderId: folder.id)
+            me = try await server.get("/api/mac/me")
         } catch {
             lastError = error.localizedDescription
         }
