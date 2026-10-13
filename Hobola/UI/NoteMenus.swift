@@ -11,7 +11,7 @@ struct LocationMenu: View {
 
     var body: some View {
         let place = model.sharing.place(of: thread)
-        ThemedMenu(width: 280, onOpenChange: onOpenChange, debugName: "move") { close in
+        ThemedMenu(width: 280, onOpenChange: onOpenChange, takesKeyboard: true, debugName: "move") { close in
             MoveList(model: model, thread: thread, close: close)
         } label: { isOpen in
             PillLabel(title: place.title, icon: place.icon, isOpen: isOpen)

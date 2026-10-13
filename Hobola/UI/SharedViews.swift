@@ -275,7 +275,7 @@ private struct SharedNoteRow: View {
         let mine = note.ownerId == model.sharing.me?.user.id
         let threadId = mine ? model.sharing.published.first(where: { $0.value.id == note.id })?.key : nil
         let thread = threadId.flatMap { model.library.thread($0) }
-        let showsControls = (isHovering || openMenus > 0) && thread != nil
+        let showsControls = isHovering || openMenus > 0
         Button {
             // Your own notes open as they are on this Mac, with their audio.
             if let thread {
@@ -306,7 +306,7 @@ private struct SharedNoteRow: View {
                 }
                 .font(Theme.body)
                 .foregroundStyle(.secondary)
-                .opacity(showsControls ? 0 : 1)
+                .opacity(showsControls && thread != nil ? 0 : 1)
             }
             .padding(.horizontal, 8)
             .frame(height: 52)
@@ -317,12 +317,15 @@ private struct SharedNoteRow: View {
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
             // Your own notes can be moved and shared from here.
-            if showsControls, let thread {
+            // Always there and only shown on hover, as in My notes.
+            if let thread {
                 HStack(spacing: 4) {
                     LocationMenu(model: model, thread: thread, onOpenChange: track)
                     RowMoreMenu(model: model, thread: thread, onOpenChange: track)
                 }
                 .padding(.trailing, 8)
+                .opacity(showsControls ? 1 : 0)
+                .allowsHitTesting(showsControls)
             }
         }
         .onHover { isHovering = $0 }
