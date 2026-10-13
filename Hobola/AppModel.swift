@@ -27,7 +27,9 @@ final class AppModel {
     /// Every saved utterance, oldest first.
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil } }
     private(set) var partialText: String?
-    private(set) var pauseReasons: Set<PauseReason> = []
+    /// Pausing yourself lasts through quitting, restarts and updates.
+    private(set) var pauseReasons: Set<PauseReason> =
+        UserDefaults.standard.bool(forKey: AppModel.userPausedKey) ? [.user] : []
     private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil } }
     /// Topics from the segmenter, oldest first.
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
@@ -103,6 +105,7 @@ final class AppModel {
     }
 
     static let pauseWhenLockedKey = "pauseWhenLocked"
+    static let userPausedKey = "userPaused"
     static let showLiveTranscriptKey = "showLiveTranscript"
 
     /// Topics, notes and transcript arranged as notes. Rebuilt only after
@@ -187,6 +190,7 @@ final class AppModel {
 
     func togglePause() {
         setPaused(!isUserPaused, reason: .user)
+        UserDefaults.standard.set(isUserPaused, forKey: Self.userPausedKey)
     }
 
     func openRecordingsFolder() {
