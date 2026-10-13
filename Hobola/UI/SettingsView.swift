@@ -49,6 +49,13 @@ private struct AccountSettings: View {
                         }
                     }
                 }
+                LabeledContent("Version") {
+                    HStack {
+                        Text(AppUpdater.version)
+                        Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
+                            .disabled(!AppUpdater.shared.canCheckForUpdates)
+                    }
+                }
                 if let error = sharing.lastError {
                     Text(error)
                         .foregroundStyle(.secondary)

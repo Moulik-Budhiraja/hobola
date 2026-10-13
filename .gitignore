@@ -5,3 +5,6 @@ Hobola.xcodeproj/
 Hobola/Info.plist
 *.xcuserstate
 xcuserdata/
+Hobola/Hobola.entitlements
+.build/
+dist/

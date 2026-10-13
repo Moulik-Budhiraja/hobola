@@ -41,7 +41,7 @@ cp -r app/deploy/. deploy/
 image=hobola-web:$version
 docker build -t "$image" -f app/deploy/Dockerfile.web app/web
 
-run_env=(--env-file config/app.env -e DATABASE_URL=file:/data/hobola.db -e RELEASES_DIR=/releases)
+run_env=(--env-file config/app.env -e DATABASE_URL=file:/data/hobola.db -e RELEASES_DIR=/releases -e APP_VERSION="$version")
 mounts=(-v "$root/data:/data" -v "$root/updates/public:/releases:ro")
 
 if [[ -f data/hobola.db ]]; then

@@ -1,0 +1,79 @@
+# Tag main with server/vX.Y.Z to deploy notes.proletic.co. An org runner
+# sends the tagged source to rs, where deploy/deploy-server.sh builds it,
+# backs up and migrates the database, and switches over once it's healthy.
+name: Release server
+on:
+  push:
+    tags: ['server/v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-server
+  cancel-in-progress: false
+env:
+  ORIGIN: https://notes.proletic.co
+  ROOT: /root/hosting/production/hobola
+jobs:
+  release:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install tools
+        run: |
+          missing=()
+          command -v python3 >/dev/null || missing+=(python3)
+          command -v ssh >/dev/null || missing+=(openssh-client)
+          command -v curl >/dev/null || missing+=(curl)
+          if (( ${#missing[@]} )); then
+            sudo=""
+            [[ $(id -u) == 0 ]] || sudo=sudo
+            $sudo apt-get update -qq && $sudo apt-get install -y -qq "${missing[@]}"
+          fi
+      - name: Validate main tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git fetch origin main
+          python3 scripts/releases/release.py check-tag server "$RELEASE_TAG" --output release-plan.json >> "$GITHUB_OUTPUT"
+      - name: Configure pinned SSH host
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/*
+      - name: Build, migrate and switch on rs
+        env:
+          RS_HOST: ${{ secrets.RS_HOST }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage="$ROOT/incoming/server-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git archive --format=tar -o source.tar HEAD web deploy
+          # shellcheck disable=SC2029
+          ssh "$RS_HOST" "mkdir -p '$stage'"
+          scp source.tar deploy/deploy-server.sh "$RS_HOST:$stage/"
+          # shellcheck disable=SC2029
+          ssh "$RS_HOST" "bash '$stage/deploy-server.sh' '$RELEASE_VERSION' '$stage/source.tar' && rm -rf '$stage'"
+      - name: Verify the live version
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for _ in $(seq 1 10); do
+            live=$(curl --silent --max-time 10 "$ORIGIN/api/health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))' || true)
+            [[ $live == "$RELEASE_VERSION" ]] && exit 0
+            sleep 3
+          done
+          echo "notes.proletic.co reports version '$live', expected $RELEASE_VERSION" >&2
+          exit 1
+      - name: Remove runner SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

@@ -52,12 +52,19 @@ struct HobolaApp: App {
         Settings {
             SettingsView(model: delegate.model)
         }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { delegate.updater.checkForUpdates() }
+                    .disabled(!delegate.updater.canCheckForUpdates)
+            }
+        }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+    let updater = AppUpdater.shared
 
     /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {

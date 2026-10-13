@@ -9,6 +9,9 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
     exactVersion: 0.17.7
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.8.1
 
 settings:
   base:
@@ -29,11 +32,29 @@ targets:
         buildPhase: resources
     dependencies:
       - package: FluidAudio
+      - package: Sparkle
+    entitlements:
+      path: Hobola/Hobola.entitlements
+      properties:
+        # The hardened runtime needs this for the microphone.
+        com.apple.security.device.audio-input: true
     info:
       path: Hobola/Info.plist
       properties:
         CFBundleDisplayName: Hobola
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        LSApplicationCategoryType: public.app-category.productivity
+        # Sparkle: releases at notes.proletic.co, checked hourly and installed on quit.
+        SUFeedURL: https://notes.proletic.co/appcast.xml
+        SUPublicEDKey: WPpI2NK4wdWrHWYOYDqxs4tKbpQv/nLmwwprlofOgO0=
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUAllowsAutomaticUpdates: true
+        SUScheduledCheckInterval: 3600
+        SUShowReleaseNotes: false
+        SUEnableSystemProfiling: false
         NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
@@ -41,5 +62,5 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
-        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO

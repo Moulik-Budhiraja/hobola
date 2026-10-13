@@ -1,0 +1,124 @@
+# Tag main with app/vX.Y.Z to release the Mac app: the org's macOS runner
+# builds, signs and notarizes it, and rs adds it to the Sparkle feed, so
+# installed copies update themselves and /download offers it.
+name: Release app
+on:
+  push:
+    tags: ['app/v*', 'app/rollback/**']
+permissions:
+  contents: read
+concurrency:
+  group: release-app
+  cancel-in-progress: false
+env:
+  ORIGIN: https://notes.proletic.co
+  ROOT: /root/hosting/production/hobola
+jobs:
+  release:
+    runs-on: [self-hosted, macos-ephemeral]
+    timeout-minutes: 90
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate main tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git fetch origin main
+          python3 scripts/releases/release.py check-tag app "$RELEASE_TAG" --output release-plan.json >> "$GITHUB_OUTPUT"
+      - name: Configure pinned SSH host
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/*
+      - name: Resume a published release event
+        id: resume
+        env:
+          RS_HOST: ${{ secrets.RS_HOST }}
+        run: |
+          stage="$ROOT/incoming/resume-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # shellcheck disable=SC2029
+          ssh "$RS_HOST" "mkdir -p '$stage' '$ROOT/updates/public'"
+          scp scripts/releases/release.py release-plan.json "$RS_HOST:$stage/"
+          # shellcheck disable=SC2029
+          build=$(ssh "$RS_HOST" "python3 '$stage/release.py' resume '$stage/release-plan.json' '$ROOT/updates/public'; rm -rf '$stage'")
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Allocate a new build
+        if: steps.resume.outputs.build == ''
+        id: build
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("release-plan.json"))["version"])')
+          rollback=$(python3 -c 'import json; print(json.load(open("release-plan.json"))["rollback"])')
+          # The first release has no feed yet.
+          status=$(curl --silent --max-time 30 -o /tmp/previous-appcast.xml -w '%{http_code}' "$ORIGIN/appcast.xml")
+          if [[ $status == 404 ]]; then
+            printf '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel></channel></rss>' > /tmp/previous-appcast.xml
+          elif [[ $status != 200 ]]; then
+            echo "Couldn't read the live feed ($status)" >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$rollback" == True ]]; then flags+=(--rollback); fi
+          build=$(python3 scripts/releases/release.py next-build /tmp/previous-appcast.xml "$version" "${flags[@]}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.resume.outputs.build == ''
+        with:
+          ref: ${{ steps.version.outputs.source_sha }}
+          path: app-source
+      - name: Install build tool
+        if: steps.resume.outputs.build == ''
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Build, sign, notarize and generate feed
+        if: steps.resume.outputs.build == ''
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_BUILD: ${{ steps.build.outputs.build }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          cd app-source
+          # The build script from this tag, so rollbacks of older source still sign the current way.
+          ../scripts/releases/build-app.sh "$RELEASE_VERSION" "$RELEASE_BUILD"
+          mv dist ../dist
+          cp ../release-plan.json ../dist/release.json
+      - name: Stage and publish on rs
+        if: steps.resume.outputs.build == ''
+        env:
+          RS_HOST: ${{ secrets.RS_HOST }}
+        run: |
+          set -euo pipefail
+          stage="$ROOT/incoming/app-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # shellcheck disable=SC2029
+          ssh "$RS_HOST" "mkdir -p '$stage'"
+          scp dist/*.dmg dist/appcast.xml dist/release.json scripts/releases/release.py "$RS_HOST:$stage/"
+          # shellcheck disable=SC2029
+          ssh "$RS_HOST" "python3 '$stage/release.py' publish '$stage' '$ROOT/updates/public' && rm -rf '$stage'"
+      - name: Verify published event
+        env:
+          RELEASE_BUILD: ${{ steps.resume.outputs.build || steps.build.outputs.build }}
+        run: |
+          curl --fail --silent --show-error --max-time 30 "$ORIGIN/appcast.xml" -o /tmp/published-appcast.xml
+          python3 - <<'PYCODE'
+          import os, sys
+          sys.path.insert(0, 'scripts/releases')
+          import release
+          published = release.items('/tmp/published-appcast.xml')[2]
+          assert any(release.field(i, 'version') == os.environ['RELEASE_BUILD'] for i in published)
+          PYCODE
+      - name: Remove runner SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
