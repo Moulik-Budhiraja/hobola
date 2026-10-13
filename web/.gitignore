@@ -47,3 +47,6 @@ yarn-error.log*
 
 # local database
 db.sqlite*
+
+# release files in development
+/.releases

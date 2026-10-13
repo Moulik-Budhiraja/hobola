@@ -18,13 +18,11 @@ const hash = (token: string) =>
 
 export async function createDevice(userId: string, name: string) {
   const token = newToken() + newToken();
-  await db
-    .insert(devices)
-    .values({
-      userId,
-      name: name.slice(0, 120) || "Mac",
-      tokenHash: hash(token),
-    });
+  await db.insert(devices).values({
+    userId,
+    name: name.slice(0, 120) || "Mac",
+    tokenHash: hash(token),
+  });
   return token;
 }
 

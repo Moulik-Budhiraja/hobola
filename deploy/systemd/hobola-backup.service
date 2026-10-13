@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up the Hobola notes database
+
+[Service]
+Type=oneshot
+ExecStart=/root/hosting/production/hobola/deploy/backup.sh
