@@ -45,7 +45,8 @@ run_env=(--env-file config/app.env -e DATABASE_URL=file:/data/hobola.db -e RELEA
 mounts=(-v "$root/data:/data" -v "$root/updates/public:/releases:ro")
 
 if [[ -f data/hobola.db ]]; then
-  sqlite3 data/hobola.db ".backup data/backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ).db"
+  docker run --rm "${run_env[@]}" "${mounts[@]}" "$image" \
+    bun scripts/backup.ts "/data/backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ).db"
 fi
 docker run --rm "${run_env[@]}" "${mounts[@]}" "$image" bun run db:migrate
 
