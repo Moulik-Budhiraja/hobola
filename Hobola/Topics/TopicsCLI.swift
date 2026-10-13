@@ -187,13 +187,16 @@ enum TopicsCLI {
         var positionals: [String] = []
         var flags: [String: String] = [:]
 
-        init(_ arguments: [String]) {
+        /// `switches` are flags that take no value, like `--transcripts`.
+        init(_ arguments: [String], switches: Set<String> = []) {
             var index = 0
             while index < arguments.count {
                 let argument = arguments[index]
                 if argument.hasPrefix("--") {
                     let name = String(argument.dropFirst(2))
-                    if let equals = name.firstIndex(of: "=") {
+                    if switches.contains(name) {
+                        flags[name] = ""
+                    } else if let equals = name.firstIndex(of: "=") {
                         flags[String(name[..<equals])] = String(name[name.index(after: equals)...])
                     } else if index + 1 < arguments.count {
                         flags[name] = arguments[index + 1]
@@ -209,6 +212,8 @@ enum TopicsCLI {
         }
 
         func value(_ name: String) -> String? { flags[name] }
+
+        func has(_ name: String) -> Bool { flags[name] != nil }
 
         func required(_ name: String) throws -> String {
             guard let value = flags[name], !value.isEmpty else {

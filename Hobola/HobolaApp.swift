@@ -7,15 +7,36 @@ import SwiftUI
 ///     Hobola notes <command> ...    the note writer agent's ./notes tool
 ///     Hobola segment-now            run the segmenter until it has caught up, then exit
 ///     Hobola write-notes-now        write notes for closed topics that have none, then exit
+///     Hobola agent-access install|remove
+///                                   add or remove the hobola command and agent skill
+///     hobola <command> ...          the read-only command for coding agents, when
+///                                   started through the ~/.local/bin/hobola link
 @main
 enum Entry {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if (CommandLine.arguments.first as NSString?)?.lastPathComponent == AgentAccess.commandName {
+            exit(HobolaCLI.run(arguments))
+        }
         switch arguments.first {
         case "topics":
             exit(TopicsCLI.run(Array(arguments.dropFirst())))
         case "notes":
             exit(NotesCLI.run(Array(arguments.dropFirst())))
+        case "agent-access":
+            do {
+                switch arguments.dropFirst().first {
+                case "install": try AgentAccess.install()
+                case "remove": try AgentAccess.uninstall()
+                default:
+                    print("Usage: Hobola agent-access install|remove")
+                    exit(1)
+                }
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+                exit(1)
+            }
         case "segment-now":
             runBlocking { for outcome in await Segmenter().runUntilCaughtUp() { print(outcome) } }
         case "write-notes-now":
@@ -68,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AgentAccess.refresh()
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin =
             event?.eventID == AEEventID(kAEOpenApplication)
@@ -78,9 +100,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// hobola://auth hands back the notes server token after signing in.
+    /// hobola://auth hands back the notes server token after signing in, and
+    /// hobola://note/42 links from agents open that note.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls { model.sharing.handle(url) }
+        for url in urls {
+            if url.scheme == "hobola", url.host == "note", let id = Int(url.lastPathComponent) {
+                MainWindowController.shared.show(model, route: .note(id))
+            } else {
+                model.sharing.handle(url)
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

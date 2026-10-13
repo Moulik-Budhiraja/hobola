@@ -12,6 +12,8 @@ struct SettingsView: View {
                 .tabItem { Label("Speakers", systemImage: "mic") }
             AccountSettings(sharing: model.sharing)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
+            AgentSettings()
+                .tabItem { Label("Agents", systemImage: "terminal") }
             AdvancedSettings(model: model)
                 .tabItem { Label("Advanced", systemImage: "text.alignleft") }
         }
@@ -159,6 +161,53 @@ private struct SpeakerSettings: View {
         .formStyle(.grouped)
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The `hobola` command and skill that let coding agents read notes.
+private struct AgentSettings: View {
+    @State private var isInstalled = AgentAccess.isInstalled
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent {
+                    if isInstalled {
+                        HStack {
+                            Text("Installed").foregroundStyle(.secondary)
+                            Button("Remove") { change(AgentAccess.uninstall) }
+                        }
+                    } else {
+                        Button("Install") { change(AgentAccess.install) }
+                    }
+                } label: {
+                    Text("Claude Code and Codex")
+                    Text("Lets your agents search your notes and transcripts with the hobola command. They can read them but can't change anything.")
+                }
+                if let error {
+                    Text(error).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Adds ~/.local/bin/hobola and a hobola skill in ~/.agents/skills and ~/.claude/skills.")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { isInstalled = AgentAccess.isInstalled }
+    }
+
+    private func change(_ action: () throws -> Void) {
+        do {
+            try action()
+            error = nil
+        } catch {
+            self.error = "\(error)"
+        }
+        isInstalled = AgentAccess.isInstalled
     }
 }
 
