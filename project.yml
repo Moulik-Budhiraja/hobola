@@ -55,6 +55,9 @@ targets:
         SUScheduledCheckInterval: 3600
         SUShowReleaseNotes: false
         SUEnableSystemProfiling: false
+        # An exception AppKit swallows leaves Swift's runtime corrupt and the
+        # app crashes later somewhere unrelated, so crash where it's raised.
+        NSApplicationCrashOnExceptions: true
         NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
@@ -65,3 +68,4 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Hobola/Hobola-Bridging-Header.h

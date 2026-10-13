@@ -549,7 +549,18 @@ final class AppModel {
             }
             stream = try capture.start(device: device?.id)
         } catch {
+            UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
             status = .failed(error.localizedDescription)
+            // A microphone that is still switching over can refuse to start
+            // for a moment, so try again shortly. After a few tries in a row,
+            // hardwareChanged goes back to the system default.
+            let recent = hardwareRestarts.filter { Date().timeIntervalSince($0) < 10 }.count
+            if recent <= 3 {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(1))
+                    await self?.hardwareChanged()
+                }
+            }
             return
         }
         status = .listening

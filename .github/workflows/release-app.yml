@@ -75,6 +75,9 @@ jobs:
         with:
           ref: ${{ steps.version.outputs.source_sha }}
           path: app-source
+      - name: Check app source
+        if: steps.resume.outputs.build == ''
+        run: scripts/check-app.sh app-source
       - name: Install build tool
         if: steps.resume.outputs.build == ''
         run: command -v xcodegen >/dev/null || brew install xcodegen
