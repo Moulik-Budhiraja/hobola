@@ -65,7 +65,12 @@ final class AudioCapture {
 
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak engine] _ in
+            // Choosing a device makes the engine report a change it has
+            // already handled, and restarting for that would choose it again,
+            // forever. The engine stops itself when the hardware really
+            // changes, so only a stopped engine needs a restart.
+            guard let engine, !engine.isRunning else { return }
             self?.onConfigurationChange?()
         }
 
@@ -80,8 +85,13 @@ final class AudioCapture {
             NotificationCenter.default.removeObserver(configObserver)
         }
         configObserver = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            // Core Audio can still call back into a stopped engine for a
+            // moment, which crashes if it's already freed.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { _ = engine }
+        }
         engine = nil
         converter = nil
         continuation?.finish()

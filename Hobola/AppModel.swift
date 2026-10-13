@@ -76,7 +76,16 @@ final class AppModel {
         }
     }
 
+    /// The microphone being started. Still set at launch means Hobola died
+    /// starting it, so it goes back to the system default.
+    private static let startingDeviceKey = "startingInputDeviceUID"
+
     init() {
+        if UserDefaults.standard.string(forKey: Self.startingDeviceKey) != nil {
+            UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
+            UserDefaults.standard.removeObject(forKey: InputDevice.selectionKey)
+            inputDeviceUID = nil
+        }
         capture.onConfigurationChange = { [weak self] in
             Task { await self?.restartCapture() }
         }
@@ -513,6 +522,15 @@ final class AppModel {
         let stream: AsyncStream<[Float]>
         do {
             let device = inputDeviceUID.flatMap { uid in inputDevices.first { $0.uid == uid } }
+            if let device {
+                UserDefaults.standard.set(device.uid, forKey: Self.startingDeviceKey)
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    if self?.captureTask != nil {
+                        UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
+                    }
+                }
+            }
             stream = try capture.start(device: device?.id)
         } catch {
             status = .failed(error.localizedDescription)
