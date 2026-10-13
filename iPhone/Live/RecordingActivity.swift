@@ -2,27 +2,13 @@ import ActivityKit
 import AppIntents
 import Foundation
 
-/// The Live Activity, kept on the lock screen whether or not the iPhone is
-/// recording, so recording is one tap away. Shared by the app, which starts
-/// and updates it, and the widget extension, which draws it.
+/// The Live Activity while the iPhone records. Shared by the app, which
+/// starts and updates it, and the widget extension, which draws it.
 struct RecordingActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// When recording started. Nil while not recording.
-        var startedAt: Date?
+        var startedAt: Date
         /// Why nothing is being kept right now, such as "Mac nearby". Nil while recording.
         var paused: String?
-    }
-}
-
-/// Record on the Live Activity. As an audio recording intent it may turn the
-/// microphone on from the lock screen, without opening the app.
-struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
-    static let title: LocalizedStringResource = "Start Recording"
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        await RecordingControl.start?()
-        return .result()
     }
 }
 
@@ -37,9 +23,22 @@ struct StopRecordingIntent: LiveActivityIntent {
     }
 }
 
+/// The Record control, on the lock screen or in Control Center: starts
+/// recording, or stops it if it's on. As an audio recording intent it may
+/// turn the microphone on without opening the app.
+struct ToggleRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "Record"
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await RecordingControl.toggle?()
+        return .result()
+    }
+}
+
 /// Set by the app, so the intents can reach the recorder.
 @MainActor
 enum RecordingControl {
-    static var start: (() async -> Void)?
+    static var toggle: (() async -> Void)?
     static var stop: (() -> Void)?
 }
