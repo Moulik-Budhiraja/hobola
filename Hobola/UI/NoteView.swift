@@ -34,11 +34,14 @@ struct NoteView: View {
             .frame(minWidth: 360)
 
             .overlay(alignment: .topTrailing) {
-                if !showsTranscript {
-                    TranscriptToggle(isShown: $showsTranscript)
-                        .frame(height: 52)
-                        .padding(.trailing, 24)
+                HStack(spacing: 16) {
+                    ShareMenu(model: model, thread: thread)
+                    if !showsTranscript {
+                        TranscriptToggle(isShown: $showsTranscript)
+                    }
                 }
+                .frame(height: 52)
+                .padding(.trailing, 24)
             }
 
             if showsTranscript {
@@ -77,6 +80,71 @@ struct NoteView: View {
         else { return body }
         lines.remove(at: first)
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Copies, saves or shares the note as Markdown.
+private struct ShareMenu: View {
+    let model: AppModel
+    let thread: Library.Thread
+
+    @AppStorage("sharesTranscript") private var includesTranscript = true
+    @State private var anchor = Anchor()
+
+    var body: some View {
+        Menu {
+            Button("Copy as Markdown") { document.copy() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("Export…") { document.export(from: anchor.view?.window) }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("Share…") { if let view = anchor.view { document.share(from: view) } }
+            Divider()
+            Toggle("Include Transcript", isOn: $includesTranscript)
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Share")
+        .background(AnchorView(anchor: anchor))
+        .background {
+            // The shortcuts work while the menu is closed too.
+            Group {
+                Button("") { document.copy() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("") { document.export(from: anchor.view?.window) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+            .hidden()
+        }
+    }
+
+    /// Built when used, since the transcript can be long.
+    private var document: NoteDocument {
+        NoteDocument(thread: thread, model: model, includesTranscript: includesTranscript)
+    }
+
+    /// The menu's view, for placing the share sheet and the save sheet.
+    final class Anchor {
+        weak var view: NSView?
+    }
+
+    private struct AnchorView: NSViewRepresentable {
+        let anchor: Anchor
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            anchor.view = view
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) {
+            anchor.view = view
+        }
     }
 }
 
@@ -231,22 +299,9 @@ struct NoteMarkdown: View {
 
     /// Inline markdown (bold, italic, code, links) in the given font.
     private func inline(_ text: String, font: NSFont, style: NSParagraphStyle) -> NSAttributedString {
-        var text = text
         // [[T42]] → a link to that note.
-        text = text.replacing(#/\[\[T(\d+)\]\]/#) { match in
-            guard let id = Int(match.1) else { return String(match.0) }
-            let title = model.notes[id]?.title ?? model.topics.first { $0.id == id }?.title ?? "T\(id)"
-            let thread = library.threadIdByTopic[id] ?? id
-            return "[\(title)](hobola://note/\(thread))"
-        }
-        // @S2 → the person's name now.
-        text = text.replacing(#/@(S(\d+)|U-([0-9a-f]{4}))/#) { match in
-            if let number = match.2.flatMap({ Int($0) }),
-                let profile = model.speakers.values.first(where: { $0.number == number })
-            {
-                return model.speaker(for: profile.id)?.displayName ?? profile.displayName
-            }
-            return "someone"
+        let text = model.resolvingHandles(text) { id, title in
+            "[\(title)](hobola://note/\(library.threadIdByTopic[id] ?? id))"
         }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
