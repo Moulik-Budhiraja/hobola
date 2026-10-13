@@ -93,7 +93,6 @@ struct Face: View {
     let color: Color
     var size: CGFloat = 28
     var filled = true
-    var ringed = false
 
     var body: some View {
         Circle()
@@ -106,9 +105,6 @@ struct Face: View {
                 Text(initial(name))
                     .font(.system(size: size * 0.42, weight: .semibold))
                     .foregroundStyle(filled ? .white : color)
-            }
-            .overlay {
-                if ringed { Circle().strokeBorder(Theme.background, lineWidth: 2).padding(-2) }
             }
     }
 }
@@ -132,7 +128,7 @@ struct FaceStack: View {
                     .background(Theme.fill, in: Circle())
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { index, face in
-                Face(name: face.name, color: Theme.color(slot: face.slot), size: size, ringed: true)
+                Face(name: face.name, color: Theme.color(slot: face.slot), size: size)
                     .offset(x: CGFloat(index) * step)
                     .zIndex(Double(3 - index))
             }
@@ -142,7 +138,6 @@ struct FaceStack: View {
                     .foregroundStyle(.secondary)
                     .frame(width: size, height: size)
                     .background(Color(uiColor: .secondarySystemFill), in: Circle())
-                    .overlay { Circle().strokeBorder(Theme.background, lineWidth: 2).padding(-2) }
                     .offset(x: 2 * step)
             }
         }
