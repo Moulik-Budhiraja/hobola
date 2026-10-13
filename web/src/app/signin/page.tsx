@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-import { env } from "~/env";
+import { allowedDomain } from "~/server/domain";
 import { auth, signIn } from "~/server/auth";
 
 export const metadata = { title: "Sign in" };
@@ -52,7 +52,7 @@ export default async function SignInPage({
       {error && (
         <p className="text-danger">
           {error === "AccessDenied"
-            ? `Use your ${env.ALLOWED_EMAIL_DOMAIN} Google account.`
+            ? `Use your ${allowedDomain} Google account.`
             : "Sign-in didn't work. Try again."}
         </p>
       )}

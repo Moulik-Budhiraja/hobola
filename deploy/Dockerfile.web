@@ -16,11 +16,11 @@ COPY drizzle ./drizzle
 COPY scripts ./scripts
 
 ENV NODE_ENV=production
-ENV SKIP_ENV_VALIDATION=1
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# The database client is created on import, so the build needs a path. Runtime sets the real one.
-RUN DATABASE_URL=file:/tmp/build.db bun run build
+# Secrets only exist at runtime, so the build skips env validation. The
+# database client is created on import, so the build also needs a path.
+RUN SKIP_ENV_VALIDATION=1 DATABASE_URL=file:/tmp/build.db bun run build
 
 EXPOSE 3000
 CMD ["bun", "run", "start"]

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { spaceInvites, spaceMembers, spaces, users } from "~/server/db/schema";
-import { env } from "~/env";
+import { allowedDomain } from "~/server/domain";
 import {
   deleteSpace,
   fail,
@@ -98,8 +98,8 @@ export const spacesRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       await requireRole(ctx.session.user.id, input.id, ["owner"]);
       const email = input.email.toLowerCase();
-      if (!email.endsWith(`@${env.ALLOWED_EMAIL_DOMAIN}`)) {
-        fail("BAD_REQUEST", `Only @${env.ALLOWED_EMAIL_DOMAIN} addresses`);
+      if (!email.endsWith(`@${allowedDomain}`)) {
+        fail("BAD_REQUEST", `Only @${allowedDomain} addresses`);
       }
       const [user] = await ctx.db
         .select({ id: users.id })

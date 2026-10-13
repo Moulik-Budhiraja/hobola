@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { type DefaultSession, type NextAuthConfig } from "next-auth";
 import Google from "next-auth/providers/google";
 
-import { env } from "~/env";
+import { allowedDomain } from "~/server/domain";
 import { db } from "~/server/db";
 import {
   accounts,
@@ -41,7 +41,7 @@ export const authConfig = {
   providers: [
     Google({
       // Shows the domain's accounts first in Google's account picker.
-      authorization: { params: { hd: env.ALLOWED_EMAIL_DOMAIN } },
+      authorization: { params: { hd: allowedDomain } },
     }),
   ],
   pages: { signIn: "/signin", error: "/signin" },
@@ -55,7 +55,7 @@ export const authConfig = {
     // Google's `hd` claim is only present for Workspace accounts, so a
     // personal account with a lookalike address can't get in.
     signIn: ({ profile }) => {
-      const domain = env.ALLOWED_EMAIL_DOMAIN;
+      const domain = allowedDomain;
       return (
         profile?.email_verified === true &&
         profile.hd === domain &&
