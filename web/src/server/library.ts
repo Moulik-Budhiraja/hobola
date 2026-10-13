@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "~/server/db";
@@ -20,8 +20,9 @@ import {
 } from "~/server/db/schema";
 
 // Everything the website and the Mac app read and change, with the access
-// rules in one place. A space is visible only to its members. A note is
-// visible to its owner and its space's members, or through a share link.
+// rules in one place. A space is visible only to its members. Every note is
+// in its owner's My notes, and is also visible to its space's members when
+// it's in a space, or to anyone with a share link.
 
 export function fail(code: TRPCError["code"], message?: string): never {
   throw new TRPCError({ code, message });
@@ -110,7 +111,7 @@ export async function members() {
 export type NoteListItem = {
   id: string;
   title: string;
-  spaceId: string;
+  spaceId: string | null;
   folderId: string | null;
   ownerId: string;
   ownerName: string | null;
@@ -133,15 +134,23 @@ export async function notesIn(spaceId: string, folderId?: string | null) {
   return listNotes(where);
 }
 
-/** The newest notes across every space someone is in. */
+/** Someone's own notes, wherever they are. */
+export async function myNotes(userId: string) {
+  return listNotes(eq(notes.ownerId, userId));
+}
+
+/** The newest of someone's own notes and the notes in their spaces. */
 export async function recentNotes(userId: string, limit = 50) {
   const spaceIds = (await spacesFor(userId)).map((s) => s.id);
-  if (spaceIds.length === 0) return [];
-  return listNotes(inArray(notes.spaceId, spaceIds), limit);
+  const mine = eq(notes.ownerId, userId);
+  return listNotes(
+    spaceIds.length > 0 ? or(mine, inArray(notes.spaceId, spaceIds)) : mine,
+    limit,
+  );
 }
 
 async function listNotes(
-  where: ReturnType<typeof eq> | undefined,
+  where: SQL | undefined,
   limit = 500,
 ): Promise<NoteListItem[]> {
   const rows = await db
@@ -215,9 +224,8 @@ export async function canRead(userId: string | null, noteId: string) {
     .from(notes)
     .where(eq(notes.id, noteId));
   if (!note || !userId) return false;
-  return (
-    note.ownerId === userId || (await roleIn(userId, note.spaceId)) !== null
-  );
+  if (note.ownerId === userId) return true;
+  return note.spaceId !== null && (await roleIn(userId, note.spaceId)) !== null;
 }
 
 /** A full note for reading. Callers check access first. */
@@ -231,7 +239,7 @@ export async function noteDetail(noteId: string) {
     })
     .from(notes)
     .innerJoin(users, eq(users.id, notes.ownerId))
-    .innerJoin(spaces, eq(spaces.id, notes.spaceId))
+    .leftJoin(spaces, eq(spaces.id, notes.spaceId))
     .where(eq(notes.id, noteId));
   if (!row) return null;
   const path = row.note.folderId ? await folderPath(row.note.folderId) : [];
@@ -280,7 +288,8 @@ const isoDate = z.string().datetime({ offset: true });
 
 export const publishInput = z.object({
   sourceKey: z.string().min(1).max(200),
-  spaceId: z.string(),
+  /** Null keeps it in the owner's My notes only. */
+  spaceId: z.string().nullable(),
   folderId: z.string().nullable(),
   title: z.string().min(1).max(500),
   body: z.string().max(500_000),
@@ -319,11 +328,13 @@ export type PublishInput = z.infer<typeof publishInput>;
 
 /** Adds or replaces a note from the Mac. */
 export async function publish(ownerId: string, input: PublishInput) {
-  await requireRole(ownerId, input.spaceId);
-  if (input.folderId) await requireFolderIn(input.spaceId, input.folderId);
+  if (input.spaceId) {
+    await requireRole(ownerId, input.spaceId);
+    if (input.folderId) await requireFolderIn(input.spaceId, input.folderId);
+  }
   const values = {
     spaceId: input.spaceId,
-    folderId: input.folderId,
+    folderId: input.spaceId ? input.folderId : null,
     title: input.title,
     body: input.body,
     transcript: input.transcript,
@@ -406,12 +417,12 @@ export async function deleteNotes(noteIds: string[]) {
   await db.delete(notes).where(inArray(notes.id, noteIds));
 }
 
+/** Deletes a space. Its notes go back to their owners' My notes. */
 export async function deleteSpace(spaceId: string) {
-  const rows = await db
-    .select({ id: notes.id })
-    .from(notes)
+  await db
+    .update(notes)
+    .set({ spaceId: null, folderId: null })
     .where(eq(notes.spaceId, spaceId));
-  await deleteNotes(rows.map((r) => r.id));
   await db.delete(folders).where(eq(folders.spaceId, spaceId));
   await db.delete(spaceInvites).where(eq(spaceInvites.spaceId, spaceId));
   await db.delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
@@ -492,7 +503,10 @@ export async function linkFor(
   noteId: string,
   access: LinkAccess,
 ) {
-  await requireOwnNote(userId, noteId);
+  const note = await requireOwnNote(userId, noteId);
+  if (access === "space" && !note.spaceId) {
+    fail("BAD_REQUEST", "This note isn't in a space");
+  }
   const [existing] = await db
     .select({ id: shareLinks.id })
     .from(shareLinks)

@@ -20,5 +20,7 @@ export function middleware(request: NextRequest) {
 // Everything but sign-in, share links, the APIs (which check for themselves),
 // the update feed and downloads, and the icons.
 export const config = {
-  matcher: ["/((?!api/|signin|s/|appcast.xml|releases/|_next/|favicon.ico|icon.svg|apple-icon.png|hobola.svg).*)"],
+  matcher: [
+    "/((?!api/|signin|s/|appcast.xml|releases/|_next/|favicon.ico|icon.svg|apple-icon.png|hobola.svg).*)",
+  ],
 };

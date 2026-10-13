@@ -33,17 +33,25 @@ export default async function NotePage({
       note={note}
       viewerId={user.id}
       header={
-        <Link
-          href={
-            folder
-              ? `/spaces/${note.spaceId}/folders/${folder.id}`
-              : `/spaces/${note.spaceId}`
-          }
-          className="hover:underline"
-        >
-          {[note.spaceName, ...note.folderPath.map((f) => f.name)].join(" / ")}
-          {!isOwner && ` · ${note.ownerName}`}
-        </Link>
+        note.spaceId ? (
+          <Link
+            href={
+              folder
+                ? `/spaces/${note.spaceId}/folders/${folder.id}`
+                : `/spaces/${note.spaceId}`
+            }
+            className="hover:underline"
+          >
+            {[note.spaceName, ...note.folderPath.map((f) => f.name)].join(
+              " / ",
+            )}
+            {!isOwner && ` · ${note.ownerName}`}
+          </Link>
+        ) : (
+          <Link href="/my" className="hover:underline">
+            My notes
+          </Link>
+        )
       }
       tools={
         isOwner ? (

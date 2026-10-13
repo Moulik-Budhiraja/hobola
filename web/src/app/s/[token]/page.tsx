@@ -35,7 +35,7 @@ export default async function SharedNotePage({
         header={
           member ? (
             <a href={`/notes/${note.id}`} className="hover:underline">
-              {note.spaceName}
+              {note.spaceName ?? "My notes"}
             </a>
           ) : (
             `Shared by ${note.ownerName}`

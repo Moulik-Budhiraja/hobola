@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// What publishing a note sends: its Markdown with `@S2` handles kept, the
+/// What syncing a note sends: its Markdown with `@S2` handles kept, the
 /// transcript text, and who each handle is. Audio never leaves the Mac.
 struct NotePayload: Encodable {
     struct Line: Encodable {
@@ -46,7 +46,8 @@ struct NotePayload: Encodable {
     }
 
     let sourceKey: String
-    let spaceId: String
+    /// Nil keeps it in the owner's My notes only.
+    let spaceId: String?
     let folderId: String?
     let title: String
     let body: String
@@ -103,7 +104,7 @@ extension NotePayload {
     /// published note IDs, so links to notes that are also published keep working.
     @MainActor
     init(
-        thread: Library.Thread, model: AppModel, sourceKey: String, spaceId: String, folderId: String?,
+        thread: Library.Thread, model: AppModel, sourceKey: String, spaceId: String?, folderId: String?,
         publishedIds: [Int: String], ownerMemberId: String?
     ) {
         var handles: [String: SpeakerProfile] = [:]

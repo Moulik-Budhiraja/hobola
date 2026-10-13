@@ -7,5 +7,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   await db.run(sql`select 1`);
-  return NextResponse.json({ ok: true, version: process.env.APP_VERSION ?? null });
+  return NextResponse.json({
+    ok: true,
+    version: process.env.APP_VERSION ?? null,
+  });
 }

@@ -2,15 +2,17 @@ import AppKit
 import Foundation
 import Observation
 
-/// Signing in to the notes server, publishing notes to spaces, and reading
-/// what others published. Published notes are sent again when they change
-/// here, and people others claimed in them are linked here too.
+/// Signing in to the notes server, syncing notes, and reading what others
+/// shared. Every note with a written note syncs to the owner's My notes, and
+/// goes out again when it changes here. Adding it to a space also shows it to
+/// the space's members. People others claimed in these notes are linked here too.
 @MainActor
 @Observable
 final class Sharing {
     struct Published: Codable, Hashable {
         let id: String
-        var spaceId: String
+        /// Nil while it's only in My notes.
+        var spaceId: String?
         var folderId: String?
         var contentHash: String
     }
@@ -131,7 +133,7 @@ final class Sharing {
             me = try await server.get("/api/mac/me")
             try await reconcile(server)
             try await applyClaims(server)
-            await republishChanged(server)
+            await syncNotes(server)
             lastError = nil
         } catch NotesServer.Failure.signedOut {
             ServerToken.delete()
@@ -174,21 +176,22 @@ final class Sharing {
         }
     }
 
+    /// Sends notes the server doesn't have yet and notes that changed here.
     /// Waits until speakers have loaded, or every line would go out as "Unknown".
-    private func republishChanged(_ server: NotesServer) async {
+    private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
-        let library = model.library
-        for (threadId, entry) in published {
-            guard let thread = library.thread(threadId) else { continue }
-            let payload = payload(thread, spaceId: entry.spaceId, folderId: entry.folderId, model: model)
-            guard payload.contentHash != entry.contentHash else { continue }
-            if (try? await send(payload, threadId: threadId, server: server)) == nil { continue }
+        for thread in model.library.threads
+        where !thread.isUnsorted && (thread.parts.last?.note != nil || published[thread.id] != nil) {
+            let entry = published[thread.id]
+            let payload = payload(thread, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
+            guard payload.contentHash != entry?.contentHash else { continue }
+            if (try? await send(payload, threadId: thread.id, server: server)) == nil { continue }
         }
     }
 
     // MARK: - Publishing
 
-    private func payload(_ thread: Library.Thread, spaceId: String, folderId: String?, model: AppModel) -> NotePayload {
+    private func payload(_ thread: Library.Thread, spaceId: String?, folderId: String?, model: AppModel) -> NotePayload {
         NotePayload(
             thread: thread, model: model, sourceKey: sourceKey(thread.id), spaceId: spaceId, folderId: folderId,
             publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
@@ -205,8 +208,8 @@ final class Sharing {
         return entry
     }
 
-    /// Publishes a note to a space, or moves it there if it's already published.
-    func publish(_ thread: Library.Thread, to spaceId: String, folderId: String?) async {
+    /// Moves a note to a space or folder, or back to only My notes with a nil space.
+    func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async {
         guard let server, let model else { return }
         do {
             try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
@@ -216,22 +219,16 @@ final class Sharing {
         }
     }
 
-    func unpublish(_ thread: Library.Thread) async {
-        guard let server else { return }
-        do {
-            let key = sourceKey(thread.id).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            let _: NotesServer.Empty = try await server.send(
-                "DELETE", "/api/mac/notes?sourceKey=\(key)", body: nil as NotesServer.Empty?)
-            published[thread.id] = nil
-            save()
-        } catch {
-            lastError = error.localizedDescription
-        }
+    /// Syncs a note now if it hasn't been yet, such as one still in progress.
+    private func synced(_ thread: Library.Thread, server: NotesServer) async throws -> Published {
+        if let entry = published[thread.id] { return entry }
+        guard let model else { throw NotesServer.Failure.signedOut }
+        return try await send(payload(thread, spaceId: nil, folderId: nil, model: model), threadId: thread.id, server: server)
     }
 
-    /// Copies a link to the published note, made with this access if there isn't one yet.
+    /// Copies a link to the note, made with this access if there isn't one yet.
     func copyLink(_ thread: Library.Thread, access: LinkAccess) async {
-        guard let server, let entry = published[thread.id] else { return }
+        guard let server, let entry = try? await synced(thread, server: server) else { return }
         struct Body: Encodable { let noteId: String; let access: String }
         struct Link: Decodable { let url: String }
         do {
@@ -244,8 +241,8 @@ final class Sharing {
         }
     }
 
-    func openInBrowser(_ thread: Library.Thread) {
-        guard let entry = published[thread.id] else { return }
+    func openInBrowser(_ thread: Library.Thread) async {
+        guard let server, let entry = try? await synced(thread, server: server) else { return }
         NSWorkspace.shared.open(NotesServer.url("/notes/\(entry.id)"))
     }
 
@@ -253,9 +250,9 @@ final class Sharing {
         me?.spaces.first { $0.id == id }
     }
 
-    /// "Proletic / Hobola" for a published note.
+    /// "Proletic / Hobola" for a note in a space.
     func location(of thread: Library.Thread) -> String? {
-        guard let entry = published[thread.id], let space = space(entry.spaceId) else { return nil }
+        guard let entry = published[thread.id], let spaceId = entry.spaceId, let space = space(spaceId) else { return nil }
         return space.path(to: entry.folderId)
     }
 

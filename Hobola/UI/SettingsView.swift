@@ -49,13 +49,6 @@ private struct AccountSettings: View {
                         }
                     }
                 }
-                LabeledContent("Version") {
-                    HStack {
-                        Text(AppUpdater.version)
-                        Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
-                            .disabled(!AppUpdater.shared.canCheckForUpdates)
-                    }
-                }
                 if let error = sharing.lastError {
                     Text(error)
                         .foregroundStyle(.secondary)
@@ -63,6 +56,8 @@ private struct AccountSettings: View {
             }
         }
         .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
         .task { await sharing.sync() }
     }
 }
@@ -110,6 +105,17 @@ private struct GeneralSettings: View {
                     Text("Forever").tag("forever")
                 }
                 .unavailable()
+            }
+            Section {
+                LabeledContent("Version") {
+                    HStack {
+                        Text(AppUpdater.version)
+                        Button(AppUpdater.shared.isUpdateAvailable ? "Update Now…" : "Check for Updates…") {
+                            AppUpdater.shared.checkForUpdates()
+                        }
+                        .disabled(!AppUpdater.shared.canCheckForUpdates)
+                    }
+                }
             }
         }
         .formStyle(.grouped)

@@ -184,7 +184,9 @@ export type TranscriptConversation = {
 };
 
 /**
- * A copy of a note published from someone's Mac. The audio stays on the Mac.
+ * A copy of a note from someone's Mac. Every note syncs to its owner's My
+ * notes, and is also visible to a space's members when it's in one. The audio
+ * stays on the Mac.
  * `body` is Markdown in which people appear as `@S2` handles, resolved
  * through `note_person`.
  */
@@ -198,10 +200,8 @@ export const notes = createTable(
       .references(() => users.id),
     /** Which Mac and topic it came from, so republishing replaces it. */
     sourceKey: d.text().notNull(),
-    spaceId: d
-      .text()
-      .notNull()
-      .references(() => spaces.id, { onDelete: "cascade" }),
+    /** Null while the note is only in its owner's My notes. */
+    spaceId: d.text().references(() => spaces.id, { onDelete: "set null" }),
     folderId: d.text().references(() => folders.id, { onDelete: "set null" }),
     title: d.text().notNull(),
     body: d.text().notNull(),

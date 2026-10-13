@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// A space or folder on the notes server: its folders, then its notes by day.
+/// A space or folder on the notes server, laid out like My notes: its name
+/// and counts, its folders, then its notes by day.
 struct SharedSpaceView: View {
     let model: AppModel
     let spaceId: String
@@ -13,51 +14,64 @@ struct SharedSpaceView: View {
     var body: some View {
         let sharing = model.sharing
         let space = sharing.space(spaceId)
+        let folder = folderId.flatMap { id in space?.folders.first { $0.id == id } }
+        let folders = space?.children(of: folderId) ?? []
+        let shown = (notes ?? []).filter { $0.folderId == folderId }
+        let people = Set(shown.flatMap(\.people)).count
         Page(centered: true) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let folderId, let space {
-                    Text(space.path(to: space.folders.first { $0.id == folderId }?.parentId))
+            VStack(spacing: 8) {
+                Image(systemName: folder == nil ? "person.2" : "folder")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 32, height: 32)
+                    .background(Theme.fill, in: RoundedRectangle(cornerRadius: 8))
+                if let folder, let space {
+                    Text(space.path(to: folder.parentId))
                         .font(Theme.body)
                         .foregroundStyle(.secondary)
+                        .padding(.top, 8)
                 }
-                Text(space.map { s in folderId.flatMap { id in s.folders.first { $0.id == id }?.name } ?? s.name } ?? "Space")
+                Text(folder?.name ?? space?.name ?? "Space")
                     .font(Theme.pageTitle)
                     .tracking(-0.68)
+                    .padding(.top, folder == nil ? 8 : 0)
+                HStack(spacing: 12) {
+                    Label("\(shown.count) \(shown.count == 1 ? "note" : "notes")", systemImage: "note.text")
+                    Label("\(people) \(people == 1 ? "person" : "people")", systemImage: "person.2")
+                    Label(
+                        folders.isEmpty ? "No folders" : "\(folders.count) \(folders.count == 1 ? "folder" : "folders")",
+                        systemImage: "folder")
+                }
+                .font(Theme.body)
+                .foregroundStyle(.secondary)
             }
-            .padding(.top, 12)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 48)
 
-            if let space {
-                let folders = space.children(of: folderId)
-                if !folders.isEmpty {
-                    FlowLayout(spacing: 8, lineSpacing: 8) {
-                        ForEach(folders) { folder in
-                            Button {
-                                navigation.push(.sharedSpace(spaceId, folder: folder.id))
-                            } label: {
-                                Label(folder.name, systemImage: "folder")
-                                    .font(Theme.body)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 32)
-                                    .background(Theme.fill, in: RoundedRectangle(cornerRadius: 8))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+            if !folders.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Folders")
+                        .font(Theme.headline)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 4)
+                    ForEach(folders) { child in
+                        FolderRow(name: child.name) {
+                            navigation.push(.sharedSpace(spaceId, folder: child.id))
                         }
                     }
-                    .padding(.top, 32)
                 }
+                .padding(.top, 48)
             }
 
             Group {
-                if let notes {
-                    SharedNoteList(model: model, notes: notes.filter { $0.folderId == folderId })
+                if notes != nil {
+                    SharedNoteList(model: model, notes: shown)
                 } else if let error {
                     Text(error).font(Theme.body).foregroundStyle(.secondary)
                 } else {
                     ProgressView().controlSize(.small)
                 }
             }
-            .padding(.top, 40)
+            .padding(.top, folders.isEmpty ? 48 : 32)
         }
         .task(id: "\(spaceId)/\(folderId ?? "")") {
             do {
@@ -66,6 +80,34 @@ struct SharedSpaceView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private struct FolderRow: View {
+    let name: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.fill, in: Circle())
+                Text(name)
+                    .font(Theme.headline)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 52)
+            .background(isHovering ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
     }
 }
 
@@ -96,6 +138,7 @@ private struct SharedNoteList: View {
     }
 }
 
+/// A row like My notes' rows: who was there, the title, and when.
 private struct SharedNoteRow: View {
     let model: AppModel
     let note: SharedNoteSummary
@@ -105,28 +148,28 @@ private struct SharedNoteRow: View {
 
     var body: some View {
         let mine = note.ownerId == model.sharing.me?.user.id
+        let threadId = mine ? model.sharing.published.first(where: { $0.value.id == note.id })?.key : nil
+        let thread = threadId.flatMap { model.library.thread($0) }
         Button {
             // Your own notes open as they are on this Mac, with their audio.
-            if mine, let threadId = model.sharing.published.first(where: { $0.value.id == note.id })?.key,
-                model.library.thread(threadId) != nil
-            {
-                navigation.push(.note(threadId))
+            if let thread {
+                navigation.push(.note(thread.id))
             } else {
                 navigation.push(.sharedNote(note.id))
             }
         } label: {
             HStack(spacing: 12) {
+                icon(thread)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(note.title)
                         .font(Theme.headline)
-                    Text(([mine ? nil : note.ownerName] + [note.people.joined(separator: ", ")])
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text(subtitle(mine: mine))
                         .font(Theme.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 16)
-                Text("\(Format.time(note.startedAt)) · \(Format.duration(TimeInterval(note.durationSeconds)))")
+                Text(Format.time(note.startedAt))
                     .font(Theme.body)
                     .foregroundStyle(.secondary)
             }
@@ -137,6 +180,49 @@ private struct SharedNoteRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
+    }
+
+    /// Who was there, the note's owner among them.
+    private func subtitle(mine: Bool) -> String {
+        if !note.people.isEmpty { return note.people.joined(separator: ", ") }
+        return mine ? Format.duration(TimeInterval(note.durationSeconds)) : note.ownerName ?? ""
+    }
+
+    /// The same avatar as My notes: the first person, and how many more.
+    @ViewBuilder
+    private func icon(_ thread: Library.Thread?) -> some View {
+        if let thread, let first = thread.people.first {
+            Avatar(speaker: first, size: 32).overlay(alignment: .bottomTrailing) { more(thread.people.count) }
+        } else if let first = note.people.first {
+            Circle()
+                .fill(Theme.color(forName: first))
+                .frame(width: 32, height: 32)
+                .overlay {
+                    Text(String(first.prefix(1)).uppercased())
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .overlay(alignment: .bottomTrailing) { more(note.people.count) }
+        } else {
+            Image(systemName: "text.alignleft")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 32)
+                .background(Theme.fill, in: Circle())
+        }
+    }
+
+    @ViewBuilder
+    private func more(_ count: Int) -> some View {
+        if count > 1 {
+            Text("+\(count - 1)")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 3)
+                .frame(minWidth: 16, minHeight: 16)
+                .background(Theme.windowBackground, in: Capsule())
+                .offset(x: 6, y: 4)
+        }
     }
 }
 
@@ -208,7 +294,7 @@ struct SharedNoteView: View {
         let people = note.people.filter { $0.handle.hasPrefix("S") }.map(\.name)
         var parts = ["\(Format.dayAndTime(note.startedAt)) · \(Format.duration(TimeInterval(note.durationSeconds)))"]
         if !people.isEmpty { parts.append(people.joined(separator: ", ")) }
-        parts.append(note.spaceName)
+        parts.append(note.spaceName ?? "My notes")
         return parts.joined(separator: " · ")
     }
 

@@ -32,6 +32,7 @@ export function Sidebar({
   return (
     <nav className="border-line bg-sidebar flex h-full flex-col border-r px-2.5 pt-4 pb-3">
       <Row href="/" label="Home" selected={pathname === "/"} />
+      <Row href="/my" label="My notes" selected={pathname === "/my"} />
 
       <div className="text-text-3 mt-6 mb-1 flex items-center justify-between px-2 text-[11px] font-semibold">
         <span>Spaces</span>

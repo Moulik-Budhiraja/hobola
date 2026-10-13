@@ -124,7 +124,7 @@ struct ServerMe: Codable {
 struct PublishedRef: Codable {
     let id: String
     let sourceKey: String
-    let spaceId: String
+    let spaceId: String?
     let folderId: String?
 }
 
@@ -138,7 +138,7 @@ struct ServerClaim: Codable {
 struct SharedNoteSummary: Codable, Hashable, Identifiable {
     let id: String
     let title: String
-    let spaceId: String
+    let spaceId: String?
     let folderId: String?
     let ownerId: String
     let ownerName: String?
@@ -175,8 +175,8 @@ struct SharedNote: Codable, Hashable {
     let body: String
     let ownerId: String
     let ownerName: String
-    let spaceId: String
-    let spaceName: String
+    let spaceId: String?
+    let spaceName: String?
     let folderId: String?
     let startedAt: Date
     let durationSeconds: Int

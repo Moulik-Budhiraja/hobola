@@ -24,13 +24,13 @@ export function OwnerTools({
   spaces,
 }: {
   noteId: string;
-  spaceId: string;
+  spaceId: string | null;
   folderId: string | null;
   spaces: SpaceSummary[];
 }) {
   const router = useRouter();
   const [open, setOpen] = useState<"share" | "move" | null>(null);
-  const [access, setAccess] = useState<Access>("space");
+  const [access, setAccess] = useState<Access>(spaceId ? "space" : "signedIn");
   const [copied, setCopied] = useState<string | null>(null);
   const utils = api.useUtils();
   const links = api.notes.links.useQuery(
@@ -52,9 +52,6 @@ export function OwnerTools({
       router.refresh();
     },
   });
-  const remove = api.notes.remove.useMutation({
-    onSuccess: () => router.push(`/spaces/${spaceId}`),
-  });
 
   async function copy(token: string) {
     await navigator.clipboard.writeText(`${location.origin}/s/${token}`);
@@ -70,7 +67,7 @@ export function OwnerTools({
         className="text-text-2 hover:text-text"
         onClick={() => setOpen(open === "move" ? null : "move")}
       >
-        Move
+        {spaceId ? "Move" : "Add to space"}
       </button>
       <button
         className="text-accent-text hover:underline"
@@ -88,11 +85,13 @@ export function OwnerTools({
                 onChange={(e) => setAccess(e.target.value as Access)}
                 className="border-line bg-bg min-w-0 flex-1 rounded-md border px-2 py-1"
               >
-                {Object.entries(accessLabels).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
+                {Object.entries(accessLabels)
+                  .filter(([value]) => spaceId !== null || value !== "space")
+                  .map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
               </select>
               <button
                 className="bg-accent rounded-md px-3 py-1 font-medium text-white disabled:opacity-50"
@@ -140,17 +139,18 @@ export function OwnerTools({
         <Panel onClose={() => setOpen(null)}>
           <div className="flex flex-col gap-3">
             <select
-              defaultValue={`${spaceId}:${folderId ?? ""}`}
+              defaultValue={`${spaceId ?? ""}:${folderId ?? ""}`}
               onChange={(e) => {
                 const [space, folder] = e.target.value.split(":");
                 move.mutate({
                   id: noteId,
-                  spaceId: space!,
+                  spaceId: space === "" ? null : (space ?? null),
                   folderId: folder === "" ? null : (folder ?? null),
                 });
               }}
               className="border-line bg-bg rounded-md border px-2 py-1"
             >
+              <option value=":">My notes</option>
               {spaces.map((space) => (
                 <optgroup key={space.id} label={space.name}>
                   <option value={`${space.id}:`}>{space.name}</option>
@@ -163,20 +163,6 @@ export function OwnerTools({
                 </optgroup>
               ))}
             </select>
-            <button
-              className="text-danger self-start hover:underline"
-              onClick={() => {
-                if (
-                  confirm(
-                    "Remove this note from the space? It stays on your Mac.",
-                  )
-                ) {
-                  remove.mutate({ id: noteId });
-                }
-              }}
-            >
-              Remove from space
-            </button>
           </div>
         </Panel>
       )}

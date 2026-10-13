@@ -5,7 +5,6 @@ import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { notes, shareLinks } from "~/server/db/schema";
 import {
   canRead,
-  deleteNotes,
   fail,
   linkFor,
   noteDetail,
@@ -25,31 +24,32 @@ export const notesRouter = createTRPCRouter({
       return (await noteDetail(input.id))!;
     }),
 
-  /** The owner moves a note to another folder or space they're in. */
+  /**
+   * The owner moves a note to a folder or space they're in, or back to only
+   * their My notes with a null space.
+   */
   move: protectedProcedure
     .input(
       z.object({
         id: z.string(),
-        spaceId: z.string(),
+        spaceId: z.string().nullable(),
         folderId: z.string().nullable(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       await requireOwnNote(ctx.session.user.id, input.id);
-      await requireRole(ctx.session.user.id, input.spaceId);
-      if (input.folderId) await requireFolderIn(input.spaceId, input.folderId);
+      if (input.spaceId) {
+        await requireRole(ctx.session.user.id, input.spaceId);
+        if (input.folderId)
+          await requireFolderIn(input.spaceId, input.folderId);
+      }
       await ctx.db
         .update(notes)
-        .set({ spaceId: input.spaceId, folderId: input.folderId })
+        .set({
+          spaceId: input.spaceId,
+          folderId: input.spaceId ? input.folderId : null,
+        })
         .where(eq(notes.id, input.id));
-    }),
-
-  /** Takes the note off the server. The Mac keeps its copy. */
-  remove: protectedProcedure
-    .input(z.object({ id: z.string() }))
-    .mutation(async ({ ctx, input }) => {
-      await requireOwnNote(ctx.session.user.id, input.id);
-      await deleteNotes([input.id]);
     }),
 
   claim: protectedProcedure

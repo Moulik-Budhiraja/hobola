@@ -358,17 +358,36 @@ private struct Sidebar: View {
         .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
     }
 
-    /// Whose notes these are. Clicking it sets the owner's name.
+    /// Whose notes these are. Clicking it sets the owner's name. When a newer
+    /// release is out, a blue button in place of the chevron installs it.
     private var account: some View {
-        Button {
-            isEditingOwner = true
-        } label: {
-            accountLabel
-        }
-        .buttonStyle(.plain)
-        .disabled(model.owner == nil)
-        .popover(isPresented: $isEditingOwner, arrowEdge: .trailing) {
-            if let owner = model.owner { SpeakerEditor(speaker: owner, model: model) }
+        HStack(spacing: 0) {
+            Button {
+                isEditingOwner = true
+            } label: {
+                accountLabel
+            }
+            .buttonStyle(.plain)
+            .disabled(model.owner == nil)
+            .popover(isPresented: $isEditingOwner, arrowEdge: .trailing) {
+                if let owner = model.owner { SpeakerEditor(speaker: owner, model: model) }
+            }
+            if AppUpdater.shared.isUpdateAvailable {
+                Button {
+                    AppUpdater.shared.checkForUpdates()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(y: -1)
+                        .frame(width: 22, height: 22)
+                        .background(Theme.live, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Update Hobola")
+                .padding(.trailing, 6)
+            }
         }
     }
 
@@ -381,9 +400,11 @@ private struct Sidebar: View {
             Text(model.owner?.name ?? "Me")
                 .font(Theme.headline)
             Spacer()
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.quaternary)
+            if !AppUpdater.shared.isUpdateAvailable {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.quaternary)
+            }
         }
         .padding(.horizontal, 8)
         .frame(height: 32)

@@ -50,6 +50,12 @@ enum Theme {
         return personColors[(number - 1) % personColors.count]
     }
 
+    /// A hue for someone known only by name, as in other people's shared notes.
+    static func color(forName name: String) -> Color {
+        let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        return personColors[hash % personColors.count]
+    }
+
     /// Colour of a speaker's name above their words.
     static func nameColor(for speaker: SpeakerProfile?) -> Color {
         guard let speaker, !speaker.isMe, speaker.number != nil else { return .secondary }

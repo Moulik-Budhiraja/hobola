@@ -98,17 +98,16 @@ private struct ShareMenu: View {
 
     var body: some View {
         Menu {
+            if !thread.isUnsorted {
+                spaceItems
+                Divider()
+            }
             Button("Copy as Markdown") { document.copy() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
             Button("Export…") { document.export(from: anchor.view?.window) }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Share…") { if let view = anchor.view { document.share(from: view) } }
-            Divider()
             Toggle("Include Transcript", isOn: $includesTranscript)
-            if !thread.isUnsorted {
-                Divider()
-                spaceItems
-            }
         } label: {
             HStack(spacing: 8) {
                 if let location = sharing.location(of: thread) {
@@ -141,30 +140,34 @@ private struct ShareMenu: View {
 
     private var sharing: Sharing { model.sharing }
 
-    /// Publishing to a space, and links to the published copy.
+    /// Links and spaces for the note's copy on the server.
     @ViewBuilder
     private var spaceItems: some View {
         if !sharing.isSignedIn {
-            Button("Sign In to Share in Spaces…") { sharing.signIn() }
-        } else if sharing.published[thread.id] != nil {
+            Button("Sign In to Share Links…") { sharing.signIn() }
+        } else {
+            let entry = sharing.published[thread.id]
             Menu("Copy Link") {
-                ForEach(Sharing.LinkAccess.allCases, id: \.self) { access in
+                ForEach(Sharing.LinkAccess.allCases.filter { entry?.spaceId != nil || $0 != .space }, id: \.self) {
+                    access in
                     Button(access.title) { Task { await sharing.copyLink(thread, access: access) } }
                 }
             }
-            Button("Open in Browser") { sharing.openInBrowser(thread) }
-            Menu("Move To") { SpaceMenu(spaces: sharing.me?.spaces ?? []) { publish(to: $0, folderId: $1) } }
-            Button("Remove from Space") { Task { await sharing.unpublish(thread) } }
-        } else if let spaces = sharing.me?.spaces, !spaces.isEmpty {
-            Menu("Add to Space") { SpaceMenu(spaces: spaces) { publish(to: $0, folderId: $1) } }
-        } else {
-            Button("New Space…") { NSWorkspace.shared.open(NotesServer.url("/")) }
+            Button("Open in Browser") { Task { await sharing.openInBrowser(thread) } }
+            if let spaces = sharing.me?.spaces, !spaces.isEmpty {
+                Menu(entry?.spaceId == nil ? "Add to Space" : "Move To") {
+                    SpaceMenu(spaces: spaces) { move(to: $0, folderId: $1) }
+                }
+            }
+            if entry?.spaceId != nil {
+                Button("Remove from Space") { move(to: nil, folderId: nil) }
+            }
         }
     }
 
-    private func publish(to spaceId: String, folderId: String?) {
+    private func move(to spaceId: String?, folderId: String?) {
         let thread = thread
-        Task { await sharing.publish(thread, to: spaceId, folderId: folderId) }
+        Task { await sharing.move(thread, to: spaceId, folderId: folderId) }
     }
 
     /// Built when used, since the transcript can be long.
