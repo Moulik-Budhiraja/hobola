@@ -323,8 +323,13 @@ async function listNotes(
 export type Person = {
   noteId: string;
   handle: string;
-  /** The account's name when linked, otherwise the owner's label. */
+  /**
+   * The account's first name when linked, otherwise the owner's label. Two
+   * people in a note with the same first name get their full names.
+   */
   name: string;
+  /** The account's full name when linked, otherwise the owner's label. */
+  fullName: string;
   label: string;
   isOwner: boolean;
   memberId: string | null;
@@ -347,16 +352,31 @@ async function peopleOf(noteIds: string[]): Promise<Person[]> {
     .from(notePeople)
     .leftJoin(users, eq(users.id, notePeople.memberId))
     .where(inArray(notePeople.noteId, noteIds));
-  return rows.map((r) => ({
+  const people = rows.map((r) => ({
     noteId: r.noteId,
     handle: r.handle,
-    name: r.memberName ?? r.label,
+    fullName: r.memberName ?? r.label,
+    // Only account names are shortened. Labels are what the owner chose.
+    shortName: r.memberName ? firstName(r.memberName) : r.label,
     label: r.label,
     isOwner: r.isOwner,
     memberId: r.memberId,
     memberImage: r.memberImage,
     linkedBy: r.linkedBy ?? null,
   }));
+  return people.map(({ shortName, ...person }) => {
+    const shared = people.some(
+      (other) =>
+        other.handle !== person.handle &&
+        other.noteId === person.noteId &&
+        other.shortName.toLowerCase() === shortName.toLowerCase(),
+    );
+    return { ...person, name: shared ? person.fullName : shortName };
+  });
+}
+
+function firstName(name: string) {
+  return name.trim().split(/\s+/)[0] ?? name;
 }
 
 export async function canRead(userId: string | null, noteId: string) {

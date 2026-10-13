@@ -45,9 +45,17 @@ export function PeopleRow({
                       ...p,
                       memberId: viewerId,
                       linkedBy: "claim" as const,
-                      name: viewerName ?? p.label,
+                      // First names in notes, as the server sends them.
+                      name: viewerName?.trim().split(/\s+/)[0] ?? p.label,
+                      fullName: viewerName ?? p.label,
                     }
-                  : { ...p, memberId: null, linkedBy: null, name: p.label },
+                  : {
+                      ...p,
+                      memberId: null,
+                      linkedBy: null,
+                      name: p.label,
+                      fullName: p.label,
+                    },
             ),
           },
         );
