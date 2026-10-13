@@ -11,3 +11,4 @@ dist/
 iPhone/Info.plist
 Watch/Info.plist
 LiveActivity/Info.plist
+WatchWidget/Info.plist

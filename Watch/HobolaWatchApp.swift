@@ -58,6 +58,10 @@ struct WatchView: View {
             .foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center)
+        .onOpenURL { url in
+            // The Record complication.
+            if url.host == "record" { recorder.start() }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             recorder.isVisible = phase == .active
         }
