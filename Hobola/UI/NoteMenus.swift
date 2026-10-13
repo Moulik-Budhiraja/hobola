@@ -328,6 +328,12 @@ struct RowMoreMenu: View {
 }
 
 extension Sharing {
+    /// The folder or space a note is in, or nil while it's only in My notes.
+    func filedPlace(of thread: Library.Thread) -> (title: String, icon: AnyView)? {
+        guard let spaceId = published[thread.id]?.spaceId, space(spaceId) != nil else { return nil }
+        return place(of: thread)
+    }
+
     /// The pill's title and icon: "Private" in My notes, else the folder or space.
     func place(of thread: Library.Thread) -> (title: String, icon: AnyView) {
         guard let entry = published[thread.id], let spaceId = entry.spaceId, let space = space(spaceId) else {

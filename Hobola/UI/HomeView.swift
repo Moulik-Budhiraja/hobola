@@ -142,20 +142,30 @@ private struct NoteRow: View {
                 }
                 .lineLimit(1)
                 Spacer(minLength: 16)
-                if thread.isLive {
-                    HStack(spacing: 6) {
-                        Circle().fill(Theme.live).frame(width: 6, height: 6)
-                        Text("Now")
-                    }
-                    .font(Theme.body)
-                    .foregroundStyle(Theme.live)
-                    .opacity(showsControls ? 0 : 1)
-                } else {
-                    Text(Format.time(thread.lastStarted))
+                HStack(spacing: 16) {
+                    // Where it's filed, when it's in a space, as on the website.
+                    if let place = model.sharing.filedPlace(of: thread) {
+                        HStack(spacing: 6) {
+                            place.icon
+                            Text(place.title).lineLimit(1)
+                        }
                         .font(Theme.body)
                         .foregroundStyle(.secondary)
-                        .opacity(showsControls ? 0 : 1)
+                    }
+                    if thread.isLive {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.live).frame(width: 6, height: 6)
+                            Text("Now")
+                        }
+                        .font(Theme.body)
+                        .foregroundStyle(Theme.live)
+                    } else {
+                        Text(Format.time(thread.lastStarted))
+                            .font(Theme.body)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .opacity(showsControls ? 0 : 1)
             }
             .padding(.horizontal, 8)
             .frame(height: 52)

@@ -154,7 +154,10 @@ struct MainView: View {
                 case "review": navigation.select(.review)
                 case "note": route.flatMap { Int($0.last ?? "") }.map { navigation.select(.note($0)) }
                 case "person": route.flatMap { UUID(uuidString: $0.last ?? "") }.map { navigation.select(.person($0)) }
-                case "shared-space": route?.last.map { navigation.select(.sharedSpace($0, folder: nil)) }
+                case "shared-space":
+                    if let route, route.count > 1 {
+                        navigation.select(.sharedSpace(route[1], folder: route.count > 2 ? route[2] : nil))
+                    }
                 case "shared-note": route?.last.map { navigation.select(.sharedNote($0)) }
                 case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
