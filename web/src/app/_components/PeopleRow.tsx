@@ -1,0 +1,105 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+
+import type { Person } from "~/server/library";
+import { api } from "~/trpc/react";
+
+import { initial, personHue } from "./format";
+
+/**
+ * Who was there. People not linked to an account show the name the owner
+ * gave them, and anyone reading can say that person is them.
+ */
+export function PeopleRow({
+  noteId,
+  people,
+  ownerName,
+  viewerId,
+}: {
+  noteId: string;
+  people: Person[];
+  ownerName: string;
+  viewerId: string | null;
+}) {
+  const router = useRouter();
+  const claim = api.notes.claim.useMutation({
+    onSuccess: () => router.refresh(),
+  });
+  const shown = people
+    .filter((p) => p.isOwner || p.handle.startsWith("S"))
+    .sort((a, b) => Number(a.isOwner) - Number(b.isOwner));
+  const viewerIsIn = people.some((p) => p.memberId === viewerId);
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {shown.map((person) => {
+        const color = person.isOwner
+          ? "var(--text-3)"
+          : personHue(person.memberId ?? person.handle);
+        const canClaim =
+          viewerId && !viewerIsIn && !person.memberId && !person.isOwner;
+        const canUnclaim =
+          person.linkedBy === "claim" && person.memberId === viewerId;
+        return (
+          <span key={person.handle} className="flex items-center gap-1.5">
+            <span
+              className="flex size-[18px] items-center justify-center rounded-full text-[10px] font-semibold text-white"
+              style={{
+                background: person.memberId ? color : "transparent",
+                boxShadow: person.memberId
+                  ? undefined
+                  : `inset 0 0 0 1px ${color}`,
+                color: person.memberId ? "white" : color,
+              }}
+            >
+              {initial(person.name)}
+            </span>
+            <span
+              className={person.memberId ? "" : "text-text-2"}
+              title={
+                person.memberId
+                  ? person.label !== person.name && !person.isOwner
+                    ? `${ownerName} calls them ${person.label}`
+                    : undefined
+                  : `${ownerName} calls them ${person.label}. Not linked to an account.`
+              }
+            >
+              {person.memberId ? person.name : `${person.label}?`}
+            </span>
+            {canClaim && (
+              <button
+                className="text-accent-text text-[12px] hover:underline disabled:opacity-50"
+                disabled={claim.isPending}
+                onClick={() =>
+                  claim.mutate({
+                    id: noteId,
+                    handle: person.handle,
+                    claimed: true,
+                  })
+                }
+              >
+                That&apos;s me
+              </button>
+            )}
+            {canUnclaim && (
+              <button
+                className="text-text-2 text-[12px] hover:underline disabled:opacity-50"
+                disabled={claim.isPending}
+                onClick={() =>
+                  claim.mutate({
+                    id: noteId,
+                    handle: person.handle,
+                    claimed: false,
+                  })
+                }
+              >
+                Not me
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}

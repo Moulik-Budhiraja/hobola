@@ -1,0 +1,304 @@
+import { relations, sql } from "drizzle-orm";
+import {
+  type AnySQLiteColumn,
+  index,
+  primaryKey,
+  sqliteTableCreator,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+import { type AdapterAccount } from "next-auth/adapters";
+
+export const createTable = sqliteTableCreator((name) => `hobola_${name}`);
+
+const id = () => crypto.randomUUID();
+
+// MARK: - Auth.js
+
+export const users = createTable("user", (d) => ({
+  id: d.text({ length: 255 }).notNull().primaryKey().$defaultFn(id),
+  name: d.text({ length: 255 }),
+  email: d.text({ length: 255 }).notNull(),
+  emailVerified: d.integer({ mode: "timestamp" }).default(sql`(unixepoch())`),
+  image: d.text({ length: 255 }),
+}));
+
+export const usersRelations = relations(users, ({ many }) => ({
+  accounts: many(accounts),
+}));
+
+export const accounts = createTable(
+  "account",
+  (d) => ({
+    userId: d
+      .text({ length: 255 })
+      .notNull()
+      .references(() => users.id),
+    type: d.text({ length: 255 }).$type<AdapterAccount["type"]>().notNull(),
+    provider: d.text({ length: 255 }).notNull(),
+    providerAccountId: d.text({ length: 255 }).notNull(),
+    refresh_token: d.text(),
+    access_token: d.text(),
+    expires_at: d.integer(),
+    token_type: d.text({ length: 255 }),
+    scope: d.text({ length: 255 }),
+    id_token: d.text(),
+    session_state: d.text({ length: 255 }),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.provider, t.providerAccountId] }),
+    index("account_user_id_idx").on(t.userId),
+  ],
+);
+
+export const accountsRelations = relations(accounts, ({ one }) => ({
+  user: one(users, { fields: [accounts.userId], references: [users.id] }),
+}));
+
+export const sessions = createTable(
+  "session",
+  (d) => ({
+    sessionToken: d.text({ length: 255 }).notNull().primaryKey(),
+    userId: d
+      .text({ length: 255 })
+      .notNull()
+      .references(() => users.id),
+    expires: d.integer({ mode: "timestamp" }).notNull(),
+  }),
+  (t) => [index("session_user_id_idx").on(t.userId)],
+);
+
+export const sessionsRelations = relations(sessions, ({ one }) => ({
+  user: one(users, { fields: [sessions.userId], references: [users.id] }),
+}));
+
+export const verificationTokens = createTable(
+  "verification_token",
+  (d) => ({
+    identifier: d.text({ length: 255 }).notNull(),
+    token: d.text({ length: 255 }).notNull(),
+    expires: d.integer({ mode: "timestamp" }).notNull(),
+  }),
+  (t) => [primaryKey({ columns: [t.identifier, t.token] })],
+);
+
+// MARK: - Spaces
+
+/** A shared place for notes. Only members can see it. */
+export const spaces = createTable("space", (d) => ({
+  id: d.text().notNull().primaryKey().$defaultFn(id),
+  name: d.text().notNull(),
+  createdById: d
+    .text()
+    .notNull()
+    .references(() => users.id),
+  createdAt: d
+    .integer({ mode: "timestamp" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}));
+
+export type SpaceRole = "owner" | "member";
+
+export const spaceMembers = createTable(
+  "space_member",
+  (d) => ({
+    spaceId: d
+      .text()
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    userId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    role: d.text().$type<SpaceRole>().notNull(),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.spaceId, t.userId] }),
+    index("space_member_user_idx").on(t.userId),
+  ],
+);
+
+/** An invite for someone who hasn't signed in yet. It becomes a membership when they do. */
+export const spaceInvites = createTable(
+  "space_invite",
+  (d) => ({
+    spaceId: d
+      .text()
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    email: d.text().notNull(),
+    invitedById: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.spaceId, t.email] }),
+    index("space_invite_email_idx").on(t.email),
+  ],
+);
+
+/** Folders nest to any depth. A folder with no parent is at the top of its space. */
+export const folders = createTable(
+  "folder",
+  (d) => ({
+    id: d.text().notNull().primaryKey().$defaultFn(id),
+    spaceId: d
+      .text()
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    parentId: d
+      .text()
+      .references((): AnySQLiteColumn => folders.id, { onDelete: "cascade" }),
+    name: d.text().notNull(),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  }),
+  (t) => [index("folder_space_idx").on(t.spaceId)],
+);
+
+// MARK: - Notes
+
+/** One transcript line. `speaker` is a handle in the note's people, or null when nobody was identified. */
+export type TranscriptLine = {
+  speaker: string | null;
+  start: string;
+  text: string;
+  aside: boolean;
+};
+
+export type TranscriptConversation = {
+  start: string;
+  end: string;
+  lines: TranscriptLine[];
+};
+
+/**
+ * A copy of a note published from someone's Mac. The audio stays on the Mac.
+ * `body` is Markdown in which people appear as `@S2` handles, resolved
+ * through `note_person`.
+ */
+export const notes = createTable(
+  "note",
+  (d) => ({
+    id: d.text().notNull().primaryKey().$defaultFn(id),
+    ownerId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    /** Which Mac and topic it came from, so republishing replaces it. */
+    sourceKey: d.text().notNull(),
+    spaceId: d
+      .text()
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    folderId: d.text().references(() => folders.id, { onDelete: "set null" }),
+    title: d.text().notNull(),
+    body: d.text().notNull(),
+    transcript: d
+      .text({ mode: "json" })
+      .$type<TranscriptConversation[]>()
+      .notNull(),
+    startedAt: d.integer({ mode: "timestamp" }).notNull(),
+    endedAt: d.integer({ mode: "timestamp" }).notNull(),
+    durationSeconds: d.integer().notNull(),
+    publishedAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  }),
+  (t) => [
+    uniqueIndex("note_source_idx").on(t.ownerId, t.sourceKey),
+    index("note_space_idx").on(t.spaceId, t.folderId),
+  ],
+);
+
+export type LinkSource = "owner" | "claim";
+
+/**
+ * A person in a note. `label` is what the owner called them when they shared
+ * it ("Jeffrey"), kept as a hint until they are linked to an account.
+ */
+export const notePeople = createTable(
+  "note_person",
+  (d) => ({
+    noteId: d
+      .text()
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    handle: d.text().notNull(),
+    label: d.text().notNull(),
+    isOwner: d.integer({ mode: "boolean" }).notNull().default(false),
+    memberId: d.text().references(() => users.id),
+    /** Who linked them: the note's owner, or the person themselves. */
+    linkedBy: d.text().$type<LinkSource>(),
+    linkedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.noteId, t.handle] }),
+    index("note_person_member_idx").on(t.memberId),
+  ],
+);
+
+export type LinkAccess = "public" | "signedIn" | "space";
+
+export const shareLinks = createTable(
+  "share_link",
+  (d) => ({
+    /** The token in the URL. */
+    id: d.text().notNull().primaryKey(),
+    noteId: d
+      .text()
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    access: d.text().$type<LinkAccess>().notNull(),
+    createdById: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    revokedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [index("share_link_note_idx").on(t.noteId)],
+);
+
+/** A Mac signed in to the server. Only a hash of its token is kept. */
+export const devices = createTable(
+  "device",
+  (d) => ({
+    id: d.text().notNull().primaryKey().$defaultFn(id),
+    userId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    name: d.text().notNull(),
+    tokenHash: d.text().notNull(),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastUsedAt: d.integer({ mode: "timestamp" }),
+    revokedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [
+    uniqueIndex("device_token_idx").on(t.tokenHash),
+    index("device_user_idx").on(t.userId),
+  ],
+);

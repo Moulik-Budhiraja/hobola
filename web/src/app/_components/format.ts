@@ -1,0 +1,61 @@
+// Same wording as the Mac app's `Format`.
+
+/** "51m", "1h 05m". */
+export function duration(seconds: number) {
+  const minutes = Math.max(Math.round(seconds / 60), seconds > 0 ? 1 : 0);
+  if (minutes < 60) return `${minutes}m`;
+  const rest = minutes % 60;
+  return rest === 0
+    ? `${Math.floor(minutes / 60)}h`
+    : `${Math.floor(minutes / 60)}h ${String(rest).padStart(2, "0")}m`;
+}
+
+/** "18 min". */
+export function minutes(seconds: number) {
+  return `${Math.max(Math.round(seconds / 60), 1)} min`;
+}
+
+/** "2:31 PM". */
+export function time(date: Date) {
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** "Tue 6 Oct", with the year when it isn't this one. */
+export function shortDay(date: Date) {
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: sameYear ? undefined : "numeric",
+  });
+}
+
+/** "Today", "Yesterday" or "Thu 8 Oct". */
+export function day(date: Date) {
+  const start = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(date)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return shortDay(date);
+}
+
+/** "Today, 4:10 PM". */
+export function dayAndTime(date: Date) {
+  return `${day(date)}, ${time(date)}`;
+}
+
+/** One of seven person hues, the same for someone everywhere. */
+export function personHue(key: string) {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return `var(--person-${(Math.abs(hash) % 7) + 1})`;
+}
+
+export function initial(name: string) {
+  return (name.trim()[0] ?? "?").toUpperCase();
+}

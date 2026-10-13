@@ -1,0 +1,63 @@
+import type { NoteDetail } from "~/server/library";
+
+import { duration } from "./format";
+import { NoteBody } from "./NoteBody";
+import { PeopleRow } from "./PeopleRow";
+import { Transcript } from "./Transcript";
+import { When } from "./When";
+
+/** A note on the left and its transcript beside it, like the Mac app. */
+export function NoteView({
+  note,
+  viewerId,
+  header,
+  tools,
+}: {
+  note: NoteDetail;
+  viewerId: string | null;
+  header?: React.ReactNode;
+  tools?: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-full flex-col lg:h-full lg:flex-row">
+      <main className="min-w-0 flex-1 lg:overflow-y-auto">
+        <div className="flex h-[52px] items-center justify-between gap-4 px-6">
+          <div className="text-text-2 min-w-0 truncate">{header}</div>
+          <div className="flex shrink-0 items-center gap-4">{tools}</div>
+        </div>
+        <article className="mx-auto max-w-[720px] px-6 pt-3 pb-16">
+          <h1 className="font-serif text-[34px] leading-[1.15] tracking-[-0.02em] select-text">
+            {note.title}
+          </h1>
+          <div className="text-text-2 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span>
+              <When date={note.startedAt} style="dayAndTime" /> ·{" "}
+              {duration(note.durationSeconds)}
+            </span>
+          </div>
+          <div className="mt-3">
+            <PeopleRow
+              noteId={note.id}
+              people={note.people}
+              ownerName={note.ownerName}
+              viewerId={viewerId}
+            />
+          </div>
+          <div className="mt-10">
+            <NoteBody body={note.body} people={note.people} />
+          </div>
+        </article>
+      </main>
+      {note.transcript.length > 0 && (
+        <aside className="border-line bg-pane border-t lg:w-[380px] lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:border-l">
+          <div className="flex h-[52px] items-center px-6 text-[13px] font-semibold">
+            Transcript
+          </div>
+          <div className="px-6 pb-8">
+            <Transcript conversations={note.transcript} people={note.people} />
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+}

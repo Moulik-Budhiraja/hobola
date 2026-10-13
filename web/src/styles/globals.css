@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+/* The same system as the Mac app: Apple text sizes, label greys, a serif only
+   for titles, and one meaning per colour (blue for actions, a fixed hue per
+   person, grey for everything else). */
+
+:root {
+  --bg: #ffffff;
+  --sidebar: #f2f2f2;
+  --pane: #fafafa;
+  --card: #f5f5f7;
+  --text: rgb(0 0 0 / 0.85);
+  --text-2: rgb(0 0 0 / 0.5);
+  --text-3: rgb(0 0 0 / 0.26);
+  --line: rgb(0 0 0 / 0.08);
+  --fill: rgb(0 0 0 / 0.05);
+  --selection: rgb(0 0 0 / 0.07);
+  --accent: #0a84ff;
+  --accent-text: #0064d2;
+  --danger: #d70015;
+  --person-1: #248a3d;
+  --person-2: #8944ab;
+  --person-3: #d30f45;
+  --person-4: #0071a4;
+  --person-5: #5856d6;
+  --person-6: #7f6545;
+  --person-7: #0c817b;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e;
+    --sidebar: #262626;
+    --pane: #232323;
+    --card: #2c2c2e;
+    --text: rgb(255 255 255 / 0.85);
+    --text-2: rgb(255 255 255 / 0.55);
+    --text-3: rgb(255 255 255 / 0.25);
+    --line: rgb(255 255 255 / 0.08);
+    --fill: rgb(255 255 255 / 0.06);
+    --selection: rgb(255 255 255 / 0.08);
+    --accent-text: #409cff;
+    --danger: #ff6961;
+    --person-1: #30d158;
+    --person-2: #bf5af2;
+    --person-3: #ff375f;
+    --person-4: #64d2ff;
+    --person-5: #7d7aff;
+    --person-6: #ac8e68;
+    --person-7: #66d4cf;
+  }
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+    ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), "New York", ui-serif, Georgia, serif;
+  --color-bg: var(--bg);
+  --color-sidebar: var(--sidebar);
+  --color-pane: var(--pane);
+  --color-card: var(--card);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-line: var(--line);
+  --color-fill: var(--fill);
+  --color-selection: var(--selection);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-danger: var(--danger);
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Note bodies, rendered from the note writer's Markdown. */
+.note-body {
+  font-size: 15px;
+  line-height: 1.6;
+}
+.note-body h1,
+.note-body h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 28px 0 4px;
+}
+.note-body h3 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 28px 0 4px;
+}
+.note-body h4,
+.note-body h5,
+.note-body h6 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 20px 0 4px;
+}
+.note-body > :first-child {
+  margin-top: 0;
+}
+.note-body p {
+  margin: 12px 0;
+}
+.note-body ul,
+.note-body ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+.note-body ul {
+  list-style: disc;
+}
+.note-body ul ul {
+  list-style: circle;
+}
+.note-body ol {
+  list-style: decimal;
+}
+.note-body li {
+  margin: 6px 0;
+}
+.note-body li::marker {
+  color: var(--text-3);
+}
+.note-body code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 14px;
+}
+.note-body a {
+  color: var(--accent-text);
+}
