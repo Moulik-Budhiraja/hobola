@@ -122,7 +122,10 @@ final class WatchRecorder {
     private func listen() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.record, mode: .default, options: [])
+            // Measurement mode turns off the system's own processing of the
+            // microphone, such as gain control and noise reduction, which
+            // the Mac doesn't need and costs power all day.
+            try session.setCategory(.record, mode: .measurement, options: [])
             try session.setActive(true)
             try speech.start()
             state = .listening
