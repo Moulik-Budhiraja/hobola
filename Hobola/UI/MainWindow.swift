@@ -566,7 +566,33 @@ struct Page<Content: View>: View {
             .padding(.horizontal, 48)
             .padding(.bottom, 48)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(OverlayScrollers())
         }
+    }
+}
+
+/// Keeps the enclosing scroll view's scroll bar overlaid, so it only shows
+/// while scrolling and never takes width from the page, even when the system
+/// shows scroll bars always, as it does with a mouse plugged in.
+struct OverlayScrollers: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
+
+    final class Probe: NSView {
+        private var observation: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observation = nil
+            guard window != nil, let scrollView = enclosingScrollView else { return }
+            scrollView.scrollerStyle = .overlay
+            // The scroll view goes back to the system's style when that changes.
+            observation = scrollView.observe(\.scrollerStyle) { scrollView, _ in
+                if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
