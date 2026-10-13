@@ -1,6 +1,7 @@
 import AVFoundation
+import AudioToolbox
 
-/// Captures the default microphone and delivers 16 kHz mono Float32 chunks of
+/// Captures the chosen microphone, or the system default, and delivers 16 kHz mono Float32 chunks of
 /// `chunkSize` samples, which is what the VAD and ASR models expect.
 final class AudioCapture {
     static let sampleRate: Double = 16_000
@@ -19,11 +20,18 @@ final class AudioCapture {
         self.chunkSize = chunkSize
     }
 
-    func start() throws -> AsyncStream<[Float]> {
+    /// `device` nil follows the system's default input.
+    func start(device: AudioDeviceID? = nil) throws -> AsyncStream<[Float]> {
         stop()
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        if var device, let unit = input.audioUnit {
+            // Has to be set before the input's format is read or a tap installed.
+            AudioUnitSetProperty(
+                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device,
+                UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw CaptureError.noInputDevice

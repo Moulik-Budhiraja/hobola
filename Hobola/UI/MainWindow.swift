@@ -318,7 +318,8 @@ private struct Sidebar: View {
             ForEach(space.children(of: parentId)) { folder in
                 let route = Route.sharedSpace(space.id, folder: folder.id)
                 SidebarRow(title: folder.name, selected: isSelected(route)) {
-                    icon("folder", selected: isSelected(route))
+                    FolderSymbol(restricted: folder.restricted == true)
+                        .foregroundStyle(isSelected(route) ? .primary : .secondary)
                 } action: {
                     navigation.select(route)
                 }

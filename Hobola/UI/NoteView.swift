@@ -150,7 +150,9 @@ private struct ShareMenu: View {
             Menu("Copy Link") {
                 ForEach(Sharing.LinkAccess.allCases.filter { entry?.spaceId != nil || $0 != .space }, id: \.self) {
                     access in
-                    Button(access.title) { Task { await sharing.copyLink(thread, access: access) } }
+                    Button(access.title) {
+                        Task { await sharing.copyLink(thread, access: access, transcript: includesTranscript) }
+                    }
                 }
             }
             Button("Open in Browser") { Task { await sharing.openInBrowser(thread) } }

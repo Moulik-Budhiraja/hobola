@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import CoreAudio
 import FluidAudio
 import Observation
 import ServiceManagement
@@ -63,6 +64,17 @@ final class AppModel {
     private var isReconciling = false
     private var needsReconcile = false
     private var needsRestart = false
+    /// Microphones connected now, kept current as they come and go.
+    private(set) var inputDevices = InputDevice.all()
+    private(set) var defaultInput = InputDevice.systemDefault()
+    /// The microphone chosen in Settings or the menu bar. Nil follows the system default.
+    var inputDeviceUID: String? = UserDefaults.standard.string(forKey: InputDevice.selectionKey) {
+        didSet {
+            guard inputDeviceUID != oldValue else { return }
+            UserDefaults.standard.set(inputDeviceUID, forKey: InputDevice.selectionKey)
+            Task { await restartCapture() }
+        }
+    }
 
     init() {
         capture.onConfigurationChange = { [weak self] in
@@ -70,6 +82,7 @@ final class AppModel {
         }
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
+        observeInputDevices()
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -439,6 +452,31 @@ final class AppModel {
         Task { await reconcileCapture() }
     }
 
+    /// Refreshes the microphone list when one connects or disconnects, or
+    /// the system default changes.
+    private func observeInputDevices() {
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) {
+                [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let wasConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
+                    self.inputDevices = InputDevice.all()
+                    self.defaultInput = InputDevice.systemDefault()
+                    let isConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
+                    // The chosen microphone came back, so switch to it from the default.
+                    if self.inputDeviceUID != nil, !wasConnected, isConnected {
+                        Task { await self.restartCapture() }
+                    }
+                }
+            }
+        }
+    }
+
     private func restartCapture() async {
         needsRestart = true
         await reconcileCapture()
@@ -474,7 +512,8 @@ final class AppModel {
         guard let transcriber else { return }
         let stream: AsyncStream<[Float]>
         do {
-            stream = try capture.start()
+            let device = inputDeviceUID.flatMap { uid in inputDevices.first { $0.uid == uid } }
+            stream = try capture.start(device: device?.id)
         } catch {
             status = .failed(error.localizedDescription)
             return
