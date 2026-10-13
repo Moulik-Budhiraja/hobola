@@ -31,6 +31,7 @@ struct RecordingLiveActivity: Widget {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 22, height: 22)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     Text("Hobola")
                         .font(.system(size: 15, weight: .semibold))
                     Spacer()
