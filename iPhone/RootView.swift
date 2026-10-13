@@ -38,10 +38,14 @@ struct RootView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active, account.isSignedIn else { return }
             await library.refresh()
-            // Keeps upload and transcription status current while the app is open.
+            // Keeps upload and transcription status current while the app is
+            // open, and the lists every two minutes.
+            var checks = 0
             while !Task.isCancelled {
                 await recordings.check()
                 try? await Task.sleep(for: .seconds(30))
+                checks += 1
+                if checks % 4 == 0 { await library.refresh() }
             }
         }
     }

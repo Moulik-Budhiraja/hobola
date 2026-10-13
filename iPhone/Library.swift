@@ -100,10 +100,12 @@ final class Library {
 
     // MARK: - Reading
 
+    /// Catches up with the server: the account, and every list already
+    /// shown, so notes synced while the app was away appear without a pull.
     func refresh() async {
         async let me: Void = loadMe()
-        async let count: Void = loadCount()
-        _ = await (me, count)
+        async let lists: Void = reloadLists()
+        _ = await (me, lists)
     }
 
     func loadMe() async {
