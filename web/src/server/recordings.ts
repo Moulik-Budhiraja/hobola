@@ -205,7 +205,8 @@ export async function discard(userId: string, id: string) {
  */
 export async function inbox(user: MacUser) {
   const home = await isHome(user);
-  if (!home) return { home, recordings: [] };
+  const mac = await homeMac(user.id);
+  if (!home) return { home, homeMac: mac, recordings: [] };
   const stale = new Date(Date.now() - claimTimeout);
   const rows = await db
     .select({
@@ -227,7 +228,7 @@ export async function inbox(user: MacUser) {
       ),
     )
     .orderBy(asc(recordings.startedAt));
-  return { home, recordings: rows };
+  return { home, homeMac: mac, recordings: rows };
 }
 
 async function ownRecording(user: MacUser, id: string) {

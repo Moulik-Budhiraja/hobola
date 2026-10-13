@@ -35,8 +35,12 @@ final class Sharing {
     /// Thread IDs to their published copies.
     private(set) var published: [Int: Published] = [:]
     private(set) var lastError: String?
+    /// iPhone recordings this Mac transcribes when it's the home Mac.
+    let inbox = RecordingInbox()
 
-    @ObservationIgnored weak var model: AppModel?
+    @ObservationIgnored weak var model: AppModel? {
+        didSet { inbox.model = model }
+    }
     @ObservationIgnored private var pendingState: String?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
@@ -140,6 +144,7 @@ final class Sharing {
             try await reconcile(server)
             try await applyClaims(server)
             await syncNotes(server)
+            await inbox.check(server)
             lastError = nil
         } catch NotesServer.Failure.signedOut {
             ServerToken.delete()

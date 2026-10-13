@@ -51,6 +51,8 @@ final class AppModel {
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
     private var transcriber: Transcriber?
+    /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
+    private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
     private let segmenter = Segmenter()
     private let noteWriter = NoteWriter()
@@ -236,6 +238,7 @@ final class AppModel {
             }
             self.registry = registry
             transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
+            recordingTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, emitsPartials: false)
         } catch {
             status = .failed("Couldn't load models: \(error.localizedDescription)")
             return
@@ -312,6 +315,81 @@ final class AppModel {
         topicAssignments = Dictionary(
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
             uniquingKeysWith: { first, _ in first })
+    }
+
+    // MARK: - iPhone recordings
+
+    enum RecordingError: LocalizedError {
+        case modelsLoading
+        case unreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .modelsLoading: "The speech models are still loading"
+            case .unreadable: "The recording couldn't be read"
+            }
+        }
+    }
+
+    /// Transcribes audio the iPhone recorded as if this Mac had heard it, so
+    /// it's sorted into notes like everything else. Lines this Mac heard
+    /// itself at the same time are kept and the iPhone's copies dropped.
+    /// Transcribing the same recording again replaces what it added before.
+    /// Returns how many utterances it added.
+    @discardableResult
+    func transcribeRecording(at url: URL, id: String, startedAt: Date, duration: TimeInterval) async throws -> Int {
+        guard let recordingTranscriber else { throw RecordingError.modelsLoading }
+        let samples: [Float]
+        do {
+            samples = try await Task.detached { try AudioConverter().resampleAudioFile(url) }.value
+        } catch {
+            throw RecordingError.unreadable
+        }
+
+        let days = [startedAt, startedAt.addingTimeInterval(max(duration, Double(samples.count) / AudioCapture.sampleRate))]
+        let removed = try await store.removeSegments(fromRecording: id, on: days)
+        if !removed.isEmpty { segments.removeAll { removed.contains($0.id) } }
+
+        var added = 0
+        func keep(_ events: [TranscriberEvent]) async throws {
+            for case .utterance(let utterance) in events where !heardHere(utterance) {
+                let segment = try await store.save(utterance, recordingId: id)
+                let index = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
+                segments.insert(segment, at: index)
+                added += 1
+            }
+        }
+
+        await recordingTranscriber.reset(streamStartDate: startedAt)
+        let size = Transcriber.chunkSize
+        var offset = 0
+        while offset < samples.count {
+            var chunk = Array(samples[offset..<min(offset + size, samples.count)])
+            if chunk.count < size { chunk += [Float](repeating: 0, count: size - chunk.count) }
+            try await keep(await recordingTranscriber.process(chunk))
+            offset += size
+        }
+        try await keep(await recordingTranscriber.flush())
+        return added
+    }
+
+    /// Whether this Mac already has a line saying mostly the same words at the
+    /// same time, which happens when the iPhone records beside it.
+    private func heardHere(_ utterance: Utterance) -> Bool {
+        let words = Self.words(utterance.text)
+        guard !words.isEmpty else { return false }
+        let nearby = segments.filter {
+            $0.recordingId == nil && $0.start < utterance.end.addingTimeInterval(5)
+                && $0.end > utterance.start.addingTimeInterval(-5)
+        }
+        guard !nearby.isEmpty else { return false }
+        let heard = Set(nearby.flatMap { Self.words($0.text) })
+        let shared = words.filter(heard.contains).count
+        return Double(shared) / Double(words.count) >= 0.5
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     // MARK: - Speakers

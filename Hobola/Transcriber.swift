@@ -49,6 +49,9 @@ actor Transcriber {
     private let vad: VadManager
     private let asr: AsrManager
     private let speakers: SpeakerRegistry
+    /// Live capture shows what's being said as it's said. Recordings
+    /// transcribed after the fact skip that.
+    private let emitsPartials: Bool
     private let segmentation = VadSegmentationConfig(
         minSpeechDuration: 0.25, minSilenceDuration: 0.8, speechPadding: 0.2)
 
@@ -60,10 +63,11 @@ actor Transcriber {
     private var speechStart: Int?
     private var lastPartialAt = 0
 
-    init(vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry) async {
+    init(vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry, emitsPartials: Bool = true) async {
         self.vad = vad
         self.asr = asr
         self.speakers = speakers
+        self.emitsPartials = emitsPartials
         self.vadState = await vad.makeStreamState()
     }
 
@@ -111,7 +115,7 @@ actor Transcriber {
                 events += await finish(from: start, to: processed)
                 speechStart = processed
                 lastPartialAt = processed
-            } else if processed - lastPartialAt >= Self.partialIntervalSamples {
+            } else if emitsPartials, processed - lastPartialAt >= Self.partialIntervalSamples {
                 lastPartialAt = processed
                 if let text = await transcribe(slice(start, processed))?.text, !text.isEmpty {
                     events.append(.partial(text))

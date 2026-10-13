@@ -11,6 +11,8 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     let audioFile: String
     /// Who said what. Missing on segments recorded before speaker detection existed.
     var turns: [SpeakerTurn]?
+    /// The iPhone recording it was transcribed from. Nil when this Mac heard it.
+    var recordingId: String? = nil
 }
 
 /// Saves each utterance as an .m4a plus one line in that day's transcript.jsonl:
@@ -52,7 +54,7 @@ actor TranscriptStore {
         return decoder
     }()
 
-    func save(_ utterance: Utterance) throws -> TranscriptSegment {
+    func save(_ utterance: Utterance, recordingId: String? = nil) throws -> TranscriptSegment {
         let id = UUID()
         let dayURL = Self.dayURL(for: utterance.start)
         let audioDir = dayURL.appendingPathComponent("audio", isDirectory: true)
@@ -63,7 +65,8 @@ actor TranscriptStore {
 
         let segment = TranscriptSegment(
             id: id, start: utterance.start, end: utterance.end, text: utterance.text,
-            confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns)
+            confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns,
+            recordingId: recordingId)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
         return segment
     }
@@ -121,6 +124,32 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
+    }
+
+    /// Deletes what an iPhone recording added on these days, so a recording
+    /// that was cut off partway can be transcribed again from the start.
+    /// Returns the IDs removed.
+    func removeSegments(fromRecording recordingId: String, on days: [Date]) throws -> Set<UUID> {
+        var removed: Set<UUID> = []
+        for day in Set(days.map { Self.dayFormatter.string(from: $0) }) {
+            let dayURL = Self.rootURL.appendingPathComponent(day, isDirectory: true)
+            let url = dayURL.appendingPathComponent("transcript.jsonl")
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            var output = Data()
+            for line in text.split(separator: "\n") {
+                if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)),
+                    segment.recordingId == recordingId
+                {
+                    removed.insert(segment.id)
+                    try? FileManager.default.removeItem(at: dayURL.appendingPathComponent(segment.audioFile))
+                    continue
+                }
+                output.append(Data(line.utf8))
+                output.append(0x0A)
+            }
+            try output.write(to: url, options: .atomic)
+        }
+        return removed
     }
 
     private func append(_ segment: TranscriptSegment, to url: URL) throws {

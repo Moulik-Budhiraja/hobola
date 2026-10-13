@@ -54,6 +54,20 @@ struct NotesServer {
         return try Self.decoder.decode(Response.self, from: data)
     }
 
+    /// Downloads a file, such as a phone recording, to a temporary location.
+    func download(_ path: String) async throws -> URL {
+        var request = URLRequest(url: Self.url(path))
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 120
+        let (url, response) = try await URLSession.shared.download(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw Failure.signedOut }
+        guard (200..<300).contains(status) else {
+            throw Failure.server(status: status, message: "Server error \(status)")
+        }
+        return url
+    }
+
     struct Empty: Codable {}
     private struct ErrorBody: Decodable { let error: String }
 

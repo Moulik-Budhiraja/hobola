@@ -56,6 +56,34 @@ private struct AccountSettings: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if sharing.me != nil, let isHome = sharing.inbox.isHome {
+                Section {
+                    LabeledContent("iPhone recordings") {
+                        if isHome {
+                            Text("Transcribed on this Mac")
+                        } else {
+                            HStack(spacing: 8) {
+                                Text(sharing.inbox.homeMac.map { "Transcribed on \($0.name)" } ?? "No home Mac")
+                                    .foregroundStyle(.secondary)
+                                Button("Use This Mac") {
+                                    Task { if let server = sharing.server { await sharing.inbox.makeHome(server) } }
+                                }
+                            }
+                        }
+                    }
+                    if isHome, !sharing.inbox.waiting.isEmpty {
+                        LabeledContent("Waiting") {
+                            HStack(spacing: 8) {
+                                if sharing.inbox.current != nil { ProgressView().controlSize(.small) }
+                                Text("\(sharing.inbox.waiting.count)")
+                            }
+                        }
+                    }
+                    if let error = sharing.inbox.lastError {
+                        Text(error).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
