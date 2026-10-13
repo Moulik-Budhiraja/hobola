@@ -159,6 +159,8 @@ enum HobolaCLI {
         let lines: [Int: [Line]]
         /// Workspace notes, oldest first, without this Mac's own, which are topics.
         let workspace: [SharedNote]
+        /// This Mac's own notes on the server, by server ID, to their topics.
+        let topicOfCopy: [String: Int]
         /// Spaces and folders, and the owner's account.
         let me: ServerMe?
 
@@ -187,17 +189,22 @@ enum HobolaCLI {
             // audio's transcript, unless this Mac's data was cleared since.
             // Run through the link, this process isn't in the app's bundle, so
             // the app's settings are read by its domain.
-            let settings = UserDefaults(suiteName: "dev.moulik.hobola") ?? .standard
+            let domain = "dev.moulik.hobola"
+            let settings = Bundle.main.bundleIdentifier == domain ? .standard : UserDefaults(suiteName: domain) ?? .standard
             let thisMac = settings.string(forKey: "sharingInstallId").map { "\($0):" }
             let topicIds = Set((stored?.topics ?? []).map(\.id))
-            let workspace = WorkspaceCopy.loadNotes().values
-                .filter { note in
-                    guard let thisMac, let key = note.sourceKey, key.hasPrefix(thisMac),
-                        let topic = Int(key.dropFirst(thisMac.count))
-                    else { return true }
-                    return !topicIds.contains(topic)
+            var workspace: [SharedNote] = []
+            var topicOfCopy: [String: Int] = [:]
+            for note in WorkspaceCopy.loadNotes().values {
+                if let thisMac, let key = note.sourceKey, key.hasPrefix(thisMac),
+                    let topic = Int(key.dropFirst(thisMac.count)), topicIds.contains(topic)
+                {
+                    topicOfCopy[note.id] = topic
+                } else {
+                    workspace.append(note)
                 }
-                .sorted { $0.startedAt < $1.startedAt }
+            }
+            workspace.sort { $0.startedAt < $1.startedAt }
 
             guard stored != nil || !workspace.isEmpty else {
                 throw RunState.Failure(
@@ -209,6 +216,7 @@ enum HobolaCLI {
                 speakers: SpeakerDirectory.load(),
                 lines: lines,
                 workspace: workspace,
+                topicOfCopy: topicOfCopy,
                 me: WorkspaceCopy.loadMe())
         }
 

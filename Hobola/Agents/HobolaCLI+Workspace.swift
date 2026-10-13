@@ -56,10 +56,19 @@ extension HobolaCLI.Library {
         return "\(whose) in \(space?.path(to: note.folderId) ?? note.spaceName ?? "a space")"
     }
 
-    /// A workspace note's body with `@S2` written as the person's name.
+    /// A workspace note's body with `@S2` written as the person's name, and
+    /// links to other notes as their title and ID, like `"Deck plan" (W-1a2b3c4d)`.
     func resolve(_ body: String, in note: SharedNote) -> String {
         body.replacing(#/@(S\d+|U-[0-9a-f]{4})/#) { match in
             note.person(String(match.1))?.name ?? "Unknown voice"
+        }
+        .replacing(#/\[([^\]]*)\]\(/notes/([0-9a-f-]+)\)/#) { match in
+            let target = String(match.2)
+            if let linked = workspace.first(where: { $0.id == target }) {
+                return "\"\(match.1)\" (\(id(.shared(linked))))"
+            }
+            // This Mac's own notes are topics here.
+            return "\"\(match.1)\"" + (topicOfCopy[target].map { " (T\($0))" } ?? "")
         }
         .trimmingCharacters(in: .whitespacesAndNewlines)
     }
