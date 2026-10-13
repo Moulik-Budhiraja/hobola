@@ -38,7 +38,9 @@ actor TranscriptStore {
         return encoder
     }()
 
-    private let decoder: JSONDecoder = {
+    private let decoder = TranscriptStore.segmentDecoder
+
+    private nonisolated(unsafe) static let segmentDecoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let string = try decoder.singleValueContainer().decode(String.self)
@@ -74,6 +76,21 @@ actor TranscriptStore {
         return text.split(separator: "\n").compactMap { line in
             try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8))
         }
+    }
+
+    /// Every saved segment, oldest first, read straight from disk. For readers
+    /// outside the app's actors, like the `hobola` command.
+    nonisolated static func allSegments() -> [TranscriptSegment] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
+        var segments: [TranscriptSegment] = []
+        for name in names where dayFormatter.date(from: name) != nil {
+            let url = rootURL.appendingPathComponent(name).appendingPathComponent("transcript.jsonl")
+            guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
+            segments += text.split(separator: "\n").compactMap { line in
+                try? segmentDecoder.decode(TranscriptSegment.self, from: Data(line.utf8))
+            }
+        }
+        return segments.sorted { $0.start < $1.start }
     }
 
     /// Every day that has a transcript, oldest first.

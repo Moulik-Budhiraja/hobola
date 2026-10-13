@@ -8,10 +8,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
 
     private var window: NSWindow?
+    private var navigation: Navigation?
 
-    func show(_ model: AppModel) {
+    /// Shows the window, opening `route` in it if given.
+    func show(_ model: AppModel, route: Route? = nil) {
         let window = self.window ?? makeWindow(model)
         self.window = window
+        if let route { navigation?.push(route) }
         #if DEBUG
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
@@ -54,7 +57,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
 
-        let hosting = NSHostingView(rootView: MainView(model: model))
+        let navigation = Navigation()
+        self.navigation = navigation
+        let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
         window.setFrameAutosaveName("Main")
@@ -122,7 +127,7 @@ final class Navigation {
 
 struct MainView: View {
     let model: AppModel
-    @State private var navigation = Navigation()
+    let navigation: Navigation
 
     var body: some View {
         let library = model.library
