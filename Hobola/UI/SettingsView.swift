@@ -10,10 +10,53 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             SpeakerSettings(model: model)
                 .tabItem { Label("Speakers", systemImage: "mic") }
+            AccountSettings(sharing: model.sharing)
+                .tabItem { Label("Account", systemImage: "person.crop.circle") }
             AdvancedSettings(model: model)
                 .tabItem { Label("Advanced", systemImage: "text.alignleft") }
         }
         .frame(width: 640)
+    }
+}
+
+/// The notes server account notes are published with.
+private struct AccountSettings: View {
+    let sharing: Sharing
+
+    var body: some View {
+        Form {
+            Section {
+                if let me = sharing.me {
+                    LabeledContent("Signed in as") {
+                        Text(me.user.email)
+                    }
+                    LabeledContent("Spaces") {
+                        Text(me.spaces.isEmpty ? "None" : me.spaces.map(\.name).joined(separator: ", "))
+                    }
+                    HStack {
+                        Button("Open notes.proletic.co") { NSWorkspace.shared.open(NotesServer.url("/")) }
+                        Spacer()
+                        Button("Sign Out") { sharing.signOut() }
+                    }
+                } else if sharing.isSignedIn {
+                    LabeledContent("Signed in") {
+                        ProgressView().controlSize(.small)
+                    }
+                } else {
+                    LabeledContent("Notes server") {
+                        Button(sharing.isSigningIn ? "Waiting for the Browser…" : "Sign In with Google…") {
+                            sharing.signIn()
+                        }
+                    }
+                }
+                if let error = sharing.lastError {
+                    Text(error)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await sharing.sync() }
     }
 }
 

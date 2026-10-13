@@ -77,6 +77,10 @@ enum Route: Hashable {
     case review
     case note(Int)
     case person(UUID)
+    /// A space on the notes server, or one of its folders.
+    case sharedSpace(String, folder: String?)
+    /// Someone's note on the notes server.
+    case sharedNote(String)
 
     /// Where a back link goes when there's nothing to go back to.
     var parent: Route {
@@ -132,7 +136,8 @@ struct MainView: View {
         .ignoresSafeArea()
         .environment(navigation)
         #if DEBUG
-            // HOBOLA_ROUTE=people, review, note:<id> or person:<uuid> opens that page, for screenshots.
+            // HOBOLA_ROUTE=people, review, note:<id>, person:<uuid>, shared-space:<id> or
+            // shared-note:<id> opens that page, for screenshots.
             .onAppear {
                 let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"]?.split(separator: ":").map(String.init)
                 switch route?.first {
@@ -141,6 +146,8 @@ struct MainView: View {
                 case "review": navigation.select(.review)
                 case "note": route.flatMap { Int($0.last ?? "") }.map { navigation.select(.note($0)) }
                 case "person": route.flatMap { UUID(uuidString: $0.last ?? "") }.map { navigation.select(.person($0)) }
+                case "shared-space": route?.last.map { navigation.select(.sharedSpace($0, folder: nil)) }
+                case "shared-note": route?.last.map { navigation.select(.sharedNote($0)) }
                 default: break
                 }
             }
@@ -149,6 +156,11 @@ struct MainView: View {
             // [[T42]] links in notes.
             if url.scheme == "hobola", url.host == "note", let id = Int(url.lastPathComponent) {
                 navigation.push(.note(id))
+                return .handled
+            }
+            // Links between notes on the server.
+            if url.scheme == "hobola", url.host == "shared-note" {
+                navigation.push(.sharedNote(url.lastPathComponent))
                 return .handled
             }
             return .systemAction
@@ -183,6 +195,12 @@ struct MainView: View {
                 } else {
                     HomeView(model: model, library: library)
                 }
+            case .sharedSpace(let id, let folder):
+                SharedSpaceView(model: model, spaceId: id, folderId: folder)
+                    .id("\(id)/\(folder ?? "")")
+            case .sharedNote(let id):
+                SharedNoteView(model: model, noteId: id)
+                    .id(id)
             }
         }
     }
@@ -238,20 +256,32 @@ private struct Sidebar: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 24)
                 .padding(.bottom, 4)
+            ScrollView {
             VStack(spacing: 2) {
                 SidebarRow(title: "My notes", trailing: "\(library.threads.count)", selected: isSelected(.space)) {
                     icon("lock", selected: isSelected(.space))
                 } action: {
                     navigation.select(.space)
                 }
-                // Folders aren't built yet.
-                SidebarRow(title: "New folder", selected: false) {
-                    icon("folder.badge.plus", selected: false)
-                } action: {}
-                .padding(.leading, 12)
-                .disabled(true)
-                .foregroundStyle(.tertiary)
+                if let spaces = model.sharing.me?.spaces {
+                    ForEach(spaces) { space in
+                        SidebarRow(title: space.name, selected: isSelected(.sharedSpace(space.id, folder: nil))) {
+                            icon("person.2", selected: isSelected(.sharedSpace(space.id, folder: nil)))
+                        } action: {
+                            navigation.select(.sharedSpace(space.id, folder: nil))
+                        }
+                        folderRows(space, parentId: nil, depth: 1)
+                    }
+                } else if !model.sharing.isSignedIn {
+                    SidebarRow(title: "Sign In…", selected: false) {
+                        icon("person.crop.circle.badge.plus", selected: false)
+                    } action: {
+                        model.sharing.signIn()
+                    }
+                }
             }
+            }
+            .scrollIndicators(.never)
 
             Spacer(minLength: 12)
             status
@@ -280,6 +310,21 @@ private struct Sidebar: View {
         case (.people, .home), (.person, .home): return true
         default: return navigation.current == route
         }
+    }
+
+    /// A space's folders, indented under it.
+    private func folderRows(_ space: ServerSpace, parentId: String?, depth: Int) -> AnyView {
+        AnyView(
+            ForEach(space.children(of: parentId)) { folder in
+                let route = Route.sharedSpace(space.id, folder: folder.id)
+                SidebarRow(title: folder.name, selected: isSelected(route)) {
+                    icon("folder", selected: isSelected(route))
+                } action: {
+                    navigation.select(route)
+                }
+                .padding(.leading, CGFloat(depth) * 12)
+                folderRows(space, parentId: folder.id, depth: depth + 1)
+            })
     }
 
     private func icon(_ name: String, selected: Bool) -> some View {
@@ -467,6 +512,10 @@ extension Navigation {
         case .review: "To review"
         case .note(let id): library.thread(id)?.title ?? "All notes"
         case .person(let id): model.speaker(for: id)?.displayName ?? "People"
+        case .sharedSpace(let id, let folder):
+            model.sharing.space(id).map { space in folder.flatMap { f in space.folders.first { $0.id == f }?.name } ?? space.name }
+                ?? "Space"
+        case .sharedNote: "Note"
         }
     }
 }

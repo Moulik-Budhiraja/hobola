@@ -196,6 +196,19 @@ struct SpeakerEditor: View {
                 "This is me",
                 isOn: Binding(get: { speaker.isMe }, set: { model.setMe(speaker.id, $0) }))
 
+            if !speaker.isMe, !speaker.isProvisional, let members = model.sharing.me?.members {
+                let linked = members.first { $0.id == speaker.memberId }
+                Menu(linked.map { "Account: \($0.displayName)" } ?? "Link to Account…") {
+                    ForEach(model.sharing.members(matching: name.isEmpty ? speaker.displayName : name)) { member in
+                        Button(member.displayName) { model.linkMember(speaker.id, to: member.id) }
+                    }
+                    if linked != nil {
+                        Divider()
+                        Button("Unlink") { model.linkMember(speaker.id, to: nil) }
+                    }
+                }
+            }
+
             let targets = model.activeSpeakers.filter { $0.id != speaker.id && !$0.isProvisional }
             Menu("Merge into…") {
                 ForEach(targets) { target in

@@ -1,0 +1,285 @@
+import AppKit
+import Foundation
+import Observation
+
+/// Signing in to the notes server, publishing notes to spaces, and reading
+/// what others published. Published notes are sent again when they change
+/// here, and people others claimed in them are linked here too.
+@MainActor
+@Observable
+final class Sharing {
+    struct Published: Codable, Hashable {
+        let id: String
+        var spaceId: String
+        var folderId: String?
+        var contentHash: String
+    }
+
+    enum LinkAccess: String, CaseIterable {
+        case space, signedIn, `public`
+
+        var title: String {
+            switch self {
+            case .space: "People in the Space"
+            case .signedIn: "Anyone at proletic.co"
+            case .public: "Anyone with the Link"
+            }
+        }
+    }
+
+    private(set) var me: ServerMe?
+    private(set) var isSignedIn = ServerToken.load() != nil
+    private(set) var isSigningIn = false
+    /// Thread IDs to their published copies.
+    private(set) var published: [Int: Published] = [:]
+    private(set) var lastError: String?
+
+    @ObservationIgnored weak var model: AppModel?
+    @ObservationIgnored private var pendingState: String?
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var isSyncing = false
+
+    /// Tells this Mac's notes apart from the same topic numbers on another Mac.
+    let installId: String = {
+        let key = "sharingInstallId"
+        if let id = UserDefaults.standard.string(forKey: key) { return id }
+        let id = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+
+    static let fileURL = TranscriptStore.dataURL.appendingPathComponent("published.json")
+
+    init() {
+        if let data = try? Data(contentsOf: Self.fileURL),
+            let stored = try? JSONDecoder().decode([String: Published].self, from: data)
+        {
+            published = Dictionary(uniqueKeysWithValues: stored.compactMap { key, value in Int(key).map { ($0, value) } })
+        }
+    }
+
+    private var server: NotesServer? {
+        ServerToken.load().map(NotesServer.init(token:))
+    }
+
+    private func sourceKey(_ threadId: Int) -> String { "\(installId):\(threadId)" }
+
+    private func save() {
+        let stored = Dictionary(uniqueKeysWithValues: published.map { (String($0.key), $0.value) })
+        try? FileManager.default.createDirectory(
+            at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(stored).write(to: Self.fileURL, options: .atomic)
+    }
+
+    // MARK: - Signing in
+
+    /// Opens /connect in the browser. After Google sign-in it sends a token back through hobola://auth.
+    func signIn() {
+        let state = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        pendingState = state
+        isSigningIn = true
+        var components = URLComponents(url: NotesServer.url("/connect"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "name", value: Host.current().localizedName ?? "Mac"),
+        ]
+        NSWorkspace.shared.open(components.url!)
+    }
+
+    /// hobola://auth?token=…&state=…
+    func handle(_ url: URL) {
+        guard url.scheme == "hobola", url.host == "auth",
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+            let token = items.first(where: { $0.name == "token" })?.value,
+            let state = items.first(where: { $0.name == "state" })?.value,
+            state == pendingState
+        else { return }
+        pendingState = nil
+        isSigningIn = false
+        ServerToken.save(token)
+        isSignedIn = true
+        Task { await sync() }
+    }
+
+    func signOut() {
+        let server = server
+        ServerToken.delete()
+        isSignedIn = false
+        me = nil
+        Task { _ = try? await server?.send("POST", "/api/mac/signout", body: NotesServer.Empty(), as: NotesServer.Empty.self) }
+    }
+
+    // MARK: - Background sync
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.sync()
+                try? await Task.sleep(for: .seconds(120))
+            }
+        }
+    }
+
+    /// Reloads spaces and members, catches up with changes made on the web,
+    /// links people others claimed, and resends notes that changed here.
+    func sync() async {
+        guard let server, !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            me = try await server.get("/api/mac/me")
+            try await reconcile(server)
+            try await applyClaims(server)
+            await republishChanged(server)
+            lastError = nil
+        } catch NotesServer.Failure.signedOut {
+            ServerToken.delete()
+            isSignedIn = false
+            me = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Notes moved or removed on the web.
+    private func reconcile(_ server: NotesServer) async throws {
+        let refs: [PublishedRef] = try await server.get("/api/mac/notes")
+        let byKey = Dictionary(refs.map { ($0.sourceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        for (threadId, entry) in published {
+            guard let ref = byKey[sourceKey(threadId)] else {
+                published[threadId] = nil
+                continue
+            }
+            if ref.spaceId != entry.spaceId || ref.folderId != entry.folderId || ref.id != entry.id {
+                published[threadId] = Published(
+                    id: ref.id, spaceId: ref.spaceId, folderId: ref.folderId, contentHash: entry.contentHash)
+            }
+        }
+        save()
+    }
+
+    /// Someone said "That's me" in one of these notes: link that voice to them
+    /// here, unless it's already linked to someone.
+    private func applyClaims(_ server: NotesServer) async throws {
+        guard let model, !model.speakers.isEmpty else { return }
+        let claims: [ServerClaim] = try await server.get("/api/mac/claims")
+        for claim in claims where claim.sourceKey.hasPrefix("\(installId):") {
+            guard let memberId = claim.memberId, claim.handle.hasPrefix("S"),
+                let number = Int(claim.handle.dropFirst()),
+                let profile = model.speakers.values.first(where: { $0.number == number }),
+                let current = model.speaker(for: profile.id), current.memberId == nil, !current.isMe
+            else { continue }
+            model.linkMember(current.id, to: memberId)
+        }
+    }
+
+    /// Waits until speakers have loaded, or every line would go out as "Unknown".
+    private func republishChanged(_ server: NotesServer) async {
+        guard let model, !model.speakers.isEmpty else { return }
+        let library = model.library
+        for (threadId, entry) in published {
+            guard let thread = library.thread(threadId) else { continue }
+            let payload = payload(thread, spaceId: entry.spaceId, folderId: entry.folderId, model: model)
+            guard payload.contentHash != entry.contentHash else { continue }
+            if (try? await send(payload, threadId: threadId, server: server)) == nil { continue }
+        }
+    }
+
+    // MARK: - Publishing
+
+    private func payload(_ thread: Library.Thread, spaceId: String, folderId: String?, model: AppModel) -> NotePayload {
+        NotePayload(
+            thread: thread, model: model, sourceKey: sourceKey(thread.id), spaceId: spaceId, folderId: folderId,
+            publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+    }
+
+    @discardableResult
+    private func send(_ payload: NotePayload, threadId: Int, server: NotesServer) async throws -> Published {
+        struct Created: Decodable { let id: String }
+        let created: Created = try await server.send("PUT", "/api/mac/notes", body: payload)
+        let entry = Published(
+            id: created.id, spaceId: payload.spaceId, folderId: payload.folderId, contentHash: payload.contentHash)
+        published[threadId] = entry
+        save()
+        return entry
+    }
+
+    /// Publishes a note to a space, or moves it there if it's already published.
+    func publish(_ thread: Library.Thread, to spaceId: String, folderId: String?) async {
+        guard let server, let model else { return }
+        do {
+            try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func unpublish(_ thread: Library.Thread) async {
+        guard let server else { return }
+        do {
+            let key = sourceKey(thread.id).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            let _: NotesServer.Empty = try await server.send(
+                "DELETE", "/api/mac/notes?sourceKey=\(key)", body: nil as NotesServer.Empty?)
+            published[thread.id] = nil
+            save()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Copies a link to the published note, made with this access if there isn't one yet.
+    func copyLink(_ thread: Library.Thread, access: LinkAccess) async {
+        guard let server, let entry = published[thread.id] else { return }
+        struct Body: Encodable { let noteId: String; let access: String }
+        struct Link: Decodable { let url: String }
+        do {
+            let link: Link = try await server.send(
+                "POST", "/api/mac/links", body: Body(noteId: entry.id, access: access.rawValue))
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link.url, forType: .string)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func openInBrowser(_ thread: Library.Thread) {
+        guard let entry = published[thread.id] else { return }
+        NSWorkspace.shared.open(NotesServer.url("/notes/\(entry.id)"))
+    }
+
+    func space(_ id: String) -> ServerSpace? {
+        me?.spaces.first { $0.id == id }
+    }
+
+    /// "Proletic / Hobola" for a published note.
+    func location(of thread: Library.Thread) -> String? {
+        guard let entry = published[thread.id], let space = space(entry.spaceId) else { return nil }
+        return space.path(to: entry.folderId)
+    }
+
+    // MARK: - Reading
+
+    func notes(inSpace spaceId: String) async throws -> [SharedNoteSummary] {
+        guard let server else { throw NotesServer.Failure.signedOut }
+        return try await server.get("/api/mac/spaces/\(spaceId)/notes")
+    }
+
+    func note(_ id: String) async throws -> SharedNote {
+        guard let server else { throw NotesServer.Failure.signedOut }
+        return try await server.get("/api/mac/notes/\(id)")
+    }
+
+    /// Members to link a voice to, the ones whose names match what it's called here first.
+    func members(matching name: String) -> [ServerUser] {
+        let members = me?.members ?? []
+        let words = Set(name.lowercased().split(separator: " ").map(String.init))
+        func score(_ member: ServerUser) -> Int {
+            let memberWords = member.displayName.lowercased().split(separator: " ").map(String.init)
+            if memberWords.first.map(words.contains) == true { return 2 }
+            return memberWords.contains(where: { word in words.contains { $0.hasPrefix(word) || word.hasPrefix($0) } }) ? 1 : 0
+        }
+        return members.sorted { (score($0), $1.displayName) > (score($1), $0.displayName) }
+    }
+}

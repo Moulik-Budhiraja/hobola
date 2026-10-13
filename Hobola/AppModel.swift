@@ -56,6 +56,8 @@ final class AppModel {
     private var segmenterTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     private let clips = ClipPlayer()
+    /// The notes server: signing in, spaces and published notes.
+    let sharing = Sharing()
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isReconciling = false
@@ -74,6 +76,7 @@ final class AppModel {
                 self?.minute = Date()
             }
         }
+        sharing.model = self
         Task { await start() }
     }
 
@@ -183,6 +186,7 @@ final class AppModel {
         }
         segments = all.sorted { $0.start < $1.start }
         await reloadNotes()
+        sharing.start()
 
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             status = .needsMicrophoneAccess
@@ -319,6 +323,11 @@ final class AppModel {
 
     func merge(_ sourceId: UUID, into destinationId: UUID) {
         Task { await registry?.merge(sourceId, into: destinationId) }
+    }
+
+    /// Links a voice to a notes server account, or unlinks it with nil.
+    func linkMember(_ id: UUID, to memberId: String?) {
+        Task { await registry?.linkMember(id, to: memberId) }
     }
 
     /// Matches every line with no speaker or a provisional one against the

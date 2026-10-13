@@ -1,0 +1,236 @@
+import Foundation
+import Security
+
+/// The notes server at notes.proletic.co: its JSON API for the Mac app and
+/// what it sends back. `HOBOLA_SERVER` points a test run at another server.
+struct NotesServer {
+    static let baseURL: URL = {
+        if let override = ProcessInfo.processInfo.environment["HOBOLA_SERVER"], let url = URL(string: override) {
+            return url
+        }
+        return URL(string: "https://notes.proletic.co")!
+    }()
+
+    let token: String
+
+    enum Failure: LocalizedError {
+        case signedOut
+        case server(status: Int, message: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .signedOut: "Signed out of the notes server"
+            case .server(_, let message): message
+            }
+        }
+    }
+
+    static func url(_ path: String) -> URL {
+        URL(string: path, relativeTo: baseURL)!.absoluteURL
+    }
+
+    func get<Response: Decodable>(_ path: String, as type: Response.Type = Response.self) async throws -> Response {
+        try await send("GET", path, body: nil as Empty?)
+    }
+
+    func send<Body: Encodable, Response: Decodable>(
+        _ method: String, _ path: String, body: Body?, as type: Response.Type = Response.self
+    ) async throws -> Response {
+        var request = URLRequest(url: Self.url(path))
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw Failure.signedOut }
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "Server error \(status)"
+            throw Failure.server(status: status, message: message)
+        }
+        return try Self.decoder.decode(Response.self, from: data)
+    }
+
+    struct Empty: Codable {}
+    private struct ErrorBody: Decodable { let error: String }
+
+    /// The server writes dates as ISO 8601, with or without milliseconds.
+    static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            if let date = withFraction.date(from: text) ?? plain.date(from: text) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Bad date \(text)"))
+        }
+        return decoder
+    }()
+
+    static func iso(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+}
+
+// MARK: - What the server sends
+
+struct ServerUser: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String?
+    let email: String
+    let image: String?
+
+    var displayName: String { name ?? email }
+}
+
+struct ServerFolder: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let parentId: String?
+}
+
+struct ServerSpace: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let role: String
+    let folders: [ServerFolder]
+
+    func children(of parentId: String?) -> [ServerFolder] {
+        folders.filter { $0.parentId == parentId }
+    }
+
+    /// "Proletic / Hobola / Design".
+    func path(to folderId: String?) -> String {
+        var names: [String] = []
+        var next = folderId
+        while let id = next, let folder = folders.first(where: { $0.id == id }), names.count < 64 {
+            names.insert(folder.name, at: 0)
+            next = folder.parentId
+        }
+        return ([name] + names).joined(separator: " / ")
+    }
+}
+
+struct ServerMe: Codable {
+    let user: ServerUser
+    let spaces: [ServerSpace]
+    let members: [ServerUser]
+}
+
+struct PublishedRef: Codable {
+    let id: String
+    let sourceKey: String
+    let spaceId: String
+    let folderId: String?
+}
+
+struct ServerClaim: Codable {
+    let sourceKey: String
+    let handle: String
+    let memberId: String?
+}
+
+/// A note in a space, as lists show it.
+struct SharedNoteSummary: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    let spaceId: String
+    let folderId: String?
+    let ownerId: String
+    let ownerName: String?
+    let startedAt: Date
+    let durationSeconds: Int
+    let people: [String]
+}
+
+/// A note someone published, read from the server.
+struct SharedNote: Codable, Hashable {
+    struct Line: Codable, Hashable {
+        let speaker: String?
+        let start: Date
+        let text: String
+        let aside: Bool
+    }
+
+    struct Conversation: Codable, Hashable {
+        let start: Date
+        let end: Date
+        let lines: [Line]
+    }
+
+    struct Person: Codable, Hashable {
+        let handle: String
+        let name: String
+        let label: String
+        let isOwner: Bool
+        let memberId: String?
+    }
+
+    let id: String
+    let title: String
+    let body: String
+    let ownerId: String
+    let ownerName: String
+    let spaceId: String
+    let spaceName: String
+    let folderId: String?
+    let startedAt: Date
+    let durationSeconds: Int
+    let transcript: [Conversation]
+    let people: [Person]
+
+    func person(_ handle: String?) -> Person? {
+        people.first { $0.handle == handle }
+    }
+}
+
+// MARK: - Keychain
+
+/// The Mac's server token, in the login keychain.
+enum ServerToken {
+    private static let service = "dev.moulik.hobola.notes-server"
+    private static let account = NotesServer.baseURL.host ?? "notes"
+
+    static func load() -> String? {
+        #if DEBUG
+            // Test runs against a local server, without touching the keychain.
+            if let token = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"] { return token }
+        #endif
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ token: String) {
+        delete()
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    static func delete() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}

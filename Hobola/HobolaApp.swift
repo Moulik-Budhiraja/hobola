@@ -71,6 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// hobola://auth hands back the notes server token after signing in.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { model.sharing.handle(url) }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainWindowController.shared.show(model)
         return false

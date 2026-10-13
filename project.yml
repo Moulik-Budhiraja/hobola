@@ -35,6 +35,9 @@ targets:
         CFBundleDisplayName: Hobola
         LSUIElement: true
         NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.moulik.hobola
+            CFBundleURLSchemes: [hobola]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola

@@ -27,7 +27,12 @@ struct NoteView: View {
                 .padding(.top, 12)
 
                 if let note = part?.note {
-                    NoteMarkdown(model: model, library: library, markdown: Self.withoutLeadLink(note.body))
+                    NoteMarkdown(markdown: Self.withoutLeadLink(note.body)) { text in
+                        // [[T42]] → a link to that note.
+                        model.resolvingHandles(text) { id, title in
+                            "[\(title)](hobola://note/\(library.threadIdByTopic[id] ?? id))"
+                        }
+                    }
                         .padding(.top, 40)
                 }
             }
@@ -100,10 +105,21 @@ private struct ShareMenu: View {
             Button("Share…") { if let view = anchor.view { document.share(from: view) } }
             Divider()
             Toggle("Include Transcript", isOn: $includesTranscript)
+            if !thread.isUnsorted {
+                Divider()
+                spaceItems
+            }
         } label: {
-            Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                if let location = sharing.location(of: thread) {
+                    Text(location)
+                        .font(Theme.body)
+                        .lineLimit(1)
+                }
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13))
+            }
+            .foregroundStyle(.secondary)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -121,6 +137,34 @@ private struct ShareMenu: View {
             }
             .hidden()
         }
+    }
+
+    private var sharing: Sharing { model.sharing }
+
+    /// Publishing to a space, and links to the published copy.
+    @ViewBuilder
+    private var spaceItems: some View {
+        if !sharing.isSignedIn {
+            Button("Sign In to Share in Spaces…") { sharing.signIn() }
+        } else if sharing.published[thread.id] != nil {
+            Menu("Copy Link") {
+                ForEach(Sharing.LinkAccess.allCases, id: \.self) { access in
+                    Button(access.title) { Task { await sharing.copyLink(thread, access: access) } }
+                }
+            }
+            Button("Open in Browser") { sharing.openInBrowser(thread) }
+            Menu("Move To") { SpaceMenu(spaces: sharing.me?.spaces ?? []) { publish(to: $0, folderId: $1) } }
+            Button("Remove from Space") { Task { await sharing.unpublish(thread) } }
+        } else if let spaces = sharing.me?.spaces, !spaces.isEmpty {
+            Menu("Add to Space") { SpaceMenu(spaces: spaces) { publish(to: $0, folderId: $1) } }
+        } else {
+            Button("New Space…") { NSWorkspace.shared.open(NotesServer.url("/")) }
+        }
+    }
+
+    private func publish(to spaceId: String, folderId: String?) {
+        let thread = thread
+        Task { await sharing.publish(thread, to: spaceId, folderId: folderId) }
     }
 
     /// Built when used, since the transcript can be long.
@@ -144,6 +188,46 @@ private struct ShareMenu: View {
 
         func updateNSView(_ view: NSView, context: Context) {
             anchor.view = view
+        }
+    }
+}
+
+/// Every space, with its folders as submenus.
+private struct SpaceMenu: View {
+    let spaces: [ServerSpace]
+    let choose: (_ spaceId: String, _ folderId: String?) -> Void
+
+    var body: some View {
+        ForEach(spaces) { space in
+            if space.folders.isEmpty {
+                Button(space.name) { choose(space.id, nil) }
+            } else {
+                Menu(space.name) {
+                    Button(space.name) { choose(space.id, nil) }
+                    Divider()
+                    FolderItems(space: space, parentId: nil, choose: choose)
+                }
+            }
+        }
+    }
+
+    private struct FolderItems: View {
+        let space: ServerSpace
+        let parentId: String?
+        let choose: (_ spaceId: String, _ folderId: String?) -> Void
+
+        var body: some View {
+            ForEach(space.children(of: parentId)) { folder in
+                if space.children(of: folder.id).isEmpty {
+                    Button(folder.name) { choose(space.id, folder.id) }
+                } else {
+                    Menu(folder.name) {
+                        Button(folder.name) { choose(space.id, folder.id) }
+                        Divider()
+                        AnyView(FolderItems(space: space, parentId: folder.id, choose: choose))
+                    }
+                }
+            }
         }
     }
 }
@@ -219,13 +303,12 @@ private struct AvatarStack: View {
 }
 
 /// A note's markdown: headings, `-` bullets (nested by indent) and
-/// paragraphs. `@S2` handles show as the person's current name and `[[T42]]`
-/// links as the linked note's title. It is one text view, so a selection can
-/// run across the whole note.
+/// paragraphs. `resolve` writes out handles like `@S2` and `[[T42]]` before
+/// each line's inline Markdown is parsed. It is one text view, so a selection
+/// can run across the whole note.
 struct NoteMarkdown: View {
-    let model: AppModel
-    let library: Library
     let markdown: String
+    let resolve: (String) -> String
 
     @Environment(\.openURL) private var openURL
 
@@ -299,10 +382,7 @@ struct NoteMarkdown: View {
 
     /// Inline markdown (bold, italic, code, links) in the given font.
     private func inline(_ text: String, font: NSFont, style: NSParagraphStyle) -> NSAttributedString {
-        // [[T42]] → a link to that note.
-        let text = model.resolvingHandles(text) { id, title in
-            "[\(title)](hobola://note/\(library.threadIdByTopic[id] ?? id))"
-        }
+        let text = resolve(text)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
 

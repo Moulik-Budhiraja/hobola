@@ -16,6 +16,8 @@ struct SpeakerProfile: Codable, Identifiable, Hashable {
     /// Set when this speaker was merged into another. Old transcript lines
     /// still point at this id, so the profile stays as a redirect.
     var mergedInto: UUID?
+    /// The notes server account this voice belongs to, once linked.
+    var memberId: String?
 
     var isProvisional: Bool { number == nil }
 
@@ -255,6 +257,11 @@ actor SpeakerRegistry {
         save()
     }
 
+    func linkMember(_ id: UUID, to memberId: String?) {
+        profiles[id]?.memberId = memberId
+        save()
+    }
+
     /// Folds `sourceId` into `destinationId`. The source stays as a redirect so
     /// transcript lines that point at it show the destination speaker.
     func merge(_ sourceId: UUID, into destinationId: UUID) {
@@ -275,6 +282,7 @@ actor SpeakerRegistry {
         destination.lastSeen = max(destination.lastSeen, source.lastSeen)
         destination.name = destination.name ?? source.name
         destination.isMe = destination.isMe || source.isMe
+        destination.memberId = destination.memberId ?? source.memberId
         profiles[destinationId] = destination
 
         // Anything already redirected to the source now goes to the destination.

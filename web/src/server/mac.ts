@@ -13,7 +13,7 @@ import { newToken } from "~/server/library";
 // The Mac app calls plain JSON routes under /api/mac with a bearer token it
 // got from /connect. Tokens are stored hashed.
 
-const hash = (token: string) =>
+export const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 
 export async function createDevice(userId: string, name: string) {
@@ -21,7 +21,7 @@ export async function createDevice(userId: string, name: string) {
   await db.insert(devices).values({
     userId,
     name: name.slice(0, 120) || "Mac",
-    tokenHash: hash(token),
+    tokenHash: tokenHash(token),
   });
   return token;
 }
@@ -41,7 +41,9 @@ async function authenticate(request: Request): Promise<MacUser | null> {
     .select({ device: devices, user: users })
     .from(devices)
     .innerJoin(users, eq(users.id, devices.userId))
-    .where(and(eq(devices.tokenHash, hash(token)), isNull(devices.revokedAt)));
+    .where(
+      and(eq(devices.tokenHash, tokenHash(token)), isNull(devices.revokedAt)),
+    );
   if (!row) return null;
   // At most one write a minute per device.
   const last = row.device.lastUsedAt?.getTime() ?? 0;
