@@ -6,6 +6,7 @@ import { Newsreader } from "next/font/google";
 import { TRPCReactProvider } from "~/trpc/react";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.AUTH_URL ?? "http://localhost:3000"),
   title: { default: "Hobola", template: "%s · Hobola" },
 };
 

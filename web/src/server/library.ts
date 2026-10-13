@@ -749,3 +749,26 @@ export async function openLink(token: string, userId: string | null) {
     access: link.access,
   };
 }
+
+/**
+ * What a link's preview card shows to anyone, signed in or not: the title,
+ * when and who, and the note itself only when the link is public.
+ */
+export async function linkPreview(token: string) {
+  const [link] = await db
+    .select({ noteId: shareLinks.noteId, access: shareLinks.access })
+    .from(shareLinks)
+    .where(and(eq(shareLinks.id, token), isNull(shareLinks.revokedAt)));
+  if (!link) return null;
+  const note = await noteDetail(link.noteId);
+  if (!note) return null;
+  return {
+    access: link.access,
+    title: note.title,
+    body: link.access === "public" ? note.body : null,
+    startedAt: note.startedAt,
+    durationSeconds: note.durationSeconds,
+    ownerName: note.ownerName,
+    people: note.people,
+  };
+}
