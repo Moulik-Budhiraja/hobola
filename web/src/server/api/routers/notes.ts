@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -7,14 +7,46 @@ import {
   canRead,
   fail,
   linkFor,
+  myNotes,
   noteDetail,
-  requireFolderIn,
+  notesIn,
+  recentNotes,
+  requireFolderVisible,
   requireOwnNote,
   requireRole,
   setClaim,
 } from "~/server/library";
 
+/** Which notes a list shows. */
+const scope = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("recent") }),
+  z.object({ kind: z.literal("mine") }),
+  z.object({
+    kind: z.literal("folder"),
+    spaceId: z.string(),
+    folderId: z.string().nullable(),
+  }),
+]);
+
+export type NoteScope = z.infer<typeof scope>;
+
 export const notesRouter = createTRPCRouter({
+  list: protectedProcedure.input(scope).query(({ ctx, input }) => {
+    const userId = ctx.session.user.id;
+    if (input.kind === "recent") return recentNotes(userId);
+    if (input.kind === "mine") return myNotes(userId);
+    return notesIn(userId, input.spaceId, input.folderId);
+  }),
+
+  /** How many notes are in the viewer's My notes. */
+  count: protectedProcedure.query(async ({ ctx }) => {
+    const [row] = await ctx.db
+      .select({ count: count() })
+      .from(notes)
+      .where(eq(notes.ownerId, ctx.session.user.id));
+    return row?.count ?? 0;
+  }),
+
   get: protectedProcedure
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
@@ -40,8 +72,13 @@ export const notesRouter = createTRPCRouter({
       await requireOwnNote(ctx.session.user.id, input.id);
       if (input.spaceId) {
         await requireRole(ctx.session.user.id, input.spaceId);
-        if (input.folderId)
-          await requireFolderIn(input.spaceId, input.folderId);
+        if (input.folderId) {
+          await requireFolderVisible(
+            ctx.session.user.id,
+            input.spaceId,
+            input.folderId,
+          );
+        }
       }
       await ctx.db
         .update(notes)
@@ -68,6 +105,7 @@ export const notesRouter = createTRPCRouter({
         .select({
           id: shareLinks.id,
           access: shareLinks.access,
+          transcript: shareLinks.transcript,
           createdAt: shareLinks.createdAt,
           revokedAt: shareLinks.revokedAt,
         })
@@ -81,10 +119,16 @@ export const notesRouter = createTRPCRouter({
       z.object({
         id: z.string(),
         access: z.enum(["public", "signedIn", "space"]),
+        transcript: z.boolean(),
       }),
     )
     .mutation(async ({ ctx, input }) => ({
-      token: await linkFor(ctx.session.user.id, input.id, input.access),
+      token: await linkFor(
+        ctx.session.user.id,
+        input.id,
+        input.access,
+        input.transcript,
+      ),
     })),
 
   revokeLink: protectedProcedure

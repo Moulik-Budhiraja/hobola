@@ -22,7 +22,7 @@ final class Sharing {
 
         var title: String {
             switch self {
-            case .space: "People in the Space"
+            case .space: "People Who Can See It"
             case .signedIn: "Anyone at proletic.co"
             case .public: "Anyone with the Link"
             }
@@ -227,13 +227,14 @@ final class Sharing {
     }
 
     /// Copies a link to the note, made with this access if there isn't one yet.
-    func copyLink(_ thread: Library.Thread, access: LinkAccess) async {
+    func copyLink(_ thread: Library.Thread, access: LinkAccess, transcript: Bool) async {
         guard let server, let entry = try? await synced(thread, server: server) else { return }
-        struct Body: Encodable { let noteId: String; let access: String }
+        struct Body: Encodable { let noteId: String; let access: String; let transcript: Bool }
         struct Link: Decodable { let url: String }
         do {
             let link: Link = try await server.send(
-                "POST", "/api/mac/links", body: Body(noteId: entry.id, access: access.rawValue))
+                "POST", "/api/mac/links",
+                body: Body(noteId: entry.id, access: access.rawValue, transcript: transcript))
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(link.url, forType: .string)
         } catch {

@@ -20,8 +20,13 @@ struct SharedSpaceView: View {
         let people = Set(shown.flatMap(\.people)).count
         Page(centered: true) {
             VStack(spacing: 8) {
-                Image(systemName: folder == nil ? "person.2" : "folder")
-                    .font(.system(size: 13, weight: .semibold))
+                Group {
+                    if let folder {
+                        FolderSymbol(restricted: folder.restricted == true, weight: .semibold)
+                    } else {
+                        Image(systemName: "person.2").font(.system(size: 13, weight: .semibold))
+                    }
+                }
                     .frame(width: 32, height: 32)
                     .background(Theme.fill, in: RoundedRectangle(cornerRadius: 8))
                 if let folder, let space {
@@ -54,7 +59,7 @@ struct SharedSpaceView: View {
                         .foregroundStyle(.secondary)
                         .padding(.bottom, 4)
                     ForEach(folders) { child in
-                        FolderRow(name: child.name) {
+                        FolderRow(name: child.name, restricted: child.restricted == true) {
                             navigation.push(.sharedSpace(spaceId, folder: child.id))
                         }
                     }
@@ -85,6 +90,7 @@ struct SharedSpaceView: View {
 
 private struct FolderRow: View {
     let name: String
+    let restricted: Bool
     let action: () -> Void
 
     @State private var isHovering = false
@@ -92,8 +98,7 @@ private struct FolderRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: "folder")
-                    .font(.system(size: 13))
+                FolderSymbol(restricted: restricted)
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
                     .background(Theme.fill, in: Circle())
@@ -363,5 +368,23 @@ private struct SharedTranscript: View {
             }
         }
         return runs
+    }
+}
+
+/// A folder, with a small lock when only some of its space can see it.
+struct FolderSymbol: View {
+    let restricted: Bool
+    var weight: Font.Weight = .regular
+
+    var body: some View {
+        Image(systemName: "folder")
+            .font(.system(size: 13, weight: weight))
+            .overlay(alignment: .bottomTrailing) {
+                if restricted {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .offset(x: 4, y: 3)
+                }
+            }
     }
 }

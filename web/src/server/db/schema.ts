@@ -146,7 +146,12 @@ export const spaceInvites = createTable(
   ],
 );
 
-/** Folders nest to any depth. A folder with no parent is at the top of its space. */
+/**
+ * Folders nest to any depth. A folder with no parent is at the top of its
+ * space. Everyone in the space sees a folder unless it's restricted, when
+ * only its `folder_member`s do. A restricted folder hides everything inside
+ * it, subfolders included, from everyone else.
+ */
 export const folders = createTable(
   "folder",
   (d) => ({
@@ -159,12 +164,32 @@ export const folders = createTable(
       .text()
       .references((): AnySQLiteColumn => folders.id, { onDelete: "cascade" }),
     name: d.text().notNull(),
+    restricted: d.integer({ mode: "boolean" }).notNull().default(false),
     createdAt: d
       .integer({ mode: "timestamp" })
       .notNull()
       .$defaultFn(() => new Date()),
   }),
   (t) => [index("folder_space_idx").on(t.spaceId)],
+);
+
+/** Who can see a restricted folder. */
+export const folderMembers = createTable(
+  "folder_member",
+  (d) => ({
+    folderId: d
+      .text()
+      .notNull()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    userId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.folderId, t.userId] }),
+    index("folder_member_user_idx").on(t.userId),
+  ],
 );
 
 // MARK: - Notes
@@ -266,6 +291,8 @@ export const shareLinks = createTable(
       .notNull()
       .references(() => notes.id, { onDelete: "cascade" }),
     access: d.text().$type<LinkAccess>().notNull(),
+    /** Whether the link shows the transcript, or only the note. */
+    transcript: d.integer({ mode: "boolean" }).notNull().default(true),
     createdById: d
       .text()
       .notNull()

@@ -77,6 +77,7 @@ private struct GeneralSettings: View {
                 TextField("Your name", text: $name, prompt: Text("Me"))
                     .onSubmit(saveName)
                     .disabled(model.owner == nil)
+                MicrophonePicker(model: model)
                 Toggle(
                     "Launch at login",
                     isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))

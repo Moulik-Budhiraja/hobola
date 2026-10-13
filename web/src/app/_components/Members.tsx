@@ -1,153 +1,367 @@
 "use client";
 
+import { ChevronDown, LogOut, UserMinus, Users } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { api } from "~/trpc/react";
 
 import { initial } from "./format";
+import { Page } from "./Page";
+import {
+  Icon,
+  MenuItem,
+  MenuSeparator,
+  nameHue,
+  PageHeader,
+  plural,
+  Popover,
+} from "./ui";
+import { useViewer } from "./Viewer";
 
 /** Who is in a space. Owners invite by email and manage roles. */
-export function Members({
-  spaceId,
-  viewerId,
-  isOwner,
-}: {
-  spaceId: string;
-  viewerId: string;
-  isOwner: boolean;
-}) {
+export function MembersView({ spaceId }: { spaceId: string }) {
+  const [spaces] = api.spaces.list.useSuspenseQuery();
+  const space = spaces.find((s) => s.id === spaceId);
+  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
+  if (!space) {
+    return (
+      <Page>
+        <p className="text-text-2 pt-12 text-center">
+          This space doesn&apos;t exist, or you&apos;re not in it.
+        </p>
+      </Page>
+    );
+  }
+  const count = members.joined.length;
+  return (
+    <Page>
+      <PageHeader
+        icon={Users}
+        path={
+          <Link href={`/spaces/${spaceId}`} className="hover:underline">
+            {space.name}
+          </Link>
+        }
+        title="Members"
+        meta={[{ icon: Users, text: plural(count, "person", "people") }]}
+      />
+      <div className="mt-12">
+        <Members spaceId={spaceId} isOwner={space.role === "owner"} />
+      </div>
+    </Page>
+  );
+}
+
+type MembersData = {
+  joined: {
+    id: string;
+    name: string | null;
+    email: string;
+    image: string | null;
+    role: "owner" | "member";
+  }[];
+  invited: string[];
+};
+
+function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const router = useRouter();
+  const viewer = useViewer();
   const utils = api.useUtils();
-  const members = api.spaces.members.useQuery({ id: spaceId });
+  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   const people = api.spaces.people.useQuery(undefined, { enabled: isOwner });
   const [email, setEmail] = useState("");
-  const refresh = () => utils.spaces.members.invalidate({ id: spaceId });
+
+  /** Shows a change to the list straight away, and puts it back if it fails. */
+  const optimistic = <Input,>(
+    change: (data: MembersData, input: Input) => MembersData,
+  ) => ({
+    onMutate: async (input: Input) => {
+      await utils.spaces.members.cancel({ id: spaceId });
+      const previous = utils.spaces.members.getData({ id: spaceId });
+      if (previous) {
+        utils.spaces.members.setData({ id: spaceId }, change(previous, input));
+      }
+      return { previous };
+    },
+    onError: (
+      _error: unknown,
+      _input: Input,
+      context?: { previous?: MembersData },
+    ) => {
+      if (context?.previous) {
+        utils.spaces.members.setData({ id: spaceId }, context.previous);
+      }
+    },
+    onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
+  });
+
   const invite = api.spaces.invite.useMutation({
-    onSuccess: async () => {
-      setEmail("");
-      await refresh();
-    },
+    onSuccess: () => setEmail(""),
+    onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
   });
-  const cancel = api.spaces.cancelInvite.useMutation({ onSuccess: refresh });
-  const setRole = api.spaces.setRole.useMutation({ onSuccess: refresh });
+  const cancel = api.spaces.cancelInvite.useMutation(
+    optimistic((data, input: { email: string }) => ({
+      ...data,
+      invited: data.invited.filter((e) => e !== input.email),
+    })),
+  );
+  const setRole = api.spaces.setRole.useMutation(
+    optimistic((data, input: { userId: string; role: "owner" | "member" }) => ({
+      ...data,
+      joined: data.joined.map((m) =>
+        m.id === input.userId ? { ...m, role: input.role } : m,
+      ),
+    })),
+  );
   const remove = api.spaces.removeMember.useMutation({
-    onSuccess: async (_data, input) => {
-      if (input.userId === viewerId) {
+    ...optimistic((data, input: { userId: string }) => ({
+      ...data,
+      joined: data.joined.filter((m) => m.id !== input.userId),
+    })),
+    onSuccess: (_data, input) => {
+      if (input.userId === viewer.id) {
+        void utils.spaces.list.invalidate();
         router.push("/");
-        router.refresh();
-      } else await refresh();
+      }
     },
   });
-  const joined = members.data?.joined ?? [];
+
+  const joined = members.joined;
   const suggestions = (people.data ?? []).filter(
     (p) => !joined.some((j) => j.id === p.id),
   );
+  const error = invite.error ?? remove.error ?? setRole.error;
 
   return (
     <div className="flex flex-col gap-6">
       {isOwner && (
         <form
-          className="flex gap-2"
+          className="flex gap-2 px-2"
           onSubmit={(e) => {
             e.preventDefault();
             if (email.trim())
               invite.mutate({ id: spaceId, email: email.trim() });
           }}
         >
-          <input
-            list="people"
-            type="email"
+          <InviteField
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@proletic.co"
-            className="border-line bg-bg min-w-0 flex-1 rounded-md border px-2 py-1.5"
+            onChange={setEmail}
+            suggestions={suggestions}
+            onPick={(picked) => invite.mutate({ id: spaceId, email: picked })}
           />
-          <datalist id="people">
-            {suggestions.map((p) => (
-              <option key={p.id} value={p.email}>
-                {p.name}
-              </option>
-            ))}
-          </datalist>
           <button
-            className="bg-accent rounded-md px-3 py-1.5 font-medium text-white disabled:opacity-50"
-            disabled={invite.isPending}
+            className="bg-accent h-8 rounded-md px-3 font-medium text-white disabled:opacity-50"
+            disabled={invite.isPending || !email.trim()}
           >
             Invite
           </button>
         </form>
       )}
-      {invite.error && <p className="text-danger">{invite.error.message}</p>}
-      <ul>
-        {joined.map((member) => (
-          <li
-            key={member.id}
-            className="border-line flex items-center gap-3 border-b py-2.5 last:border-b-0"
-          >
-            <span className="bg-fill flex size-7 items-center justify-center rounded-full text-[12px] font-semibold">
-              {initial(member.name ?? member.email)}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">
-                {member.name ?? member.email}
-              </span>
-              <span className="text-text-2 block truncate">{member.email}</span>
-            </span>
-            {isOwner && member.id !== viewerId ? (
-              <select
-                value={member.role}
-                onChange={(e) =>
-                  setRole.mutate({
-                    id: spaceId,
-                    userId: member.id,
-                    role: e.target.value as "owner" | "member",
-                  })
-                }
-                className="text-text-2 bg-transparent"
+      {error && <p className="text-danger px-2">{error.message}</p>}
+      <ul className="flex flex-col gap-1">
+        {joined.map((member) => {
+          const name = member.name ?? member.email;
+          const isViewer = member.id === viewer.id;
+          const role = member.role === "owner" ? "Owner" : "Member";
+          return (
+            <li
+              key={member.id}
+              className="flex h-[52px] items-center gap-3 rounded-lg px-2"
+            >
+              <span
+                className="flex size-8 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold text-white"
+                style={{ background: nameHue(name) }}
               >
-                <option value="member">Member</option>
-                <option value="owner">Owner</option>
-              </select>
-            ) : (
-              <span className="text-text-2">
-                {member.role === "owner" ? "Owner" : "Member"}
+                {initial(name)}
               </span>
-            )}
-            {(isOwner || member.id === viewerId) && (
-              <button
-                className="text-text-2 hover:text-danger"
-                onClick={() =>
-                  remove.mutate({ id: spaceId, userId: member.id })
-                }
-              >
-                {member.id === viewerId ? "Leave" : "Remove"}
-              </button>
-            )}
-          </li>
-        ))}
-        {(members.data?.invited ?? []).map((invited) => (
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold">
+                  {name}
+                  {isViewer && <span className="text-text-2"> (you)</span>}
+                </span>
+                <span className="text-text-2 block truncate text-[12px]">
+                  {member.email}
+                </span>
+              </span>
+              {isOwner || isViewer ? (
+                <Popover
+                  width={200}
+                  trigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      onClick={toggle}
+                      className={`text-text-2 hover:text-text flex h-7 items-center gap-1 rounded-md px-2 ${open ? "bg-fill" : "hover:bg-fill"}`}
+                    >
+                      {role}
+                      <Icon icon={ChevronDown} size={12} />
+                    </button>
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      {isOwner && !isViewer && (
+                        <>
+                          {(["owner", "member"] as const).map((value) => (
+                            <MenuItem
+                              key={value}
+                              checked={member.role === value}
+                              onClick={() => {
+                                close();
+                                setRole.mutate({
+                                  id: spaceId,
+                                  userId: member.id,
+                                  role: value,
+                                });
+                              }}
+                            >
+                              {value === "owner" ? "Owner" : "Member"}
+                            </MenuItem>
+                          ))}
+                          <MenuSeparator />
+                        </>
+                      )}
+                      <MenuItem
+                        icon={isViewer ? LogOut : UserMinus}
+                        danger
+                        onClick={() => {
+                          close();
+                          if (
+                            !isViewer ||
+                            confirm(
+                              "Leave this space? You'll need an invite to come back.",
+                            )
+                          ) {
+                            remove.mutate({ id: spaceId, userId: member.id });
+                          }
+                        }}
+                      >
+                        {isViewer ? "Leave Space" : "Remove from Space"}
+                      </MenuItem>
+                    </>
+                  )}
+                </Popover>
+              ) : (
+                <span className="text-text-2 px-2">{role}</span>
+              )}
+            </li>
+          );
+        })}
+        {members.invited.map((invited) => (
           <li
             key={invited}
-            className="border-line flex items-center gap-3 border-b py-2.5 last:border-b-0"
+            className="flex h-[52px] items-center gap-3 rounded-lg px-2"
           >
-            <span className="border-line flex size-7 items-center justify-center rounded-full border text-[12px]">
+            <span className="border-line text-text-2 flex size-8 shrink-0 items-center justify-center rounded-full border text-[13px]">
               {initial(invited)}
             </span>
-            <span className="min-w-0 flex-1 truncate">{invited}</span>
-            <span className="text-text-2">Invited</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-semibold">{invited}</span>
+              <span className="text-text-2 block text-[12px]">
+                Invited, hasn&apos;t signed in yet
+              </span>
+            </span>
             {isOwner && (
               <button
-                className="text-text-2 hover:text-danger"
+                type="button"
+                className="text-text-2 hover:text-danger hover:bg-fill h-7 rounded-md px-2"
                 onClick={() => cancel.mutate({ id: spaceId, email: invited })}
               >
-                Cancel
+                Cancel Invite
               </button>
             )}
           </li>
         ))}
       </ul>
-      {remove.error && <p className="text-danger">{remove.error.message}</p>}
+    </div>
+  );
+}
+
+/**
+ * An email field that suggests people who have signed in but aren't in the
+ * space yet, in a menu under it.
+ */
+function InviteField({
+  value,
+  onChange,
+  suggestions,
+  onPick,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  suggestions: { id: string; name: string | null; email: string }[];
+  onPick: (email: string) => void;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [active, setActive] = useState(0);
+  const words = value.toLowerCase().trim();
+  const matches = suggestions
+    .filter(
+      (p) =>
+        words === "" ||
+        p.email.toLowerCase().includes(words) ||
+        (p.name ?? "").toLowerCase().includes(words),
+    )
+    .slice(0, 6);
+  const open = focused && matches.length > 0;
+  return (
+    <div className="relative min-w-0 flex-1">
+      <input
+        type="email"
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setActive(0);
+        }}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(e) => {
+          if (!open) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((a) => Math.min(a + 1, matches.length - 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((a) => Math.max(a - 1, 0));
+          } else if (e.key === "Enter" && matches[active]) {
+            e.preventDefault();
+            onPick(matches[active].email);
+          } else if (e.key === "Escape") {
+            setFocused(false);
+          }
+        }}
+        placeholder="name@proletic.co"
+        className="bg-fill focus:ring-accent h-8 w-full rounded-md px-2.5 outline-none focus:ring-2"
+      />
+      {open && (
+        <div className="border-line bg-menu absolute top-[calc(100%+4px)] right-0 left-0 z-30 rounded-[10px] border p-1 shadow-[0_8px_30px_rgb(0_0_0/0.18)]">
+          {matches.map((person, index) => (
+            <button
+              key={person.id}
+              type="button"
+              // Picks before the field loses focus and closes the menu.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onPick(person.email);
+              }}
+              onMouseEnter={() => setActive(index)}
+              className={`flex h-9 w-full items-center gap-2.5 rounded-md px-2 text-left ${index === active ? "bg-fill" : ""}`}
+            >
+              <span
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                style={{ background: nameHue(person.name ?? person.email) }}
+              >
+                {initial(person.name ?? person.email)}
+              </span>
+              <span className="min-w-0 flex-1 truncate">
+                {person.name ?? person.email}
+                <span className="text-text-2"> {person.email}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

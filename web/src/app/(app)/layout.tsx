@@ -1,20 +1,36 @@
+import { QueryBoundary } from "~/app/_components/Boundary";
 import { Sidebar } from "~/app/_components/Sidebar";
-import { spacesFor } from "~/server/library";
+import { ToastProvider } from "~/app/_components/Toast";
+import { ViewerProvider } from "~/app/_components/Viewer";
 import { requireUser } from "~/server/session";
+import { api, HydrateClient } from "~/trpc/server";
 
+/**
+ * The signed-in app. Pages read from the browser's cache, which the server
+ * fills as it renders, so moving between pages doesn't wait on the server.
+ */
 export default async function AppLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const user = await requireUser();
-  const spaces = await spacesFor(user.id);
+  // The sidebar renders on the server with these, so they're waited for.
+  await Promise.all([api.spaces.list.prefetch(), api.notes.count.prefetch()]);
   return (
-    <div className="flex h-dvh flex-col md:flex-row">
-      <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px]">
-        <Sidebar spaces={spaces} user={user} />
-      </div>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</div>
-    </div>
+    <HydrateClient>
+      <ViewerProvider viewer={user}>
+        <ToastProvider>
+          <div className="flex h-dvh flex-col md:flex-row">
+            <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px]">
+              <Sidebar />
+            </div>
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+              <QueryBoundary>{children}</QueryBoundary>
+            </div>
+          </div>
+        </ToastProvider>
+      </ViewerProvider>
+    </HydrateClient>
   );
 }

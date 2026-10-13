@@ -66,6 +66,7 @@ struct MenuContentView: View {
                         help: model.isUserPaused ? "Resume" : "Pause"
                     ) { model.togglePause() }
                 }
+                MicrophoneMenu(model: model)
                 IconButton(symbol: "sidebar.left", help: "Open Hobola") {
                     dismiss()
                     MainWindowController.shared.show(model)
@@ -104,6 +105,51 @@ struct MenuContentView: View {
             }
             let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
             return (Theme.live, live.title, "Listening · picked up from \(Format.time(today.start))")
+        }
+    }
+}
+
+/// Which microphone Hobola listens with, as a menu on a grey square button.
+private struct MicrophoneMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        Menu {
+            MicrophonePicker(model: model)
+        } label: {
+            Image(systemName: "mic")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.88))
+                .frame(width: 30, height: 28)
+                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Microphone")
+    }
+}
+
+/// The system default, then every connected microphone. A chosen one that
+/// isn't connected stays chosen, and Hobola uses the default until it's back.
+struct MicrophonePicker: View {
+    let model: AppModel
+    var title = "Microphone"
+
+    var body: some View {
+        @Bindable var model = model
+        Picker(title, selection: $model.inputDeviceUID) {
+            Text(model.defaultInput.map { "System Default (\($0.name))" } ?? "System Default")
+                .tag(String?.none)
+            Divider()
+            ForEach(model.inputDevices) { device in
+                Text(device.name).tag(Optional(device.uid))
+            }
+            if let uid = model.inputDeviceUID, !model.inputDevices.contains(where: { $0.uid == uid }) {
+                Text("Not Connected").tag(Optional(uid))
+            }
         }
     }
 }

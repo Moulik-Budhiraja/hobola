@@ -10,11 +10,13 @@ import { When } from "./When";
 export function NoteView({
   note,
   viewerId,
+  viewerName,
   header,
   tools,
 }: {
   note: NoteDetail;
   viewerId: string | null;
+  viewerName?: string;
   header?: React.ReactNode;
   tools?: React.ReactNode;
 }) {
@@ -23,7 +25,7 @@ export function NoteView({
       <main className="min-w-0 flex-1 lg:overflow-y-auto">
         <div className="flex h-[52px] items-center justify-between gap-4 px-6">
           <div className="text-text-2 min-w-0 truncate">{header}</div>
-          <div className="flex shrink-0 items-center gap-4">{tools}</div>
+          <div className="flex shrink-0 items-center gap-2">{tools}</div>
         </div>
         <article className="mx-auto max-w-[720px] px-6 pt-3 pb-16">
           <h1 className="font-serif text-[34px] leading-[1.15] tracking-[-0.02em] select-text">
@@ -41,6 +43,7 @@ export function NoteView({
               people={note.people}
               ownerName={note.ownerName}
               viewerId={viewerId}
+              viewerName={viewerName}
             />
           </div>
           <div className="mt-10">

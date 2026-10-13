@@ -8,8 +8,6 @@ import {
   deleteSpace,
   fail,
   members,
-  notesIn,
-  recentNotes,
   requireRole,
   spacesFor,
 } from "~/server/library";
@@ -19,26 +17,16 @@ const name = z.string().trim().min(1).max(120);
 export const spacesRouter = createTRPCRouter({
   list: protectedProcedure.query(({ ctx }) => spacesFor(ctx.session.user.id)),
 
-  recent: protectedProcedure.query(({ ctx }) =>
-    recentNotes(ctx.session.user.id),
-  ),
-
-  get: protectedProcedure
-    .input(z.object({ id: z.string() }))
-    .query(async ({ ctx, input }) => {
-      const role = await requireRole(ctx.session.user.id, input.id);
-      const space = (await spacesFor(ctx.session.user.id)).find(
-        (s) => s.id === input.id,
-      )!;
-      return { ...space, role, notes: await notesIn(input.id) };
-    }),
-
   create: protectedProcedure
-    .input(z.object({ name }))
+    .input(z.object({ id: z.string().uuid().optional(), name }))
     .mutation(async ({ ctx, input }) => {
       const [space] = await ctx.db
         .insert(spaces)
-        .values({ name: input.name, createdById: ctx.session.user.id })
+        .values({
+          id: input.id,
+          name: input.name,
+          createdById: ctx.session.user.id,
+        })
         .returning({ id: spaces.id });
       await ctx.db.insert(spaceMembers).values({
         spaceId: space!.id,

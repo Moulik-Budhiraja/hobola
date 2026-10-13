@@ -1,63 +1,84 @@
 "use client";
 
+import {
+  ChevronsUpDown,
+  Download,
+  Folder,
+  FolderLock,
+  House,
+  Lock,
+  Plus,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
-import type { FolderNode, SpaceSummary } from "~/server/library";
 import { api } from "~/trpc/react";
 
+import { useCreateSpace, type NoteScope, type Space } from "./cache";
 import { childrenOf } from "./folders";
 import { initial } from "./format";
+import { Icon, InlineName } from "./ui";
+import { useViewer } from "./Viewer";
 
-/** Home, then each space with its folders, then the account. */
-export function Sidebar({
-  spaces,
-  user,
-}: {
-  spaces: SpaceSummary[];
-  user: { name: string; email: string };
-}) {
+/** Like the Mac's: Home, then My notes and each space with its folders, then the account. */
+export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const viewer = useViewer();
+  const [spaces] = api.spaces.list.useSuspenseQuery();
+  const mine = api.notes.count.useQuery();
   const [adding, setAdding] = useState(false);
-  const create = api.spaces.create.useMutation({
-    onSuccess: ({ id }) => {
-      setAdding(false);
-      router.push(`/spaces/${id}`);
-      router.refresh();
-    },
-  });
+  const create = useCreateSpace();
 
   return (
-    <nav className="border-line bg-sidebar flex h-full flex-col border-r px-2.5 pt-4 pb-3">
-      <Row href="/" label="Home" selected={pathname === "/"} />
-      <Row href="/my" label="My notes" selected={pathname === "/my"} />
+    <nav className="bg-sidebar border-line flex h-full flex-col border-r px-2.5 pt-3 pb-3">
+      <div className="flex flex-col gap-0.5">
+        <Row
+          href="/"
+          icon={House}
+          label="Home"
+          selected={pathname === "/"}
+          scope={{ kind: "recent" }}
+        />
+      </div>
 
-      <div className="text-text-3 mt-6 mb-1 flex items-center justify-between px-2 text-[11px] font-semibold">
-        <span>Spaces</span>
+      <div className="text-text-3 mt-6 mb-1 flex h-4 items-center justify-between px-2 text-[11px] font-semibold">
+        Spaces
         <button
-          className="hover:text-text-2 text-[15px] leading-none"
-          title="New space"
+          type="button"
+          className="hover:text-text-2 -mr-1 rounded p-0.5"
+          title="New Space"
           onClick={() => setAdding(true)}
         >
-          +
+          <Icon icon={Plus} size={13} />
         </button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+      <div className="-mx-2.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5">
+        <Row
+          href="/my"
+          icon={Lock}
+          label="My notes"
+          trailing={mine.data}
+          selected={pathname === "/my"}
+          scope={{ kind: "mine" }}
+        />
         {spaces.map((space) => (
-          <div key={space.id}>
+          <div key={space.id} className="flex flex-col gap-0.5">
             <Row
               href={`/spaces/${space.id}`}
+              icon={Users}
               label={space.name}
               selected={
                 pathname === `/spaces/${space.id}` ||
-                pathname.startsWith(`/spaces/${space.id}/members`)
+                pathname === `/spaces/${space.id}/members`
               }
+              scope={{ kind: "folder", spaceId: space.id, folderId: null }}
             />
             <FolderTree
-              spaceId={space.id}
-              folders={space.folders}
+              space={space}
               parentId={null}
               depth={1}
               pathname={pathname}
@@ -65,68 +86,77 @@ export function Sidebar({
           </div>
         ))}
         {adding && (
-          <InlineName
-            placeholder="Space name"
-            onCancel={() => setAdding(false)}
-            onSubmit={(name) => create.mutate({ name })}
-          />
-        )}
-        {spaces.length === 0 && !adding && (
-          <button
-            className="text-text-2 hover:text-text px-2 py-1 text-left"
-            onClick={() => setAdding(true)}
-          >
-            New space
-          </button>
+          <div className="flex h-7 items-center gap-2 px-2">
+            <span className="text-text-2 flex w-[18px] justify-center">
+              <Icon icon={Users} />
+            </span>
+            <InlineName
+              placeholder="Space name"
+              className="-ml-1 h-6"
+              onCancel={() => setAdding(false)}
+              onSubmit={(name) => {
+                const id = crypto.randomUUID();
+                setAdding(false);
+                create.mutate(
+                  { id, name },
+                  { onSuccess: () => router.push(`/spaces/${id}`) },
+                );
+              }}
+            />
+          </div>
         )}
       </div>
 
-      <div className="border-line mt-3 flex flex-col gap-0.5 border-t pt-2">
+      <div className="mt-3 flex flex-col gap-0.5">
         <Row
           href="/download"
+          icon={Download}
           label="Download for Mac"
           selected={pathname === "/download"}
         />
-        <Link
-          href="/settings"
-          className={`flex items-center gap-2 rounded-md px-2 py-1.5 ${pathname === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
-        >
-          <span className="bg-fill flex size-[22px] items-center justify-center rounded-full text-[11px] font-semibold">
-            {initial(user.name)}
-          </span>
-          <span className="truncate">{user.name}</span>
-        </Link>
       </div>
+      <div className="bg-line my-2 h-px" />
+      <Link
+        href="/settings"
+        className={`flex h-8 items-center gap-2 rounded-md px-2 ${pathname === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
+      >
+        <span className="bg-bg flex size-[22px] items-center justify-center rounded-md text-[11px] font-semibold">
+          {initial(viewer.name)}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-semibold">
+          {viewer.name}
+        </span>
+        <Icon icon={ChevronsUpDown} size={12} className="text-text-3" />
+      </Link>
     </nav>
   );
 }
 
 function FolderTree({
-  spaceId,
-  folders,
+  space,
   parentId,
   depth,
   pathname,
 }: {
-  spaceId: string;
-  folders: FolderNode[];
+  space: Space;
   parentId: string | null;
   depth: number;
   pathname: string;
 }) {
-  return childrenOf(folders, parentId).map((folder) => {
-    const href = `/spaces/${spaceId}/folders/${folder.id}`;
+  return childrenOf(space.folders, parentId).map((folder) => {
+    const href = `/spaces/${space.id}/folders/${folder.id}`;
     return (
-      <div key={folder.id}>
+      <div key={folder.id} className="flex flex-col gap-0.5">
         <Row
           href={href}
+          icon={folder.restricted ? FolderLock : Folder}
           label={folder.name}
           selected={pathname === href}
           depth={depth}
+          scope={{ kind: "folder", spaceId: space.id, folderId: folder.id }}
         />
         <FolderTree
-          spaceId={spaceId}
-          folders={folders}
+          space={space}
           parentId={folder.id}
           depth={depth + 1}
           pathname={pathname}
@@ -136,56 +166,41 @@ function FolderTree({
   });
 }
 
+/** A 28 pt row. Pointing at it starts loading its notes. */
 function Row({
   href,
+  icon,
   label,
+  trailing,
   selected,
   depth = 0,
+  scope,
 }: {
   href: string;
+  icon: LucideIcon;
   label: string;
+  trailing?: React.ReactNode;
   selected: boolean;
   depth?: number;
+  scope?: NoteScope;
 }) {
+  const utils = api.useUtils();
   return (
     <Link
       href={href}
-      className={`block truncate rounded-md py-1 pr-2 ${selected ? "bg-selection font-medium" : "hover:bg-fill"}`}
-      style={{ paddingLeft: 8 + depth * 14 }}
+      onMouseEnter={() => scope && void utils.notes.list.prefetch(scope)}
+      className={`flex h-7 shrink-0 items-center gap-2 rounded-md pr-2 ${selected ? "bg-selection" : "hover:bg-fill"}`}
+      style={{ paddingLeft: 8 + depth * 12 }}
     >
-      {label}
+      <span
+        className={`flex w-[18px] shrink-0 justify-center ${selected ? "" : "text-text-2"}`}
+      >
+        <Icon icon={icon} />
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {trailing !== undefined && (
+        <span className="text-text-3 text-[11px] tabular-nums">{trailing}</span>
+      )}
     </Link>
-  );
-}
-
-export function InlineName({
-  placeholder,
-  initialValue = "",
-  onSubmit,
-  onCancel,
-}: {
-  placeholder: string;
-  initialValue?: string;
-  onSubmit: (name: string) => void;
-  onCancel: () => void;
-}) {
-  const [value, setValue] = useState(initialValue);
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (value.trim()) onSubmit(value.trim());
-      }}
-    >
-      <input
-        autoFocus
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={() => (value.trim() ? onSubmit(value.trim()) : onCancel())}
-        onKeyDown={(e) => e.key === "Escape" && onCancel()}
-        className="border-accent bg-bg w-full rounded-md border px-2 py-1 outline-none"
-      />
-    </form>
   );
 }

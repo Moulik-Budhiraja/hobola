@@ -1,10 +1,7 @@
-import Link from "next/link";
-import { notFound } from "next/navigation";
+import { MembersView } from "~/app/_components/Members";
+import { api, HydrateClient } from "~/trpc/server";
 
-import { Members } from "~/app/_components/Members";
-import { Page } from "~/app/_components/Page";
-import { spacesFor } from "~/server/library";
-import { requireUser } from "~/server/session";
+export const metadata = { title: "Members" };
 
 export default async function MembersPage({
   params,
@@ -12,28 +9,10 @@ export default async function MembersPage({
   params: Promise<{ spaceId: string }>;
 }) {
   const { spaceId } = await params;
-  const user = await requireUser(`/spaces/${spaceId}/members`);
-  const space = (await spacesFor(user.id)).find((s) => s.id === spaceId);
-  if (!space) notFound();
+  void api.spaces.members.prefetch({ id: spaceId });
   return (
-    <Page
-      title={
-        <>
-          <Link
-            href={`/spaces/${spaceId}`}
-            className="text-text-2 mb-1 block font-sans text-[13px] tracking-normal hover:underline"
-          >
-            {space.name}
-          </Link>
-          Members
-        </>
-      }
-    >
-      <Members
-        spaceId={spaceId}
-        viewerId={user.id}
-        isOwner={space.role === "owner"}
-      />
-    </Page>
+    <HydrateClient>
+      <MembersView spaceId={spaceId} />
+    </HydrateClient>
   );
 }

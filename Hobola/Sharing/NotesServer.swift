@@ -91,6 +91,8 @@ struct ServerFolder: Codable, Hashable, Identifiable {
     let id: String
     let name: String
     let parentId: String?
+    /// Only some of the space's members can see it. Older servers leave it out.
+    let restricted: Bool?
 }
 
 struct ServerSpace: Codable, Hashable, Identifiable {
