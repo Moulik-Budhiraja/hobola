@@ -87,7 +87,7 @@ final class AppModel {
             inputDeviceUID = nil
         }
         capture.onConfigurationChange = { [weak self] in
-            Task { await self?.restartCapture() }
+            Task { await self?.hardwareChanged() }
         }
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
@@ -484,6 +484,22 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    @ObservationIgnored private var hardwareRestarts: [Date] = []
+
+    /// Restarts after the microphone hardware changed. Restarting over and
+    /// over means the chosen microphone isn't working, so Hobola goes back
+    /// to the system default.
+    private func hardwareChanged() async {
+        let now = Date()
+        hardwareRestarts = hardwareRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
+        if hardwareRestarts.count > 3, inputDeviceUID != nil {
+            hardwareRestarts = []
+            inputDeviceUID = nil
+            return
+        }
+        await restartCapture()
     }
 
     private func restartCapture() async {

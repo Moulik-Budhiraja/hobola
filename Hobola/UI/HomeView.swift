@@ -125,7 +125,8 @@ private struct NoteRow: View {
 
     var body: some View {
         let people = thread.people.filter { excluding == nil || $0?.id != excluding }
-        let showsControls = (isHovering || openMenus > 0) && !thread.isUnsorted && model.sharing.isSignedIn
+        let hasControls = !thread.isUnsorted && model.sharing.isSignedIn
+        let showsControls = hasControls && (isHovering || openMenus > 0)
         Button {
             navigation.push(.note(thread.id))
         } label: {
@@ -163,12 +164,16 @@ private struct NoteRow: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
-            if showsControls {
+            // Always there and only shown on hover: adding and removing the
+            // controls while the pointer moves over the list crashed AppKit.
+            if hasControls {
                 HStack(spacing: 4) {
                     LocationMenu(model: model, thread: thread, onOpenChange: track)
                     RowMoreMenu(model: model, thread: thread, onOpenChange: track)
                 }
                 .padding(.trailing, 8)
+                .opacity(showsControls ? 1 : 0)
+                .allowsHitTesting(showsControls)
             }
         }
         .padding(.horizontal, -8)

@@ -11,13 +11,15 @@ struct ThemedMenu<Label: View, Content: View>: View {
     var width: CGFloat = 260
     var alignment: HorizontalAlignment = .trailing
     var onOpenChange: ((Bool) -> Void)?
+    /// For menus that start with a search field.
+    var takesKeyboard = false
     /// HOBOLA_OPEN_MENU=<name> opens it at launch in a debug build, for screenshots.
     var debugName: String?
     @ViewBuilder let content: (_ close: @escaping () -> Void) -> Content
     @ViewBuilder let label: (_ isOpen: Bool) -> Label
 
     @State private var presenter = MenuPanelPresenter()
-    @State private var anchor = PanelAnchor()
+    @State private var frame = ButtonFrame()
 
     var body: some View {
         Button {
@@ -30,7 +32,10 @@ struct ThemedMenu<Label: View, Content: View>: View {
             label(presenter.isOpen)
         }
         .buttonStyle(.plain)
-        .background(PanelAnchorView(anchor: anchor))
+        // Where the button is, from SwiftUI rather than an AppKit view: rows
+        // show these buttons on hover, and AppKit views coming and going
+        // during hover handling crash.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.rect = $0 }
         .onDisappear { presenter.close() }
         #if DEBUG
             .task {
@@ -42,12 +47,22 @@ struct ThemedMenu<Label: View, Content: View>: View {
     }
 
     private func open() {
-        guard let view = anchor.view else { return }
+        // The window that was clicked, or the frontmost one when opened at launch.
+        guard let window = NSApp.currentEvent?.window ?? NSApp.keyWindow ?? NSApp.mainWindow,
+            let root = window.contentView
+        else { return }
+        // SwiftUI's global space is the window's hosting view, which is flipped.
+        let rect = root.convert(frame.rect, to: nil)
         presenter.open(
-            from: view, width: width, alignment: alignment,
+            in: window, under: rect, width: width, alignment: alignment, takesKeyboard: takesKeyboard,
             content: { close in AnyView(content(close)) },
             onChange: onOpenChange)
     }
+}
+
+/// The button's frame, kept outside SwiftUI's state so moving doesn't redraw it.
+final class ButtonFrame {
+    var rect: CGRect = .zero
 }
 
 /// The view a panel opens under.
@@ -77,13 +92,13 @@ final class MenuPanelPresenter {
     @ObservationIgnored private var panel: MenuPanel?
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var resizeObserver: NSObjectProtocol?
+    @ObservationIgnored private var parentObserver: NSObjectProtocol?
     @ObservationIgnored private var onChange: ((Bool) -> Void)?
 
     func open(
-        from view: NSView, width: CGFloat, alignment: HorizontalAlignment,
-        content: (@escaping () -> Void) -> AnyView, onChange: ((Bool) -> Void)?
+        in window: NSWindow, under rect: NSRect, width: CGFloat, alignment: HorizontalAlignment,
+        takesKeyboard: Bool, content: (@escaping () -> Void) -> AnyView, onChange: ((Bool) -> Void)?
     ) {
-        guard let window = view.window else { return }
         close()
         self.onChange = onChange
         let root = content { [weak self] in self?.close() }
@@ -110,25 +125,36 @@ final class MenuPanelPresenter {
         panel.appearance = window.effectiveAppearance
         resizeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: panel, queue: .main
-        ) { [weak panel, weak view] _ in
+        ) { [weak panel, weak window] _ in
             MainActor.assumeIsolated {
-                guard let panel, let view else { return }
-                Self.place(panel, under: view, alignment: alignment)
+                guard let panel, let window else { return }
+                Self.place(panel, in: window, under: rect, alignment: alignment)
             }
         }
-        Self.place(panel, under: view, alignment: alignment)
+        Self.place(panel, in: window, under: rect, alignment: alignment)
         window.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        // Only a menu with a text field takes the keyboard. Taking it from
+        // the menu bar's window would make that window close underneath.
+        if takesKeyboard {
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.orderFront(nil)
+        }
+        // The panel goes with the window it opened from.
+        parentObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.close() }
+        }
 
         monitors = [
             NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
-                [weak self, weak view] event in
+                [weak self, weak window] event in
                 if event.window !== self?.panel {
                     self?.close()
                     // A click on the button that opened it only closes it.
-                    if let view, event.window === view.window,
-                        view.bounds.contains(view.convert(event.locationInWindow, from: nil))
-                    {
+                    if event.window === window, rect.contains(event.locationInWindow) {
                         return nil
                     }
                 }
@@ -155,6 +181,8 @@ final class MenuPanelPresenter {
         monitors = []
         if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
         resizeObserver = nil
+        if let parentObserver { NotificationCenter.default.removeObserver(parentObserver) }
+        parentObserver = nil
         guard let panel else { return }
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
@@ -164,9 +192,8 @@ final class MenuPanelPresenter {
     }
 
     /// Under the view, lined up with its leading or trailing edge, kept on screen.
-    private static func place(_ panel: NSPanel, under view: NSView, alignment: HorizontalAlignment) {
-        guard let window = view.window else { return }
-        let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
+    private static func place(_ panel: NSPanel, in window: NSWindow, under button: NSRect, alignment: HorizontalAlignment) {
+        let rect = window.convertToScreen(button)
         let size = panel.frame.size
         var x = alignment == .leading ? rect.minX : rect.maxX - size.width
         var y = rect.minY - 4 - size.height
