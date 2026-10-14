@@ -168,16 +168,24 @@ private struct SpeakerSettings: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Unknown lines") {
+                LabeledContent {
                     HStack(spacing: 8) {
-                        if model.isRecheckingUnknown {
+                        if let progress = model.speakerRecheckProgress {
                             ProgressView().controlSize(.small)
-                        } else if let summary = model.recheckSummary {
+                            Text("\(progress.done) of \(progress.total) conversations")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        } else if let summary = model.speakerRecheckSummary {
                             Text(summary).foregroundStyle(.secondary)
                         }
-                        Button("Re-check") { model.recheckUnknownLines() }
-                            .disabled(model.isRecheckingUnknown || model.backfillRemaining > 0)
+                        Button("Recheck") { model.recheckSpeakers() }
+                            .disabled(
+                                !model.canRecheckSpeakers || model.speakerRecheckProgress != nil
+                                    || model.backfillRemaining > 0)
                     }
+                } label: {
+                    Text("Who was talking")
+                    Text("Listens to every recording again, learns everyone's voice from all of it, then decides who said each line. Lines you assigned yourself stay as they are.")
                 }
                 if model.backfillRemaining > 0 {
                     LabeledContent("Older lines to label") {

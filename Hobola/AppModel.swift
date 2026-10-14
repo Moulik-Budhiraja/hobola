@@ -46,9 +46,10 @@ final class AppModel {
     @ObservationIgnored private var libraryCache: Library?
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
-    private(set) var isRecheckingUnknown = false
-    /// Result of the last re-check, e.g. "Matched 9 of 49 unknown lines".
-    private(set) var recheckSummary: String?
+    /// Conversations done and in total while Recheck runs; nil otherwise.
+    private(set) var speakerRecheckProgress: (done: Int, total: Int)?
+    /// Result of the last Recheck, e.g. "Relabelled 812 of 2,045 lines".
+    private(set) var speakerRecheckSummary: String?
 
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
@@ -56,6 +57,13 @@ final class AppModel {
     /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
     private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
+    /// Decides speakers again with the whole conversation. Nil if its model couldn't load.
+    private var speakerPass: SpeakerPass?
+    private var speakerPassTask: Task<Void, Never>?
+    private var isSpeakerPassRunning = false
+    /// End of the newest utterance the last pass over the open conversation saw.
+    private var lastOpenPassThrough = Date.distantPast
+    private var lastOpenPassAt = Date.distantPast
     private let segmenter = Segmenter()
     private let noteWriter = NoteWriter()
     private var segmenterTask: Task<Void, Never>?
@@ -252,6 +260,7 @@ final class AppModel {
         await backfillSpeakers()
         await reloadNotes()
         startSegmenting()
+        startSpeakerPasses()
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -374,6 +383,9 @@ final class AppModel {
             offset += size
         }
         try await keep(await recordingTranscriber.flush())
+        if added > 0 {
+            await relabelSpeakers(from: startedAt, to: startedAt.addingTimeInterval(Double(samples.count) / AudioCapture.sampleRate))
+        }
         return added
     }
 
@@ -434,53 +446,186 @@ final class AppModel {
         Task { await registry?.linkMember(id, to: memberId) }
     }
 
-    /// Matches every line with no speaker or a provisional one against the
-    /// numbered and named speakers as they are now. Labeling people improves
-    /// their voice signatures, so lines that matched nobody earlier often match
-    /// now. Lines that already have a numbered speaker are left alone, which
-    /// keeps manual assignments.
-    func recheckUnknownLines() {
-        guard let registry, !isRecheckingUnknown, backfillRemaining == 0 else { return }
-        isRecheckingUnknown = true
-        recheckSummary = nil
-        Task {
-            var checked = 0
-            var matched = 0
-            for day in await store.days() {
-                var updates: [UUID: [SpeakerTurn]] = [:]
-                for segment in await store.loadSegments(for: day) {
-                    guard var turns = segment.turns,
-                        turns.contains(where: { speaker(for: $0.speakerId)?.isProvisional ?? true })
-                    else { continue }
-                    guard let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment))
-                    else { continue }
+    // MARK: - Conversation speaker pass
 
-                    for (index, turn) in turns.enumerated() {
-                        let current = speaker(for: turn.speakerId)
-                        guard current?.isProvisional ?? true else { continue }
-                        checked += 1
-                        guard let embedding = await registry.embedding(for: Self.clip(of: turn, in: samples)),
-                            let match = await registry.knownSpeaker(matching: embedding)
-                        else { continue }
-                        await registry.reassign(
-                            embedding: nil, seconds: turn.end - turn.start, from: current?.id, to: match)
-                        turns[index] = SpeakerTurn(speakerId: match, start: turn.start, end: turn.end, text: turn.text)
-                        matched += 1
-                    }
-                    if turns != segment.turns { updates[segment.id] = turns }
-                }
-                do {
-                    try await store.updateTurns(updates, on: day)
-                } catch {
-                    print("Failed to save re-checked speakers: \(error)")
-                }
-                for index in segments.indices {
-                    if let turns = updates[segments[index].id] { segments[index].turns = turns }
-                }
+    /// Where the conversation pass has finished: every utterance that ended by
+    /// then was labelled with its whole conversation and taught the voices.
+    private static let speakerPassKey = "speakerPassFinishedThrough"
+
+    private var speakerPassFinishedThrough: Date {
+        get { UserDefaults.standard.object(forKey: Self.speakerPassKey) as? Date ?? .distantPast }
+        set { UserDefaults.standard.set(newValue, forKey: Self.speakerPassKey) }
+    }
+
+    /// Every minute, labels speakers again in conversations since the last
+    /// finished pass. A conversation still going on is labelled every two
+    /// minutes without teaching the voices; one that has been quiet for 15
+    /// minutes is labelled a last time and teaches them. The segmenter reads
+    /// lines an hour after they are said, so it sees the final labels.
+    private func startSpeakerPasses() {
+        guard speakerPassTask == nil, let registry, let recordingTranscriber else { return }
+        speakerPassTask = Task { [weak self] in
+            // Loaded after capture starts, so a first download doesn't hold up listening.
+            do {
+                let models = try await Nemotron3Models.loadFromHuggingFace(config: .offline)
+                self?.speakerPass = SpeakerPass(models: models, registry: registry, transcriber: recordingTranscriber)
+            } catch {
+                // Live labels still work; they just aren't checked against the whole conversation.
+                print("Couldn't load the conversation speaker model: \(error)")
+                return
             }
-            recheckSummary = "Matched \(matched) of \(checked) unknown lines"
-            isRecheckingUnknown = false
+            if UserDefaults.standard.object(forKey: Self.speakerPassKey) == nil, let self {
+                // First run: start from the latest conversation. Older ones keep
+                // their labels until Recheck.
+                self.speakerPassFinishedThrough =
+                    SpeakerPass.chunks(self.segments).last?.first?.start.addingTimeInterval(-1) ?? Date()
+            }
+            while !Task.isCancelled {
+                await self?.runSpeakerPasses()
+                try? await Task.sleep(for: .seconds(60))
+            }
         }
+    }
+
+    /// Whether Recheck can run: the conversation speaker model has loaded.
+    var canRecheckSpeakers: Bool { speakerPass != nil }
+
+    private func runSpeakerPasses() async {
+        guard let speakerPass, speakerRecheckProgress == nil, !isSpeakerPassRunning else { return }
+        isSpeakerPassRunning = true
+        defer { isSpeakerPassRunning = false }
+
+        let finished = speakerPassFinishedThrough
+        let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished })
+        let now = Date()
+        for (index, chunk) in chunks.enumerated() {
+            guard let last = chunk.last else { continue }
+            let isOpen = index == chunks.count - 1 && now.timeIntervalSince(last.end) < SpeakerPass.conversationGap
+            if isOpen {
+                guard last.end > lastOpenPassThrough, now.timeIntervalSince(lastOpenPassAt) >= 120 else { continue }
+                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false))
+                lastOpenPassThrough = last.end
+                lastOpenPassAt = now
+            } else {
+                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: true))
+                speakerPassFinishedThrough = last.end
+            }
+        }
+    }
+
+    /// Labels the conversations around a time range again, for an iPhone
+    /// recording transcribed after its conversation was already labelled.
+    private func relabelSpeakers(from start: Date, to end: Date) async {
+        guard let speakerPass else { return }
+        while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+        isSpeakerPassRunning = true
+        defer { isSpeakerPassRunning = false }
+        let around = segments.filter {
+            $0.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
+                && $0.start < end.addingTimeInterval(SpeakerPass.conversationGap)
+        }
+        for chunk in SpeakerPass.chunks(around) {
+            await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false))
+        }
+    }
+
+    /// Runs speaker detection again over every recording. Every conversation is
+    /// diarized first, then the voices from all of them are grouped into
+    /// people at once, so each person is recognised with everything they've
+    /// said in view, and only then are lines labelled. Lines given a speaker
+    /// by hand keep it.
+    func recheckSpeakers() {
+        guard let speakerPass, let registry, speakerRecheckProgress == nil, backfillRemaining == 0 else { return }
+        let chunks = SpeakerPass.chunks(segments)
+        speakerRecheckProgress = (0, chunks.count)
+        speakerRecheckSummary = nil
+        Task {
+            while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            isSpeakerPassRunning = true
+            defer { isSpeakerPassRunning = false }
+
+            var heard: [(found: SpeakerPass.Heard, offset: Int)] = []
+            var voices: [HeardVoice] = []
+            for (index, chunk) in chunks.enumerated() {
+                if let found = await speakerPass.listen(chunk, audio: audioURLs(chunk)) {
+                    heard.append((found, voices.count))
+                    voices += found.voices
+                }
+                speakerRecheckProgress = (index + 1, chunks.count)
+            }
+            let ids = await registry.rebuild(voices)
+            var update = SpeakerPass.Update()
+            for (found, offset) in heard {
+                let speakers = Array(ids[offset..<offset + found.voices.count])
+                update.turns.merge(SpeakerPass.turns(found, speakers: speakers)) { $1 }
+                update.words.merge(found.recovered) { $1 }
+            }
+            let changed = await applySpeakers(update, prune: true)
+
+            if let last = chunks.last?.last {
+                let isOpen = Date().timeIntervalSince(last.end) < SpeakerPass.conversationGap
+                speakerPassFinishedThrough = isOpen ? (chunks.last?.first?.start.addingTimeInterval(-1) ?? last.end) : last.end
+            }
+            speakerRecheckSummary = "Relabelled \(changed.formatted()) of \(segments.count.formatted()) lines"
+            speakerRecheckProgress = nil
+        }
+    }
+
+    private func audioURLs(_ chunk: [TranscriptSegment]) -> [UUID: URL] {
+        Dictionary(chunk.map { ($0.id, store.audioURL(for: $0)) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Saves a pass's speaker turns and recovered word timings, then recounts
+    /// how much each speaker says. Lines given a speaker by hand keep their
+    /// turns. Returns how many lines changed.
+    @discardableResult
+    private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
+        let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
+        var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
+        var changed = 0
+        for (id, turns) in update.turns {
+            guard let position = index[id] else { continue }
+            let segment = segments[position]
+            guard !(segment.turns?.contains { $0.isManual == true } ?? false), turns != segment.turns else { continue }
+            turnsByDay[Calendar.current.startOfDay(for: segment.start), default: [:]][id] = turns
+            changed += 1
+        }
+        for (id, words) in update.words {
+            guard let position = index[id] else { continue }
+            wordsByDay[Calendar.current.startOfDay(for: segments[position].start), default: [:]][id] = words
+        }
+        for day in Set(turnsByDay.keys).union(wordsByDay.keys) {
+            do {
+                try await store.updateSpeakers(turnsByDay[day] ?? [:], words: wordsByDay[day] ?? [:], on: day)
+            } catch {
+                print("Failed to save speakers: \(error)")
+                continue
+            }
+            // An iPhone recording can insert lines while this saves, so find them again.
+            let current = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            for (id, turns) in turnsByDay[day] ?? [:] {
+                if let position = current[id] { segments[position].turns = turns }
+            }
+            for (id, words) in wordsByDay[day] ?? [:] {
+                if let position = current[id] { segments[position].words = words }
+            }
+        }
+
+        var stats: [UUID: SpeechStats] = [:]
+        for segment in segments {
+            for turn in segment.turns ?? [] {
+                guard let id = speaker(for: turn.speakerId)?.id ?? turn.speakerId else { continue }
+                let time = segment.start.addingTimeInterval(turn.start)
+                var stat = stats[id] ?? SpeechStats(seconds: 0, first: time, last: time)
+                stat.seconds += turn.end - turn.start
+                stat.first = min(stat.first, time)
+                stat.last = max(stat.last, time)
+                stats[id] = stat
+            }
+        }
+        await registry?.recount(stats, prune: prune)
+        return changed
     }
 
     private static func clip(of turn: SpeakerTurn, in samples: [Float]) -> [Float] {

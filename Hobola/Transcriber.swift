@@ -9,6 +9,7 @@ struct Utterance {
     let text: String
     let confidence: Float
     let turns: [SpeakerTurn]
+    let words: [TimedWord]
 }
 
 /// Part of an utterance spoken by one speaker. Times are seconds from the utterance start.
@@ -147,8 +148,22 @@ actor Transcriber {
                 Utterance(
                     start: startDate, end: date(at: end), samples: samples,
                     text: text, confidence: result.confidence,
-                    turns: await speakerTurns(for: samples, result: result, at: startDate)))
+                    turns: await speakerTurns(for: samples, result: result, at: startDate),
+                    words: Self.timedWords(result)))
         ]
+    }
+
+    /// Transcribes audio again only for its word timings, for segments saved
+    /// before words were kept.
+    func words(for samples: [Float]) async -> [TimedWord]? {
+        guard let result = await transcribe(samples) else { return nil }
+        return Self.timedWords(result)
+    }
+
+    private static func timedWords(_ result: ASRResult) -> [TimedWord] {
+        buildWordTimings(from: result.tokenTimings ?? []).map {
+            TimedWord(text: $0.word, start: $0.startTime, end: $0.endTime)
+        }
     }
 
     /// Transcribes and labels speakers in audio that was recorded earlier.
@@ -185,13 +200,9 @@ actor Transcriber {
             }?.speakerId
         }
 
-        var ids = words.map { speaker(at: ($0.startTime + $0.endTime) / 2) }
-        // Overlapping speech makes single words flip to the other voice and back
-        // mid-sentence. A lone word between two runs of the same speaker stays
-        // with that speaker; real interjections are longer than one word.
-        for index in ids.indices.dropFirst().dropLast() where ids[index - 1] == ids[index + 1] {
-            ids[index] = ids[index - 1]
-        }
+        // No smoothing of lone words: a one-word turn between two runs of the
+        // same speaker is usually a real "yeah" or "okay" from someone else.
+        let ids = words.map { speaker(at: ($0.startTime + $0.endTime) / 2) }
 
         var turns: [SpeakerTurn] = []
         var current: (speakerId: UUID?, start: TimeInterval, end: TimeInterval, words: [String])?

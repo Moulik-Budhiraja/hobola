@@ -13,6 +13,22 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     var turns: [SpeakerTurn]?
     /// The iPhone recording it was transcribed from. Nil when this Mac heard it.
     var recordingId: String? = nil
+    /// Every word with its time, so speakers can be decided again later.
+    /// Missing on segments saved before words were kept.
+    var words: [TimedWord]? = nil
+}
+
+/// One transcribed word. Times are seconds from the utterance start.
+struct TimedWord: Codable, Hashable {
+    let text: String
+    let start: TimeInterval
+    let end: TimeInterval
+
+    enum CodingKeys: String, CodingKey {
+        case text = "w"
+        case start = "s"
+        case end = "e"
+    }
 }
 
 /// Saves each utterance as an .m4a plus one line in that day's transcript.jsonl:
@@ -66,7 +82,7 @@ actor TranscriptStore {
         let segment = TranscriptSegment(
             id: id, start: utterance.start, end: utterance.end, text: utterance.text,
             confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns,
-            recordingId: recordingId)
+            recordingId: recordingId, words: utterance.words)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
         return segment
     }
@@ -108,15 +124,22 @@ actor TranscriptStore {
 
     /// Rewrites one day's transcript with new speaker turns for the given segments.
     func updateTurns(_ turns: [UUID: [SpeakerTurn]], on day: Date) throws {
-        guard !turns.isEmpty else { return }
+        try updateSpeakers(turns, words: [:], on: day)
+    }
+
+    /// Rewrites one day's transcript with new speaker turns, and word timings
+    /// recovered for segments saved without them.
+    func updateSpeakers(_ turns: [UUID: [SpeakerTurn]], words: [UUID: [TimedWord]], on day: Date) throws {
+        guard !turns.isEmpty || !words.isEmpty else { return }
         let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
         let text = try String(contentsOf: url, encoding: .utf8)
         var output = Data()
         for line in text.split(separator: "\n") {
             if var segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)),
-                let newTurns = turns[segment.id]
+                turns[segment.id] != nil || words[segment.id] != nil
             {
-                segment.turns = newTurns
+                if let newTurns = turns[segment.id] { segment.turns = newTurns }
+                if let newWords = words[segment.id] { segment.words = newWords }
                 output.append(try encoder.encode(segment))
             } else {
                 output.append(Data(line.utf8))

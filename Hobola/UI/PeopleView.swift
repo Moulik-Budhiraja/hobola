@@ -9,8 +9,9 @@ struct PeopleContent: View {
 
     var body: some View {
         let speakers = model.activeSpeakers
+        // Unnamed speakers nobody is labelled with any more, e.g. after Recheck, aren't worth naming.
         let unnamed = speakers
-            .filter { $0.number != nil && $0.name == nil && !$0.isMe }
+            .filter { $0.number != nil && $0.name == nil && !$0.isMe && stats($0).seconds > 0 }
             .sorted { stats($0).seconds > stats($1).seconds }
         let named = speakers
             .filter { $0.number != nil && ($0.name != nil || $0.isMe) }
