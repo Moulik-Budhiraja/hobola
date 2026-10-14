@@ -15,9 +15,16 @@ struct TranscriptLine {
 ///
 /// A SwiftUI lazy stack of rows kept re-laying itself out while scrolling and
 /// pinned the main thread, so the transcript is a single attributed string
-/// instead. Text selects across lines with the left mouse button. A right-click
+/// instead. TextKit 2 lays out only what's on screen, and updates edit the
+/// text from the first line that changed, which is usually just the live
+/// line at the end. Resetting all of a day's 2,300 lines took about 70 ms on
+/// every partial transcript; the edit takes about 1 ms.
+///
+/// Text selects across lines with the left mouse button. A right-click
 /// inside a selection shows the system menu; anywhere else it shows `menu` for
 /// the line under the pointer. Clicking a speaker name calls `editSpeaker`.
+/// Nothing may touch the text view's `layoutManager`, which would switch it
+/// back to TextKit 1 and lay out the whole transcript again.
 struct TranscriptTextView: NSViewRepresentable {
     let lines: [TranscriptLine]
     let partialText: String?
@@ -29,7 +36,7 @@ struct TranscriptTextView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = TranscriptNSTextView(usingTextLayoutManager: false)
+        let textView = TranscriptNSTextView(usingTextLayoutManager: true)
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
@@ -64,22 +71,7 @@ struct TranscriptTextView: NSViewRepresentable {
         coordinator.lines = lines
         coordinator.menu = menu
         coordinator.editor = editor
-
-        let content = Self.attributedTranscript(lines: lines, partialText: partialText)
-        guard let textView = coordinator.textView, let storage = textView.textStorage,
-            !storage.isEqual(to: content)
-        else { return }
-
-        let selection = textView.selectedRanges
-
-        storage.setAttributedString(content)
-
-        if selection.allSatisfy({ NSMaxRange($0.rangeValue) <= storage.length }) {
-            textView.selectedRanges = selection
-        }
-        if coordinator.followsEnd {
-            textView.scrollToEndOfDocument(nil)
-        }
+        coordinator.show(lines, partialText: partialText)
     }
 
     // MARK: Building the text
@@ -101,14 +93,48 @@ struct TranscriptTextView: NSViewRepresentable {
         return style
     }
 
-    static func attributedTranscript(lines: [TranscriptLine], partialText: String?) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let time: (Date?) -> String = { $0.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now" }
+    private static func time(_ date: Date?) -> String {
+        date.map { $0.formatted(date: .omitted, time: .shortened) } ?? "now"
+    }
 
-        for (index, line) in lines.enumerated() {
-            let showsSpeaker =
-                index == 0 || lines[index - 1].speaker?.id != line.speaker?.id
-                || line.time.timeIntervalSince(lines[index - 1].time) > 120
+    /// Whether a line starts a new block with the time and speaker's name.
+    static func showsSpeaker(_ lines: [TranscriptLine], at index: Int) -> Bool {
+        index == 0 || lines[index - 1].speaker?.id != lines[index].speaker?.id
+            || lines[index].time.timeIntervalSince(lines[index - 1].time) > 120
+    }
+
+    /// Everything that decides how one line looks, to find the first line that changed.
+    struct Look: Equatable {
+        let segmentId: UUID
+        let turnIndex: Int
+        let time: Date
+        let text: String
+        let showsSpeaker: Bool
+        let speakerId: UUID?
+        let speakerName: String?
+        let speakerNumber: Int?
+        let speakerIsMe: Bool
+
+        init(_ lines: [TranscriptLine], at index: Int) {
+            let line = lines[index]
+            segmentId = line.segmentId
+            turnIndex = line.turnIndex
+            time = line.time
+            text = line.text
+            showsSpeaker = TranscriptTextView.showsSpeaker(lines, at: index)
+            speakerId = line.speaker?.id
+            speakerName = line.speaker?.shortName
+            speakerNumber = line.speaker?.number
+            speakerIsMe = line.speaker?.isMe ?? false
+        }
+    }
+
+    /// Lines `range` of the transcript, each tagged with its index for the line menu.
+    static func attributedLines(_ lines: [TranscriptLine], _ range: Range<Int>) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for index in range {
+            let line = lines[index]
+            let showsSpeaker = showsSpeaker(lines, at: index)
             let tag: [NSAttributedString.Key: Any] = [lineKey: index]
 
             if showsSpeaker {
@@ -148,18 +174,22 @@ struct TranscriptTextView: NSViewRepresentable {
                         attributes: row.merging([.font: textFont, .foregroundColor: NSColor.labelColor]) { $1 }))
             }
         }
+        return result
+    }
 
-        if let partialText {
-            let style = paragraph(spacingBefore: 14)
-            result.append(
-                NSAttributedString(
-                    string: time(nil) + "\t",
-                    attributes: [.font: timeFont, .foregroundColor: timeColor, .paragraphStyle: style]))
-            result.append(
-                NSAttributedString(
-                    string: partialText + "\n",
-                    attributes: [.font: textFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style]))
-        }
+    /// The words being heard right now, after the saved lines.
+    static func attributedPartial(_ partialText: String?) -> NSAttributedString {
+        guard let partialText else { return NSAttributedString() }
+        let result = NSMutableAttributedString()
+        let style = paragraph(spacingBefore: 14)
+        result.append(
+            NSAttributedString(
+                string: time(nil) + "\t",
+                attributes: [.font: timeFont, .foregroundColor: timeColor, .paragraphStyle: style]))
+        result.append(
+            NSAttributedString(
+                string: partialText + "\n",
+                attributes: [.font: textFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style]))
         return result
     }
 
@@ -174,6 +204,54 @@ struct TranscriptTextView: NSViewRepresentable {
         /// changes then keep it there; scrolling up to read turns it off.
         var followsEnd = true
         private var popover: NSPopover?
+        /// How each line on screen looks, and where each starts in the text.
+        private var looks: [Look] = []
+        private var starts: [Int] = []
+        /// Where the saved lines end and the live line begins.
+        private var linesEnd = 0
+        private var partialText: String?
+
+        /// Brings the text up to date by replacing everything from the first
+        /// line that changed. New lines and the live line only touch the end;
+        /// a relabelled speaker earlier in the day redraws from that line on.
+        func show(_ lines: [TranscriptLine], partialText: String?) {
+            guard let textView, let storage = textView.textStorage else { return }
+            let looks = lines.indices.map { Look(lines, at: $0) }
+            let first = zip(self.looks, looks).prefix { $0 == $1 }.count
+            let linesChanged = first < self.looks.count || first < looks.count
+            guard linesChanged || partialText != self.partialText else { return }
+
+            let from = linesChanged ? (first < starts.count ? starts[first] : linesEnd) : linesEnd
+            let replacement = NSMutableAttributedString()
+            var starts = Array(self.starts.prefix(first))
+            if linesChanged {
+                var offset = from
+                for index in first..<lines.count {
+                    starts.append(offset)
+                    let line = TranscriptTextView.attributedLines(lines, index..<index + 1)
+                    replacement.append(line)
+                    offset += line.length
+                }
+            }
+            let newLinesEnd = linesChanged ? from + replacement.length : linesEnd
+            replacement.append(TranscriptTextView.attributedPartial(partialText))
+
+            let selection = textView.selectedRanges
+            storage.beginEditing()
+            storage.replaceCharacters(in: NSRange(location: from, length: storage.length - from), with: replacement)
+            storage.endEditing()
+            if selection.allSatisfy({ NSMaxRange($0.rangeValue) <= min(from, storage.length) }) {
+                textView.selectedRanges = selection
+            }
+
+            self.looks = looks
+            self.starts = starts
+            linesEnd = newLinesEnd
+            self.partialText = partialText
+            if followsEnd {
+                textView.scrollToEndOfDocument(nil)
+            }
+        }
 
         @objc func didScroll(_ notification: Notification) {
             guard let clipView = notification.object as? NSClipView, let textView else { return }
@@ -202,11 +280,7 @@ struct TranscriptTextView: NSViewRepresentable {
         }
 
         private func showEditor(for speaker: SpeakerProfile, atCharacter index: Int) {
-            guard let textView, let layoutManager = textView.layoutManager,
-                let container = textView.textContainer, let editor
-            else { return }
-            let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
-            var rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+            guard let textView, let editor, var rect = textView.rect(forCharacter: index) else { return }
             rect.origin.x += textView.textContainerOrigin.x
             rect.origin.y += textView.textContainerOrigin.y
 
@@ -234,7 +308,10 @@ final class TranscriptNSTextView: NSTextView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        guard let index = characterIndex(at: convert(event.locationInWindow, from: nil)) else {
+            super.rightMouseDown(with: event)
+            return
+        }
         let selection = selectedRange()
         if selection.length > 0 && NSLocationInRange(index, selection) {
             super.rightMouseDown(with: event)
@@ -244,6 +321,40 @@ final class TranscriptNSTextView: NSTextView {
         if let menu = coordinator?.menu(atCharacter: index) {
             NSMenu.popUpContextMenu(menu, with: event, for: self)
         }
+    }
+}
+
+extension TranscriptNSTextView {
+    /// The character under a point in the view, found through TextKit 2.
+    func characterIndex(at point: NSPoint) -> Int? {
+        guard let layout = textLayoutManager, let content = layout.textContentManager else { return nil }
+        let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        guard let fragment = layout.textLayoutFragment(for: inContainer) else { return nil }
+        let inFragment = NSPoint(
+            x: inContainer.x - fragment.layoutFragmentFrame.minX, y: inContainer.y - fragment.layoutFragmentFrame.minY)
+        guard
+            let line = fragment.textLineFragments.first(where: { $0.typographicBounds.maxY >= inFragment.y })
+                ?? fragment.textLineFragments.last
+        else { return nil }
+        let paragraphStart = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        let inLine = NSPoint(x: inFragment.x - line.typographicBounds.minX, y: inFragment.y - line.typographicBounds.minY)
+        return paragraphStart + min(line.characterIndex(for: inLine), max(line.characterRange.upperBound - 1, 0))
+    }
+
+    /// Where one character is drawn, in text container coordinates.
+    func rect(forCharacter index: Int) -> NSRect? {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+            let start = content.location(content.documentRange.location, offsetBy: index),
+            let end = content.location(start, offsetBy: 1),
+            let range = NSTextRange(location: start, end: end)
+        else { return nil }
+        layout.ensureLayout(for: range)
+        var rect = NSRect.null
+        layout.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, _, _ in
+            rect = rect.union(frame)
+            return true
+        }
+        return rect.isNull ? nil : rect
     }
 }
 

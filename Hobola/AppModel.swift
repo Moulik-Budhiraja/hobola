@@ -25,12 +25,12 @@ final class AppModel {
 
     private(set) var status: Status = .loadingModels(progress: nil) { didSet { libraryCache = nil } }
     /// Every saved utterance, oldest first.
-    private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil } }
+    private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
     private(set) var pauseReasons: Set<PauseReason> =
         UserDefaults.standard.bool(forKey: AppModel.userPausedKey) ? [.user] : []
-    private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil } }
+    private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil; todayCache = nil } }
     /// Topics from the segmenter, oldest first.
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
     /// Notes by topic ID.
@@ -44,6 +44,7 @@ final class AppModel {
     /// Ticks every minute so "live" and "now" stay current.
     private var minute = Date() { didSet { libraryCache = nil } }
     @ObservationIgnored private var libraryCache: Library?
+    @ObservationIgnored private var todayCache: (day: Date, lines: [TranscriptLine])?
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
     /// Conversations done and in total while Recheck runs; nil otherwise.
@@ -133,10 +134,14 @@ final class AppModel {
         return library
     }
 
-    /// Today's lines for the menu bar transcript.
+    /// Today's lines for the menu bar transcript. Rebuilt only after lines or
+    /// speakers change, not on every partial transcript.
     var todayLines: [TranscriptLine] {
+        // Reading these makes views that use the lines update when they change.
+        _ = (segments, speakers)
         let startOfDay = Calendar.current.startOfDay(for: Date())
-        return segments.filter { $0.start >= startOfDay }.flatMap { segment -> [TranscriptLine] in
+        if let todayCache, todayCache.day == startOfDay { return todayCache.lines }
+        let lines = segments.filter { $0.start >= startOfDay }.flatMap { segment -> [TranscriptLine] in
             guard let turns = segment.turns, !turns.isEmpty else {
                 return [
                     TranscriptLine(
@@ -151,6 +156,8 @@ final class AppModel {
                     text: turn.text)
             }
         }
+        todayCache = (startOfDay, lines)
+        return lines
     }
 
     func dismiss(_ review: Library.Review) {
