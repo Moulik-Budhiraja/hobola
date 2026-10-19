@@ -721,6 +721,8 @@ final class AppModel {
     }
 
     @ObservationIgnored private var hardwareRestarts: [Date] = []
+    /// Capture starts that failed in a row, for spacing out the retries.
+    @ObservationIgnored private var startFailures = 0
 
     /// Restarts after the microphone hardware changed. Restarting over and
     /// over means the chosen microphone isn't working, so Hobola goes back
@@ -787,16 +789,20 @@ final class AppModel {
             status = .failed(error.localizedDescription)
             // A microphone that is still switching over can refuse to start
             // for a moment, so try again shortly. After a few tries in a row,
-            // hardwareChanged goes back to the system default.
-            let recent = hardwareRestarts.filter { Date().timeIntervalSince($0) < 10 }.count
-            if recent <= 3 {
-                Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(1))
-                    await self?.hardwareChanged()
-                }
+            // hardwareChanged goes back to the system default. The default
+            // can stay busy for longer, such as while another app sets up a
+            // call, and nothing else would start it again, so keep trying
+            // less often instead of giving up.
+            startFailures += 1
+            let delay = startFailures <= 3 ? 1 : min(30, 5 * (startFailures - 3))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, case .failed = self.status else { return }
+                await self.hardwareChanged()
             }
             return
         }
+        startFailures = 0
         status = .listening
 
         let startDate = Date()
