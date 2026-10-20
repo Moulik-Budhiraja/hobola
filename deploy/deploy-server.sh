@@ -46,9 +46,9 @@ mounts=(-v "$root/data:/data" -v "$root/updates/public:/releases:ro")
 
 if [[ -f data/hobola.db ]]; then
   docker run --rm "${run_env[@]}" "${mounts[@]}" "$image" \
-    bun scripts/backup.ts "/data/backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ).db"
+    node scripts/backup.ts "/data/backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ).db"
 fi
-docker run --rm "${run_env[@]}" "${mounts[@]}" "$image" bun run db:migrate
+docker run --rm "${run_env[@]}" "${mounts[@]}" "$image" node scripts/migrate.ts
 
 candidate=hobola-web-${version//./-}
 docker rm -f "$candidate" >/dev/null 2>&1 || true

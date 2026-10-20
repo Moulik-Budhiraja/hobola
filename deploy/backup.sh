@@ -5,6 +5,6 @@ set -euo pipefail
 cd /root/hosting/production/hobola
 [[ -f data/hobola.db && -f current.container ]] || exit 0
 mkdir -p data/backups
-docker exec "$(cat current.container)" bun scripts/backup.ts "/data/backups/daily-$(date -u +%Y%m%d).db"
+docker exec "$(cat current.container)" node scripts/backup.ts "/data/backups/daily-$(date -u +%Y%m%d).db"
 find data/backups -name 'daily-*.db' -mtime +30 -delete
 find data/backups -name 'before-*.db' -mtime +90 -delete
