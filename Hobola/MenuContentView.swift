@@ -156,7 +156,7 @@ private struct MicrophoneItems: View {
 
     private func choose(_ uid: String?) {
         close()
-        model.inputDeviceUID = uid
+        model.chooseInputDevice(uid)
     }
 }
 

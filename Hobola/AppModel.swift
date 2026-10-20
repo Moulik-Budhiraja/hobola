@@ -80,24 +80,44 @@ final class AppModel {
     /// Microphones connected now, kept current as they come and go.
     private(set) var inputDevices = InputDevice.all()
     private(set) var defaultInput = InputDevice.systemDefault()
-    /// The microphone chosen in Settings or the menu bar. Nil follows the system default.
+    /// The microphone chosen in Settings or the menu bar. Nil follows the
+    /// system default. Only choosing changes it. When the chosen microphone
+    /// fails, Hobola uses the default for a while and keeps the choice.
     var inputDeviceUID: String? = UserDefaults.standard.string(forKey: InputDevice.selectionKey) {
         didSet {
             guard inputDeviceUID != oldValue else { return }
             UserDefaults.standard.set(inputDeviceUID, forKey: InputDevice.selectionKey)
+            useChosenDevice()
             Task { await restartCapture() }
         }
     }
 
+    /// Choosing the microphone that's already chosen tries it again now if
+    /// Hobola is on the default for the moment.
+    func chooseInputDevice(_ uid: String?) {
+        if uid == inputDeviceUID, usingDefaultForNow {
+            useChosenDevice()
+            Task { await restartCapture() }
+        } else {
+            inputDeviceUID = uid
+        }
+    }
+
+    /// The chosen microphone failed, so capture uses the system default until
+    /// `chosenRetryTask` tries it again.
+    @ObservationIgnored private var usingDefaultForNow = false
+    @ObservationIgnored private var chosenRetryTask: Task<Void, Never>?
+    /// Times in a row the chosen microphone failed, for spacing out the retries.
+    @ObservationIgnored private var chosenFailures = 0
+
     /// The microphone being started. Still set at launch means Hobola died
-    /// starting it, so it goes back to the system default.
+    /// starting it, so that launch uses the system default.
     private static let startingDeviceKey = "startingInputDeviceUID"
 
     init() {
         if UserDefaults.standard.string(forKey: Self.startingDeviceKey) != nil {
             UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
-            UserDefaults.standard.removeObject(forKey: InputDevice.selectionKey)
-            inputDeviceUID = nil
+            usingDefaultForNow = true
         }
         capture.onConfigurationChange = { [weak self] in
             Task { await self?.hardwareChanged() }
@@ -713,6 +733,7 @@ final class AppModel {
                     let isConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
                     // The chosen microphone came back, so switch to it from the default.
                     if self.inputDeviceUID != nil, !wasConnected, isConnected {
+                        self.useChosenDevice()
                         Task { await self.restartCapture() }
                     }
                 }
@@ -725,17 +746,40 @@ final class AppModel {
     @ObservationIgnored private var startFailures = 0
 
     /// Restarts after the microphone hardware changed. Restarting over and
-    /// over means the chosen microphone isn't working, so Hobola goes back
-    /// to the system default.
+    /// over means the chosen microphone isn't working, so Hobola uses the
+    /// system default for now.
     private func hardwareChanged() async {
         let now = Date()
         hardwareRestarts = hardwareRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
-        if hardwareRestarts.count > 3, inputDeviceUID != nil {
+        if hardwareRestarts.count > 3, inputDeviceUID != nil, !usingDefaultForNow {
             hardwareRestarts = []
-            inputDeviceUID = nil
-            return
+            useDefaultForNow()
         }
         await restartCapture()
+    }
+
+    /// AirPods connecting can make macOS switch inputs several times in a few
+    /// seconds, which looks the same as a chosen microphone that doesn't work.
+    /// So the choice stays saved, and Hobola tries it again after a minute,
+    /// then waits twice as long after each failure, up to half an hour.
+    private func useDefaultForNow() {
+        usingDefaultForNow = true
+        chosenFailures += 1
+        let minutes = min(30, 1 << min(chosenFailures - 1, 5))
+        chosenRetryTask?.cancel()
+        chosenRetryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(minutes * 60))
+            guard !Task.isCancelled, let self else { return }
+            self.usingDefaultForNow = false
+            await self.restartCapture()
+        }
+    }
+
+    private func useChosenDevice() {
+        chosenRetryTask?.cancel()
+        chosenRetryTask = nil
+        usingDefaultForNow = false
+        chosenFailures = 0
     }
 
     private func restartCapture() async {
@@ -773,13 +817,15 @@ final class AppModel {
         guard let transcriber else { return }
         let stream: AsyncStream<[Float]>
         do {
-            let device = inputDeviceUID.flatMap { uid in inputDevices.first { $0.uid == uid } }
+            let chosen = usingDefaultForNow ? nil : inputDeviceUID
+            let device = chosen.flatMap { uid in inputDevices.first { $0.uid == uid } }
             if let device {
                 UserDefaults.standard.set(device.uid, forKey: Self.startingDeviceKey)
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(10))
-                    if self?.captureTask != nil {
+                    if let self, self.captureTask != nil {
                         UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
+                        self.chosenFailures = 0
                     }
                 }
             }
@@ -817,6 +863,8 @@ final class AppModel {
     }
 
     private func stopCapture() async {
+        // Stopping isn't a crash, so the next launch keeps the chosen microphone.
+        UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
         capture.stop()
         await captureTask?.value
         captureTask = nil
