@@ -1,11 +1,11 @@
-FROM oven/bun:1-alpine
+FROM oven/bun:1-alpine AS build
 
 WORKDIR /usr/app
 
-RUN apk add --no-cache tzdata
+RUN apk add --no-cache --upgrade ca-certificates ca-certificates-bundle tzdata
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --cafile=/etc/ssl/certs/ca-certificates.crt
 
 # Only build and runtime inputs. Secrets come from config/app.env at runtime,
 # so .env files never enter the image.
@@ -22,5 +22,15 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # database client is created on import, so the build also needs a path.
 RUN SKIP_ENV_VALIDATION=1 DATABASE_URL=file:/tmp/build.db bun run build
 
+
+# Next.js runs on Node with the maintained distribution CA store.
+FROM node:24-alpine
+RUN apk add --no-cache --upgrade ca-certificates ca-certificates-bundle tzdata
+WORKDIR /usr/app
+COPY --from=build /usr/app /usr/app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    NODE_OPTIONS=--use-openssl-ca \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EXPOSE 3000
-CMD ["bun", "run", "start"]
+CMD ["node", "node_modules/next/dist/bin/next", "start"]
