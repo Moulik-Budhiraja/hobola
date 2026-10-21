@@ -2,6 +2,9 @@
 // server is writing. Used for daily backups and before each deploy.
 import { createClient } from "@libsql/client";
 
+import nextEnv from "@next/env";
+nextEnv.loadEnvConfig(process.cwd(), process.env.NODE_ENV !== "production");
+
 const destination = process.argv[2];
 const url = process.env.DATABASE_URL;
 if (!destination || !url) {
