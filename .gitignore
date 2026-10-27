@@ -9,3 +9,4 @@ Hobola/Hobola.entitlements
 .build/
 dist/
 iPhone/Info.plist
+Watch/Info.plist
