@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// What the iPhone recorded, on its way to the home Mac. Each file uploads to
+/// What the iPhone and the watch recorded, on its way to the home Mac. Each file uploads to
 /// the server's holding zone in the background, even after the app is closed.
 /// The phone deletes each file as soon as the server has it, and the server
 /// deletes its copy once the Mac has transcribed it.
@@ -48,11 +48,12 @@ final class Recordings {
     private(set) var hasChecked = false
 
     @ObservationIgnored weak var account: Account?
+    @ObservationIgnored private var watch: WatchLink?
     @ObservationIgnored private lazy var uploads = Uploads { [weak self] id, status in
         Task { @MainActor in self?.finished(id, status: status) }
     }
 
-    static let folderURL: URL = {
+    nonisolated static let folderURL: URL = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let url = support.appendingPathComponent("Recordings", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -66,7 +67,7 @@ final class Recordings {
 
     private static let indexURL = folderURL.appendingPathComponent("index.json")
 
-    static func fileURL(for id: UUID) -> URL {
+    nonisolated static func fileURL(for id: UUID) -> URL {
         folderURL.appendingPathComponent("\(id.uuidString.lowercased()).m4a")
     }
 
@@ -75,6 +76,11 @@ final class Recordings {
             let saved = try? JSONDecoder().decode([Clip].self, from: data)
         {
             clips = saved
+        }
+        watch = WatchLink { [weak self] clip in
+            Task { @MainActor in
+                self?.add(id: clip.id, sessionId: clip.sessionId, startedAt: clip.startedAt, duration: clip.duration)
+            }
         }
     }
 
@@ -91,9 +97,14 @@ final class Recordings {
 
     // MARK: Adding
 
-    /// A finished file from the recorder.
+    /// A finished file from the recorder or the watch.
     func add(id: UUID, sessionId: UUID, startedAt: Date, duration: TimeInterval) {
         let url = Self.fileURL(for: id)
+        // The watch can send a file twice. Once the first has gone up, the second isn't needed.
+        if let clip = clips.first(where: { $0.id == id }) {
+            if clip.uploaded { try? FileManager.default.removeItem(at: url) }
+            return
+        }
         guard duration >= 1, FileManager.default.fileExists(atPath: url.path) else {
             try? FileManager.default.removeItem(at: url)
             return

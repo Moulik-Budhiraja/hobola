@@ -4,6 +4,7 @@ options:
   deploymentTarget:
     macOS: "14.0"
     iOS: "26.0"
+    watchOS: "26.0"
   createIntermediateGroups: true
 
 packages:
@@ -80,6 +81,10 @@ targets:
       - iPhone
       - Hobola/Format.swift
       - Hobola/Sharing/NotesServer.swift
+      - Watch/WatchClip.swift
+    dependencies:
+      - target: HobolaWatch
+        embed: true
     info:
       path: iPhone/Info.plist
       properties:
@@ -103,5 +108,31 @@ targets:
         PRODUCT_NAME: Hobola
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+
+  # The watch app records with the iPhone's recorder and hands each file to
+  # the iPhone, which uploads it with its own.
+  HobolaWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+      - iPhone/Recorder.swift
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Hobola
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: dev.moulik.hobola.ios
+        # Keeps recording with the wrist down.
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp
+        CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO

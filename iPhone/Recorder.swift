@@ -6,7 +6,7 @@ import os
 /// upload as soon as it's done and nothing much is lost if the app is killed.
 /// A file ends at a quiet moment after 5 minutes, or at 10 minutes regardless,
 /// so words are rarely cut in two. Keeps going with the screen locked, and
-/// picks up again after a call.
+/// picks up again after a call. The watch app records with this too.
 @MainActor
 @Observable
 final class Recorder {
@@ -106,7 +106,12 @@ final class Recorder {
     private func beginClip() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers])
+            #if os(watchOS)
+                // The watch has no speaker to default to.
+                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
+            #else
+                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers])
+            #endif
             try session.setActive(true)
             let id = UUID()
             let recorder = try AVAudioRecorder(url: Recordings.fileURL(for: id), settings: Self.settings)
