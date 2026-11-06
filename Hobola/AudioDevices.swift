@@ -7,6 +7,13 @@ struct InputDevice: Hashable, Identifiable {
     let id: AudioDeviceID
     let uid: String
     let name: String
+    let transport: UInt32
+
+    /// Recording from a Bluetooth headset's microphone switches it into call
+    /// mode, which makes everything playing through it sound terrible.
+    var isBluetooth: Bool {
+        transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
 
     /// The saved choice. Nil follows the system's default input.
     static let selectionKey = "inputDeviceUID"
@@ -27,12 +34,25 @@ struct InputDevice: Hashable, Identifiable {
             guard hasInput(id), let uid = string(id, kAudioDevicePropertyDeviceUID),
                 let name = string(id, kAudioObjectPropertyName)
             else { return nil }
-            return InputDevice(id: id, uid: uid, name: name)
+            return InputDevice(id: id, uid: uid, name: name, transport: transport(id))
         }
     }
 
-    /// The system's default input, for "System Default (MacBook Pro Microphone)".
-    static func systemDefault() -> InputDevice? {
+    /// What "System Default" records from: the system's default input, unless
+    /// that's a Bluetooth headset. macOS makes AirPods the default input
+    /// whenever they connect, and recording from them all day would leave
+    /// them in call mode, so the Mac's own microphone is used instead.
+    static func forDefault() -> InputDevice? {
+        let devices = all()
+        let systemDefault = systemDefault(in: devices)
+        if let systemDefault, !systemDefault.isBluetooth { return systemDefault }
+        let skipped = [kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate]
+        return devices.first { $0.transport == kAudioDeviceTransportTypeBuiltIn }
+            ?? devices.first { !$0.isBluetooth && !skipped.contains($0.transport) }
+            ?? systemDefault ?? devices.first
+    }
+
+    private static func systemDefault(in devices: [InputDevice]) -> InputDevice? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -41,7 +61,7 @@ struct InputDevice: Hashable, Identifiable {
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr
         else { return nil }
-        return all().first { $0.id == id }
+        return devices.first { $0.id == id }
     }
 
     /// The device saved as the choice, if it's connected.
@@ -57,6 +77,16 @@ struct InputDevice: Hashable, Identifiable {
             mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
+    }
+
+    private static func transport(_ id: AudioDeviceID) -> UInt32 {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? value : 0
     }
 
     private static func string(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String? {

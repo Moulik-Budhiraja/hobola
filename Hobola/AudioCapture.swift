@@ -1,139 +1,294 @@
 import AVFoundation
 import AudioToolbox
+import CoreAudio
 
-/// Captures the chosen microphone, or the system default, and delivers 16 kHz mono Float32 chunks of
+/// Captures one microphone and delivers 16 kHz mono Float32 chunks of
 /// `chunkSize` samples, which is what the VAD and ASR models expect.
+///
+/// This is an input-only audio unit bound to that one microphone, not
+/// AVAudioEngine. When the system default changes, such as AirPods
+/// connecting, AVAudioEngine moves itself onto a device that joins the default
+/// input and output, whatever microphone it was given, and sets the AirPods'
+/// format. That records from the AirPods and switches them into call mode,
+/// so everything playing through them sounds terrible.
 final class AudioCapture {
     static let sampleRate: Double = 16_000
 
     private let chunkSize: Int
-    private var engine: AVAudioEngine?
-    private var continuation: AsyncStream<[Float]>.Continuation?
-    private var configObserver: NSObjectProtocol?
+    private var unit: AudioUnit?
+    private var reader: Unmanaged<Reader>?
+    private var device = AudioDeviceID(kAudioObjectUnknown)
+    private var deviceRate: Double = 0
+    private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var reportedChange = false
 
-    /// Called when the input device or its format changes (e.g. AirPods connect).
-    /// The engine stops itself in that case, so the owner should restart capture.
+    /// Called on the main queue when the microphone disconnects or changes
+    /// sample rate, such as when a call app switches AirPods into call mode.
+    /// Capture has stopped working, so the owner should restart it.
     var onConfigurationChange: (() -> Void)?
 
     init(chunkSize: Int) {
         self.chunkSize = chunkSize
     }
 
-    /// `device` nil follows the system's default input.
-    func start(device: AudioDeviceID? = nil) throws -> AsyncStream<[Float]> {
+    func start(device: AudioDeviceID?) throws -> AsyncStream<[Float]> {
         stop()
+        guard let device else { throw CaptureError.noInputDevice }
 
-        let engine = AVAudioEngine()
+        var description = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        var instance: AudioUnit?
+        guard let component = AudioComponentFindNext(nil, &description),
+            AudioComponentInstanceNew(component, &instance) == noErr, let unit = instance
+        else { throw CaptureError.failed("no audio unit") }
+
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
-        var failure: Error?
-        // AVAudioEngine raises Objective-C exceptions, such as when a
-        // Bluetooth microphone is still switching over. One that unwinds
-        // through Swift breaks the app later, so it becomes an error here.
-        let exception = HBLCatchException {
-            do {
-                try Self.listen(with: engine, device: device, chunkSize: chunkSize, continuation: continuation)
-            } catch {
-                failure = error
-            }
-        }
-        if let error = exception.map({ CaptureError.engine($0.reason ?? $0.name.rawValue) }) ?? failure {
+        let reader: Unmanaged<Reader>
+        do {
+            reader = try Self.configure(unit, device: device, chunkSize: chunkSize, continuation: continuation)
+        } catch {
+            AudioComponentInstanceDispose(unit)
             continuation.finish()
-            Self.release(engine)
+            throw error
+        }
+        do {
+            try check(AudioUnitInitialize(unit), "couldn't set it up")
+            try check(AudioOutputUnitStart(unit), "couldn't start it")
+        } catch {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            reader.release()
+            continuation.finish()
             throw error
         }
 
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self, weak engine] _ in
-            // Choosing a device makes the engine report a change it has
-            // already handled, and restarting for that would choose it again,
-            // forever. The engine stops itself when the hardware really
-            // changes, so only a stopped engine needs a restart.
-            guard let engine, !engine.isRunning else { return }
-            self?.onConfigurationChange?()
-        }
-
-        self.engine = engine
-        self.continuation = continuation
+        self.unit = unit
+        self.reader = reader
+        self.device = device
+        deviceRate = Self.nominalRate(device)
+        reportedChange = false
+        watch(device)
         return stream
     }
 
-    private static func listen(
-        with engine: AVAudioEngine, device: AudioDeviceID?, chunkSize: Int,
+    private static func configure(
+        _ unit: AudioUnit, device: AudioDeviceID, chunkSize: Int,
         continuation: AsyncStream<[Float]>.Continuation
-    ) throws {
-        let input = engine.inputNode
-        if var device, let unit = input.audioUnit {
-            // Has to be set before the input's format is read or a tap installed.
+    ) throws -> Unmanaged<Reader> {
+        // Element 1 is the input side and element 0 the output side. Output
+        // stays off, so Hobola never opens or changes a speaker or headphones.
+        var on: UInt32 = 1
+        var off: UInt32 = 0
+        try check(
+            AudioUnitSetProperty(
+                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on, UInt32(MemoryLayout<UInt32>.size)),
+            "couldn't turn on input")
+        try check(
+            AudioUnitSetProperty(
+                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &off, UInt32(MemoryLayout<UInt32>.size)),
+            "couldn't turn off output")
+        var device = device
+        try check(
             AudioUnitSetProperty(
                 unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device,
-                UInt32(MemoryLayout<AudioDeviceID>.size))
-        }
-        let inputFormat = input.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw CaptureError.noInputDevice
-        }
+                UInt32(MemoryLayout<AudioDeviceID>.size)),
+            "couldn't select it")
+
+        var hardware = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check(
+            AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hardware, &size),
+            "couldn't read its format")
+        guard hardware.mSampleRate > 0, hardware.mChannelsPerFrame > 0 else { throw CaptureError.noInputDevice }
+
+        // The unit can't change the sample rate of input, so it delivers the
+        // microphone's own rate, mono, and Reader converts to 16 kHz.
         guard
+            let deviceFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: hardware.mSampleRate, channels: 1, interleaved: false),
             let targetFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
-        else {
-            throw CaptureError.unsupportedFormat
+                commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+            let converter = AVAudioConverter(from: deviceFormat, to: targetFormat)
+        else { throw CaptureError.unsupportedFormat }
+        var client = deviceFormat.streamDescription.pointee
+        try check(
+            AudioUnitSetProperty(
+                unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &client,
+                UInt32(MemoryLayout<AudioStreamBasicDescription>.size)),
+            "couldn't set its format")
+
+        var maxFrames: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, &size)
+
+        let reader = Unmanaged.passRetained(
+            Reader(
+                unit: unit, capacity: max(maxFrames, 8192), converter: converter, chunkSize: chunkSize,
+                continuation: continuation))
+        var callback = AURenderCallbackStruct(inputProc: inputCallback, inputProcRefCon: reader.toOpaque())
+        do {
+            try check(
+                AudioUnitSetProperty(
+                    unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &callback,
+                    UInt32(MemoryLayout<AURenderCallbackStruct>.size)),
+                "couldn't listen to it")
+        } catch {
+            reader.release()
+            throw error
         }
-
-        var pending: [Float] = []
-        pending.reserveCapacity(chunkSize * 2)
-        var converter: AVAudioConverter?
-
-        // No format, so the tap takes whatever the device delivers. The format
-        // read above can still be the previous microphone's while a new one
-        // switches over, and a tap with the wrong one raises an exception.
-        // The tap block runs serially on one audio thread, so its state needs no lock.
-        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
-            if converter?.inputFormat != buffer.format {
-                converter = AVAudioConverter(from: buffer.format, to: targetFormat)
-            }
-            guard let converter, let samples = convert(buffer, with: converter, to: targetFormat) else { return }
-            pending.append(contentsOf: samples)
-            while pending.count >= chunkSize {
-                continuation.yield(Array(pending.prefix(chunkSize)))
-                pending.removeFirst(chunkSize)
-            }
-        }
-
-        engine.prepare()
-        try engine.start()
+        return reader
     }
 
     func stop() {
-        if let configObserver {
-            NotificationCenter.default.removeObserver(configObserver)
+        for (address, block) in listeners {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(device, &address, .main, block)
         }
-        configObserver = nil
-        if let engine {
-            _ = HBLCatchException {
-                engine.inputNode.removeTap(onBus: 0)
-                engine.stop()
+        listeners = []
+        if let unit {
+            // Once disposed, the unit makes no more callbacks, so the reader can go.
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+        unit = nil
+        reader?.takeUnretainedValue().finish()
+        reader?.release()
+        reader = nil
+    }
+
+    /// Reports the microphone disconnecting or changing sample rate. These
+    /// also fire for changes that leave it the same, so it's checked first.
+    private func watch(_ device: AudioDeviceID) {
+        for selector in [kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                guard let self, self.device == device, !self.reportedChange else { return }
+                guard !Self.isAlive(device) || Self.nominalRate(device) != self.deviceRate else { return }
+                self.reportedChange = true
+                self.onConfigurationChange?()
             }
-            Self.release(engine)
+            if AudioObjectAddPropertyListenerBlock(device, &address, .main, block) == noErr {
+                listeners.append((address, block))
+            }
         }
-        engine = nil
-        continuation?.finish()
-        continuation = nil
     }
 
-    /// Core Audio can still call back into a stopped engine for a moment,
-    /// which crashes if it's already freed.
-    private static func release(_ engine: AVAudioEngine) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { _ = engine }
+    private static func isAlive(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &alive) == noErr && alive != 0
     }
 
-    private static func convert(
-        _ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat
-    ) -> [Float]? {
-        let ratio = format.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+    private static func nominalRate(_ device: AudioDeviceID) -> Double {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var rate: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate)
+        return rate
+    }
 
+    enum CaptureError: LocalizedError {
+        case noInputDevice
+        case unsupportedFormat
+        case failed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noInputDevice: "No microphone found"
+            case .unsupportedFormat: "Microphone format not supported"
+            case .failed(let reason): "The microphone didn't start: \(reason)"
+            }
+        }
+    }
+}
+
+private func check(_ status: OSStatus, _ failure: String) throws {
+    guard status == noErr else { throw AudioCapture.CaptureError.failed("\(failure) (\(status))") }
+}
+
+/// Runs on Core Audio's real-time thread, so it only renders into the buffer
+/// allocated up front and hands a copy to the reader's queue.
+private let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
+    let reader = Unmanaged<Reader>.fromOpaque(refCon).takeUnretainedValue()
+    guard frames <= reader.capacity else { return kAudioUnitErr_TooManyFramesToProcess }
+    var list = AudioBufferList(
+        mNumberBuffers: 1,
+        mBuffers: AudioBuffer(
+            mNumberChannels: 1, mDataByteSize: frames * UInt32(MemoryLayout<Float>.size),
+            mData: UnsafeMutableRawPointer(reader.samples)))
+    let status = AudioUnitRender(reader.unit, flags, timeStamp, bus, frames, &list)
+    guard status == noErr else { return status }
+    let samples = Array(UnsafeBufferPointer(start: reader.samples, count: Int(frames)))
+    reader.queue.async { reader.receive(samples) }
+    return noErr
+}
+
+/// Converts what the microphone delivers to 16 kHz and cuts it into chunks.
+/// Everything but `samples` is only touched on `queue`.
+private final class Reader {
+    let unit: AudioUnit
+    let capacity: UInt32
+    let samples: UnsafeMutablePointer<Float>
+    let queue = DispatchQueue(label: "dev.moulik.hobola.capture", qos: .userInitiated)
+    private let converter: AVAudioConverter
+    private let chunkSize: Int
+    private let continuation: AsyncStream<[Float]>.Continuation
+    private var pending: [Float] = []
+
+    init(
+        unit: AudioUnit, capacity: UInt32, converter: AVAudioConverter, chunkSize: Int,
+        continuation: AsyncStream<[Float]>.Continuation
+    ) {
+        self.unit = unit
+        self.capacity = capacity
+        samples = .allocate(capacity: Int(capacity))
+        self.converter = converter
+        self.chunkSize = chunkSize
+        self.continuation = continuation
+        pending.reserveCapacity(chunkSize * 2)
+    }
+
+    deinit {
+        samples.deallocate()
+    }
+
+    func receive(_ input: [Float]) {
+        guard !input.isEmpty, let converted = convert(input) else { return }
+        pending.append(contentsOf: converted)
+        while pending.count >= chunkSize {
+            continuation.yield(Array(pending.prefix(chunkSize)))
+            pending.removeFirst(chunkSize)
+        }
+    }
+
+    /// Ends the stream after any audio already handed over.
+    func finish() {
+        queue.async { self.continuation.finish() }
+    }
+
+    private func convert(_ input: [Float]) -> [Float]? {
+        guard
+            let buffer = AVAudioPCMBuffer(
+                pcmFormat: converter.inputFormat, frameCapacity: AVAudioFrameCount(input.count)),
+            let channel = buffer.floatChannelData?[0]
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(input.count)
+        input.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: input.count) }
+
+        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
+        let capacity = AVAudioFrameCount((Double(input.count) * ratio).rounded(.up)) + 32
+        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
+            return nil
+        }
         var consumed = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, outStatus in
@@ -145,21 +300,7 @@ final class AudioCapture {
             outStatus.pointee = .haveData
             return buffer
         }
-        guard status != .error, let channel = output.floatChannelData?[0] else { return nil }
-        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
-    }
-
-    enum CaptureError: LocalizedError {
-        case noInputDevice
-        case unsupportedFormat
-        case engine(String)
-
-        var errorDescription: String? {
-            switch self {
-            case .noInputDevice: "No microphone found"
-            case .unsupportedFormat: "Microphone format not supported"
-            case .engine(let reason): "The microphone didn't start: \(reason)"
-            }
-        }
+        guard status != .error, let result = output.floatChannelData?[0] else { return nil }
+        return Array(UnsafeBufferPointer(start: result, count: Int(output.frameLength)))
     }
 }

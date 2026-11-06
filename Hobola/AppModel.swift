@@ -79,7 +79,10 @@ final class AppModel {
     private var needsRestart = false
     /// Microphones connected now, kept current as they come and go.
     private(set) var inputDevices = InputDevice.all()
-    private(set) var defaultInput = InputDevice.systemDefault()
+    /// What "System Default" records from, which skips Bluetooth headsets.
+    private(set) var defaultInput = InputDevice.forDefault()
+    /// The microphone capture is running on.
+    @ObservationIgnored private var captureDeviceUID: String?
     /// The microphone chosen in Settings or the menu bar. Nil follows the
     /// system default. Only choosing changes it. When the chosen microphone
     /// fails, Hobola uses the default for a while and keeps the choice.
@@ -729,11 +732,20 @@ final class AppModel {
                     guard let self else { return }
                     let wasConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
                     self.inputDevices = InputDevice.all()
-                    self.defaultInput = InputDevice.systemDefault()
+                    self.defaultInput = InputDevice.forDefault()
                     let isConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
                     // The chosen microphone came back, so switch to it from the default.
                     if self.inputDeviceUID != nil, !wasConnected, isConnected {
                         self.useChosenDevice()
+                    }
+                    // Capture stays on one microphone, so it moves when the
+                    // one it should use changes, such as the system default.
+                    // A microphone appearing can also be what a failed start
+                    // was waiting for.
+                    let wanted = self.deviceToCapture()?.uid
+                    let moved = self.captureTask != nil && wanted != self.captureDeviceUID
+                    let unblocked = self.captureTask == nil && self.isFailed && wanted != nil
+                    if moved || unblocked {
                         Task { await self.restartCapture() }
                     }
                 }
@@ -782,6 +794,17 @@ final class AppModel {
         chosenFailures = 0
     }
 
+    /// The chosen microphone if it's connected and working, otherwise what
+    /// "System Default" records from.
+    private func deviceToCapture() -> InputDevice? {
+        let chosen = usingDefaultForNow ? nil : inputDeviceUID
+        return chosen.flatMap { uid in inputDevices.first { $0.uid == uid } } ?? InputDevice.forDefault()
+    }
+
+    private var isFailed: Bool {
+        if case .failed = status { true } else { false }
+    }
+
     private func restartCapture() async {
         needsRestart = true
         await reconcileCapture()
@@ -817,9 +840,8 @@ final class AppModel {
         guard let transcriber else { return }
         let stream: AsyncStream<[Float]>
         do {
-            let chosen = usingDefaultForNow ? nil : inputDeviceUID
-            let device = chosen.flatMap { uid in inputDevices.first { $0.uid == uid } }
-            if let device {
+            let device = deviceToCapture()
+            if let device, device.uid == inputDeviceUID {
                 UserDefaults.standard.set(device.uid, forKey: Self.startingDeviceKey)
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(10))
@@ -830,6 +852,7 @@ final class AppModel {
                 }
             }
             stream = try capture.start(device: device?.id)
+            captureDeviceUID = device?.uid
         } catch {
             UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
             status = .failed(error.localizedDescription)
@@ -868,6 +891,7 @@ final class AppModel {
         capture.stop()
         await captureTask?.value
         captureTask = nil
+        captureDeviceUID = nil
         partialText = nil
     }
 
