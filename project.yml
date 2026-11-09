@@ -65,12 +65,30 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
+    scheme:
+      testTargets:
+        - HobolaTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
+
+  # Unit tests run inside the app, which starts nothing while tests run.
+  HobolaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - HobolaTests
+    dependencies:
+      - target: Hobola
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Hobola.app/Contents/MacOS/Hobola
+        BUNDLE_LOADER: $(TEST_HOST)
 
   # The iPhone app records, uploads to the server's holding zone for the home
   # Mac to transcribe, and reads and organises notes like the website.

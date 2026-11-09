@@ -18,6 +18,12 @@ enum Entry {
         // Log lines as they happen, even when output goes to a file.
         setlinebuf(stdout)
         let arguments = Array(CommandLine.arguments.dropFirst())
+        // Unit tests load into the app. Run nothing but the event loop, so
+        // tests don't record or touch saved data.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApplication.shared.run()
+            exit(0)
+        }
         if (CommandLine.arguments.first as NSString?)?.lastPathComponent == AgentAccess.commandName {
             exit(HobolaCLI.run(arguments))
         }
