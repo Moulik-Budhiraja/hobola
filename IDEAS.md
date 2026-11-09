@@ -10,7 +10,13 @@ Recording pauses when the Mac sleeps, the screen locks, the lid closes or the ba
 
 ## Calls
 
-Hobola records calls on the Mac by itself, the way Granola does. A call app holding the microphone means a call: FaceTime, phone calls relayed from an iPhone, Zoom, Teams, Slack, Discord, WhatsApp, Webex and the like, or any browser, which only takes the microphone for Meet, Teams on the web and so on. Core Audio lists every process using audio and says which ones are using the microphone, so Hobola watches that list. A call starts once a call app has held the microphone for 2 seconds and ends 12 seconds after no call app does, so a call can move between apps without splitting.
+Hobola records calls on the Mac by itself, the way Granola does. Core Audio lists every process using audio and says which ones are using the microphone, so Hobola watches that list. An app holding the microphone is only the first sign of a call, because plenty of apps use it for other things. A second sign has to agree:
+
+- Apps that only take the microphone for calls, like Zoom, Teams, Webex and FaceTime, need nothing more.
+- Messengers like WhatsApp, Slack, Discord and Telegram also record voice messages, so they must be playing audio as well. A call always does; recording a voice message doesn't.
+- A browser must be on a meeting page. Hobola reads the browser's tabs through the Accessibility API: Chrome, Arc, Edge and Brave name the tab that's recording ("Meet - abc-defg-hij - Microphone recording"), and only that tab counts. Safari doesn't, so the tab in front of each window counts. The page counts when its address or title is Meet, Teams, Zoom on the web, a Slack huddle, Jitsi, Webex and so on. Dictation, voice search or a voice note in a browser stay in-person listening.
+
+A call starts once it's confirmed for 2 seconds, stays confirmed while the app keeps the microphone, so switching tabs mid-call doesn't end it, and ends 12 seconds after no call app holds the microphone, so a call can move between apps without splitting.
 
 During a call, in-person listening stops and the call is recorded as two separate tracks:
 

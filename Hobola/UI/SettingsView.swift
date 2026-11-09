@@ -109,12 +109,21 @@ private struct CallSettings: View {
                         }
                     }
                 }
+                LabeledContent("Calls in a browser") {
+                    HStack(spacing: 8) {
+                        Text(model.canSeeBrowserTabs ? "Recording" : "Needs Accessibility access")
+                            .foregroundStyle(.secondary)
+                        if !model.canSeeBrowserTabs {
+                            Button("Open Settings") { BrowserTabs.openSettings() }
+                        }
+                    }
+                }
             }
         } header: {
             Text("Calls")
         } footer: {
             Text(
-                "When FaceTime, Zoom, Meet, Teams, Slack or another call app uses the mic, Hobola records the call as its own note: your mic as you, and the call's audio as everyone else."
+                "When you're on a FaceTime, Zoom, Meet, Teams, Slack or other call, Hobola records it as its own note: your mic as you, and the call's audio as everyone else. Accessibility access lets Hobola see which browser tab is using the mic, so dictation or voice search isn't mistaken for a call."
             )
             .font(Theme.caption)
             .foregroundStyle(.secondary)

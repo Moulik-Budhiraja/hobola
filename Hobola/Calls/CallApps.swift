@@ -1,8 +1,8 @@
 import Foundation
 
-/// An app that is on a call whenever it uses the microphone. Browsers count
-/// too, because a browser only takes the microphone for Meet, Teams, Zoom on
-/// the web and the like.
+/// An app that can be on a call. Using the microphone is the first sign;
+/// `check` says what else confirms it, since browsers and messengers also
+/// take the microphone for other things.
 struct CallApp: Hashable, Sendable {
     enum Kind: String, Codable, Sendable {
         /// A call app such as Zoom.
@@ -22,12 +22,24 @@ struct CallApp: Hashable, Sendable {
     /// `com.google.Chrome.helper` belongs to `com.google.Chrome`.
     let bundleIDs: [String]
 
-    /// What the call is called in notes: `Zoom`, or `Google Meet` for a browser
-    /// on a page that looks like a Meet.
-    func label(windowTitles: [String] = []) -> String {
-        guard kind == .browser, let service = Self.webService(in: windowTitles) else { return name }
-        return service
+    /// What else must be true for the app using the microphone to be on a call.
+    enum Check: Sendable {
+        /// Nothing: the app only takes the microphone for calls, like Zoom.
+        case micAlone
+        /// It also plays audio. Messengers take the microphone to record
+        /// voice messages too, which plays nothing; a call always does.
+        case twoWayAudio
+        /// The tab using the microphone is a meeting page (`MeetingPages`).
+        case meetingPage
     }
+
+    var check: Check {
+        if kind == .browser { return .meetingPage }
+        return Self.messengers.contains(id) ? .twoWayAudio : .micAlone
+    }
+
+    /// Apps that also record voice messages or clips.
+    private static let messengers: Set<String> = ["whatsapp", "telegram", "signal", "messenger", "slack", "discord"]
 
     func matches(_ bundleID: String) -> Bool {
         bundleIDs.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
@@ -92,25 +104,4 @@ struct CallApp: Hashable, Sendable {
         CallApp(id: "zen", name: "Zen", kind: .browser, bundleIDs: ["app.zen-browser.zen"]),
         CallApp(id: "chromium", name: "Chromium", kind: .browser, bundleIDs: ["org.chromium.Chromium"]),
     ]
-
-    /// The web call a browser window is on, from its title. Titles are only
-    /// readable with screen recording access, so this is a nicety.
-    static func webService(in titles: [String]) -> String? {
-        let services: [(name: String, hints: [String])] = [
-            ("Google Meet", ["meet.google.com", "google meet", "meet - "]),
-            ("Zoom", ["zoom meeting", "zoom.us", "zoom workplace"]),
-            ("Microsoft Teams", ["microsoft teams", "teams.microsoft.com", "teams.live.com"]),
-            ("Slack huddle", ["huddle"]),
-            ("Discord", ["discord"]),
-            ("WhatsApp", ["whatsapp"]),
-            ("Webex", ["webex"]),
-            ("Jitsi Meet", ["jitsi"]),
-            ("Whereby", ["whereby"]),
-        ]
-        let lowered = titles.map { $0.lowercased() }
-        for service in services where lowered.contains(where: { title in service.hints.contains { title.contains($0) } }) {
-            return service.name
-        }
-        return nil
-    }
 }

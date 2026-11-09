@@ -42,15 +42,65 @@ final class CallAppTests: XCTestCase {
         XCTAssertEqual(CallApp.matching(bundleID: "com.example.caller", extra: ["com.example.caller"])?.kind, .app)
     }
 
-    func testWebServiceFromWindowTitles() {
-        XCTAssertEqual(CallApp.webService(in: ["Meet - abc-defg-hij"]), "Google Meet")
-        XCTAssertEqual(CallApp.webService(in: ["Inbox", "Weekly sync | Microsoft Teams"]), "Microsoft Teams")
-        XCTAssertNil(CallApp.webService(in: ["YouTube"]))
-        let chrome = CallApp.catalog.first { $0.id == "chrome" }!
-        XCTAssertEqual(chrome.label(windowTitles: ["Meet - abc-defg-hij"]), "Google Meet")
-        XCTAssertEqual(chrome.label(windowTitles: []), "Chrome")
-        let zoom = CallApp.catalog.first { $0.id == "zoom" }!
-        XCTAssertEqual(zoom.label(windowTitles: ["Meet - abc"]), "Zoom")
+    func testWhatConfirmsACall() {
+        XCTAssertEqual(CallApp.catalog.first { $0.id == "zoom" }?.check, .micAlone)
+        XCTAssertEqual(CallApp.catalog.first { $0.id == "facetime" }?.check, .micAlone)
+        XCTAssertEqual(CallApp.catalog.first { $0.id == "whatsapp" }?.check, .twoWayAudio)
+        XCTAssertEqual(CallApp.catalog.first { $0.id == "slack" }?.check, .twoWayAudio)
+        XCTAssertEqual(CallApp.catalog.first { $0.id == "chrome" }?.check, .meetingPage)
+    }
+}
+
+final class MeetingPagesTests: XCTestCase {
+    private typealias Tab = MeetingPages.Tab
+
+    func testMeetingAddresses() {
+        XCTAssertEqual(MeetingPages.service(url: "https://meet.google.com/abc-defg-hij", title: ""), "Google Meet")
+        XCTAssertEqual(MeetingPages.service(url: "meet.google.com/abc-defg-hij?authuser=0", title: ""), "Google Meet")
+        XCTAssertEqual(MeetingPages.service(url: "https://teams.microsoft.com/v2/", title: ""), "Microsoft Teams")
+        XCTAssertEqual(MeetingPages.service(url: "https://app.zoom.us/wc/123456789/join", title: ""), "Zoom")
+        XCTAssertEqual(MeetingPages.service(url: "https://app.slack.com/huddle/T1/C2", title: ""), "Slack huddle")
+        XCTAssertEqual(MeetingPages.service(url: "https://discord.com/channels/1/2", title: ""), "Discord")
+        XCTAssertEqual(MeetingPages.service(url: "https://acme.webex.com/meet/jo", title: ""), "Webex")
+        XCTAssertEqual(MeetingPages.service(url: "https://meet.jit.si/Standup", title: ""), "Jitsi Meet")
+    }
+
+    func testOtherPagesAreNotMeetings() {
+        // Dictation, voice search and voice notes use the microphone too.
+        XCTAssertNil(MeetingPages.service(url: "https://www.google.com/search?q=weather", title: "weather - Google Search"))
+        XCTAssertNil(MeetingPages.service(url: "https://docs.google.com/document/d/1/edit", title: "Notes - Google Docs"))
+        XCTAssertNil(MeetingPages.service(url: "https://web.whatsapp.com", title: "WhatsApp"))
+        XCTAssertNil(MeetingPages.service(url: "https://zoom.us/pricing", title: "Plans & Pricing | Zoom"))
+        XCTAssertNil(MeetingPages.service(url: "https://app.slack.com/client/T1/C2", title: "general - Acme - Slack"))
+        XCTAssertNil(MeetingPages.service(url: "https://meet.google.com.evil.example/abc", title: "x"))
+    }
+
+    func testMeetingTitles() {
+        XCTAssertEqual(MeetingPages.service(url: nil, title: "Meet - abc-defg-hij"), "Google Meet")
+        XCTAssertEqual(MeetingPages.service(url: nil, title: "Meet – Weekly sync"), "Google Meet")
+        XCTAssertEqual(MeetingPages.service(url: nil, title: "Weekly sync | Microsoft Teams"), "Microsoft Teams")
+        XCTAssertNil(MeetingPages.service(url: nil, title: "YouTube"))
+    }
+
+    func testTheRecordingTabDecides() {
+        // A Meet open in another tab doesn't make dictation a call.
+        let dictating = [Tab(title: "Meet - abc-defg-hij"), Tab(title: "Voice typing - Google Docs", isUsingMicrophone: true)]
+        XCTAssertNil(MeetingPages.meeting(in: dictating))
+        let meeting = [Tab(title: "Inbox"), Tab(title: "Meet - abc-defg-hij", isUsingMicrophone: true)]
+        XCTAssertEqual(MeetingPages.meeting(in: meeting), "Google Meet")
+    }
+
+    func testWithoutARecordingMarkTheFrontTabCounts() {
+        // Safari doesn't mark the tab, so the tab in front of each window decides.
+        let joining = [Tab(title: "Inbox"), Tab(title: "Daily", url: "meet.google.com/abc", isSelected: true)]
+        XCTAssertEqual(MeetingPages.meeting(in: joining), "Google Meet")
+        let dictating = [Tab(title: "Meet - abc-defg-hij"), Tab(title: "Notes - Google Docs", isSelected: true)]
+        XCTAssertNil(MeetingPages.meeting(in: dictating))
+        // A second window in front of a Meet still counts.
+        let twoWindows = [Tab(title: "Meet - abc-defg-hij", isSelected: true), Tab(title: "Inbox", isSelected: true)]
+        XCTAssertEqual(MeetingPages.meeting(in: twoWindows), "Google Meet")
+        XCTAssertNil(MeetingPages.meeting(in: [Tab(title: "Inbox", url: "mail.google.com", isSelected: true)]))
+        XCTAssertNil(MeetingPages.meeting(in: []))
     }
 }
 
@@ -137,6 +187,33 @@ final class CallDetectionTests: XCTestCase {
         ]
         let targets = CallDetection.tapTargets(processes, apps: [chrome], excludingPID: ownPID)
         XCTAssertEqual(targets.map(\.objectID), [1, 2])
+    }
+
+    func testBrowserNeedsAMeetingPage() {
+        let processes = [process(1, pid: 300, "com.google.Chrome.helper", app: "com.google.Chrome", input: true)]
+        let onMeet = CallDetection.confirm(chrome, processes: processes, excludingPID: ownPID) {
+            [MeetingPages.Tab(title: "Meet - abc-defg-hij", isUsingMicrophone: true)]
+        }
+        XCTAssertEqual(onMeet, "Google Meet")
+        let dictating = CallDetection.confirm(chrome, processes: processes, excludingPID: ownPID) {
+            [MeetingPages.Tab(title: "Untitled - Google Docs", isUsingMicrophone: true)]
+        }
+        XCTAssertNil(dictating)
+        // Without Accessibility there are no tabs, so it isn't a call.
+        XCTAssertNil(CallDetection.confirm(chrome, processes: processes, excludingPID: ownPID) { [] })
+    }
+
+    func testMessengerNeedsToPlayAudio() {
+        let whatsapp = CallApp.catalog.first { $0.id == "whatsapp" }!
+        let voiceMessage = [process(1, pid: 500, "net.whatsapp.WhatsApp", input: true)]
+        XCTAssertNil(CallDetection.confirm(whatsapp, processes: voiceMessage, excludingPID: ownPID) { [] })
+        let call = [process(1, pid: 500, "net.whatsapp.WhatsApp", input: true, output: true)]
+        XCTAssertEqual(CallDetection.confirm(whatsapp, processes: call, excludingPID: ownPID) { [] }, "WhatsApp")
+    }
+
+    func testMeetingAppsNeedOnlyTheMicrophone() {
+        let processes = [process(1, pid: 600, "us.zoom.xos", input: true)]
+        XCTAssertEqual(CallDetection.confirm(zoom, processes: processes, excludingPID: ownPID) { [] }, "Zoom")
     }
 
     private func started(with apps: [CallApp]) -> CallDetection {

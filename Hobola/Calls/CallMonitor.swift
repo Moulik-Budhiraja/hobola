@@ -20,6 +20,19 @@ final class CallMonitor {
     private var pendingRefresh = false
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private var lastApps: [CallApp] = []
+    private var lastOnMic: [String] = []
+    /// What each confirmed app's call is called, by app ID. An app stays
+    /// confirmed while it keeps the microphone, so switching tabs mid-call
+    /// doesn't end the call.
+    private var confirmed: [String: String] = [:]
+    /// Apps using the microphone that aren't on a call, already logged.
+    private var rejected: Set<String> = []
+    /// Tabs change without Core Audio noticing, so a browser holding the
+    /// microphone off a meeting page is checked again every few seconds.
+    private var recheckTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    /// Each process's bundle ID and app, which don't change while it runs.
+    private var identities: [pid_t: (bundleID: String, appBundleID: String?)] = [:]
 
     var call: CallDetection.Call? { detection.call }
 
@@ -33,6 +46,17 @@ final class CallMonitor {
             listListener = block
         }
         refresh()
+        // Core Audio doesn't always say when a process starts using the
+        // microphone, such as a browser's audio service that was already
+        // playing. Reading the list is cheap, so it's also checked every second.
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                let current = Self.currentProcesses(identities: &self.identities)
+                if current != self.processes { self.refresh(current) }
+            }
+        }
     }
 
     func stop() {
@@ -44,6 +68,8 @@ final class CallMonitor {
         for (id, block) in watched { Self.unwatch(id, block) }
         watched = [:]
         deadlineTask?.cancel()
+        pollTask?.cancel()
+        recheckTask?.cancel()
     }
 
     /// Processes of the apps on the call, whose audio is the other side.
@@ -51,15 +77,10 @@ final class CallMonitor {
         CallDetection.tapTargets(processes, apps: call.activeApps, excludingPID: ownPID)
     }
 
-    /// What to call the call in notes: `Zoom`, or `Google Meet` when a
-    /// browser's window title gives the site away.
+    /// What to call the call in notes: `Zoom`, or `Google Meet` for a
+    /// browser on a Meet.
     func label(for call: CallDetection.Call) -> String {
-        let names = call.apps.map { app -> String in
-            guard app.kind == .browser else { return app.name }
-            let pids = Set(processes.filter { $0.callApp == app }.map(\.pid))
-            let owners = Set(pids.map { Self.responsiblePID(for: $0) })
-            return app.label(windowTitles: Self.windowTitles(pids: pids.union(owners)))
-        }
+        let names = call.apps.map { confirmed[$0.id] ?? $0.name }
         var unique: [String] = []
         for name in names where !unique.contains(name) { unique.append(name) }
         return unique.joined(separator: " and ")
@@ -78,14 +99,19 @@ final class CallMonitor {
         }
     }
 
-    private func refresh() {
-        processes = Self.currentProcesses()
+    private func refresh(_ current: [AudioProcess]? = nil) {
+        processes = current ?? Self.currentProcesses(identities: &identities)
         // A new process can start using the microphone before its listener is
         // in place, so read everything again once it is.
         if watchProcesses() { scheduleRefresh() }
-        let apps = CallDetection.appsOnCall(processes, excludingPID: ownPID)
+        let onMic = CallDetection.appsOnCall(processes, excludingPID: ownPID)
+        if ProcessInfo.processInfo.environment["HOBOLA_DEBUG_TABS"] != nil, onMic.map(\.id) != lastOnMic {
+            print("On the microphone: \(onMic.map(\.name))")
+            lastOnMic = onMic.map(\.id)
+        }
+        let apps = confirmedApps(onMic)
         if apps != lastApps {
-            print("Call apps using the microphone: \(apps.isEmpty ? "none" : apps.map(\.name).joined(separator: ", "))")
+            print("Calls: \(apps.isEmpty ? "none" : apps.map { confirmed[$0.id] ?? $0.name }.joined(separator: ", "))")
             lastApps = apps
         }
         for event in detection.update(apps: apps, now: Date()) {
@@ -93,6 +119,57 @@ final class CallMonitor {
         }
         onProcessesChanged?()
         scheduleDeadline()
+    }
+
+    /// The apps on the microphone that are on a call. Each is confirmed
+    /// once, then stays confirmed until it lets go of the microphone.
+    private func confirmedApps(_ onMic: [CallApp]) -> [CallApp] {
+        let ids = Set(onMic.map(\.id))
+        confirmed = confirmed.filter { ids.contains($0.key) }
+        rejected = rejected.intersection(ids)
+        var waiting = false
+        let apps = onMic.filter { app in
+            if confirmed[app.id] != nil { return true }
+            let label = CallDetection.confirm(app, processes: processes, excludingPID: ownPID) {
+                self.browserTabs(app)
+            }
+            guard let label else {
+                if app.check == .meetingPage { waiting = true }
+                if rejected.insert(app.id).inserted {
+                    print("\(app.name) is using the microphone but isn't on a call (\(Self.reason(app.check)))")
+                }
+                return false
+            }
+            confirmed[app.id] = label
+            rejected.remove(app.id)
+            print("\(app.name) is on a call: \(label)")
+            return true
+        }
+        recheckTask?.cancel()
+        recheckTask = nil
+        if waiting {
+            recheckTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                self?.refresh()
+            }
+        }
+        return apps
+    }
+
+    private static func reason(_ check: CallApp.Check) -> String {
+        switch check {
+        case .micAlone: ""
+        case .twoWayAudio: "it isn't playing audio, as when recording a voice message"
+        case .meetingPage:
+            BrowserTabs.isTrusted ? "no meeting page is using it" : "Hobola needs Accessibility access to see its tabs"
+        }
+    }
+
+    /// The tabs of the browser behind this app's processes.
+    private func browserTabs(_ app: CallApp) -> [MeetingPages.Tab] {
+        let pids = Set(processes.filter { $0.callApp == app && $0.isRunningInput }.map { Self.responsiblePID(for: $0.pid) })
+        return pids.flatMap { BrowserTabs.tabs(pid: $0) }
     }
 
     /// Each process says when it starts or stops using the microphone.
@@ -140,23 +217,31 @@ final class CallMonitor {
 
     // MARK: - Reading Core Audio
 
-    static func currentProcesses() -> [AudioProcess] {
+    /// The processes now. `identities` caches who each process is between calls.
+    static func currentProcesses(identities: inout [pid_t: (bundleID: String, appBundleID: String?)]) -> [AudioProcess] {
         var address = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
         guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
+        var seen: Set<pid_t> = []
+        let processes = ids.compactMap { id -> AudioProcess? in
             guard let pid: pid_t = value(id, kAudioProcessPropertyPID) else { return nil }
-            let bundleID = string(id, kAudioProcessPropertyBundleID) ?? ""
-            let owner = responsiblePID(for: pid)
-            let appBundleID = owner != pid ? bundleIdentifier(of: owner) : nil
+            seen.insert(pid)
+            let identity = identities[pid] ?? {
+                let owner = responsiblePID(for: pid)
+                return (string(id, kAudioProcessPropertyBundleID) ?? "", owner != pid ? bundleIdentifier(of: owner) : nil)
+            }()
+            identities[pid] = identity
+            let (bundleID, appBundleID) = identity
             return AudioProcess(
                 objectID: id, pid: pid, bundleID: bundleID, appBundleID: appBundleID,
                 isRunningInput: (value(id, kAudioProcessPropertyIsRunningInput) as UInt32? ?? 0) != 0,
                 isRunningOutput: (value(id, kAudioProcessPropertyIsRunningOutput) as UInt32? ?? 0) != 0)
         }
+        identities = identities.filter { seen.contains($0.key) }
+        return processes
     }
 
     private typealias ResponsibleFunction = @convention(c) (pid_t) -> pid_t
@@ -186,18 +271,6 @@ final class CallMonitor {
             if url.pathExtension == "app" { return Bundle(url: url)?.bundleIdentifier }
         }
         return nil
-    }
-
-    /// Titles of the processes' on-screen windows. Without screen recording
-    /// access macOS leaves the titles out, and this returns nothing.
-    private static func windowTitles(pids: Set<pid_t>) -> [String] {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]]
-        else { return [] }
-        return windows.compactMap { window in
-            guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid) else { return nil }
-            return window[kCGWindowName as String] as? String
-        }
     }
 
     private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {

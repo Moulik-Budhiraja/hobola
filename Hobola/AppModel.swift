@@ -80,6 +80,9 @@ final class AppModel {
         }
     }
     private(set) var systemAudioAccess = SystemAudioPermission.status()
+    /// Accessibility lets Hobola see a browser's tabs, which is how it tells
+    /// a Meet from dictation. Without it, browsers never count as calls.
+    private(set) var canSeeBrowserTabs = BrowserTabs.isTrusted
     /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
     private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
@@ -1172,12 +1175,15 @@ final class AppModel {
     /// Asks for system audio access at launch rather than when the first
     /// call starts, so the first call isn't missing the other side.
     private func requestSystemAudioAccess() async {
-        guard recordCalls, systemAudioAccess == .unknown else { return }
+        guard recordCalls else { return }
+        if !canSeeBrowserTabs { BrowserTabs.requestAccess() }
+        guard systemAudioAccess == .unknown else { return }
         systemAudioAccess = await SystemAudioPermission.request()
     }
 
     func refreshSystemAudioAccess() {
         systemAudioAccess = SystemAudioPermission.status()
+        canSeeBrowserTabs = BrowserTabs.isTrusted
     }
 
     private func handle(_ events: [TranscriberEvent]) async {

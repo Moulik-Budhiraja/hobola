@@ -16,9 +16,11 @@ struct AudioProcess: Hashable, Sendable {
     var callApp: CallApp? { CallApp.matching(bundleID: bundleID, appBundleID: appBundleID) }
 }
 
-/// Decides when a call starts and ends from which processes use the
-/// microphone, the way Granola does: a call app holding the microphone means
-/// a call. Pure, so it can be tested with made-up process lists.
+/// Decides when a call starts and ends. An app that can be on a call holding
+/// the microphone is the first sign, and `confirm` checks a second one for
+/// apps that also use the microphone for other things: a browser must be on
+/// a meeting page and a messenger must be playing audio too. Pure, so it
+/// can be tested with made-up process lists and tabs.
 ///
 /// A call starts once a call app has held the microphone for `startDelay`, so
 /// an app checking the microphone for a moment isn't a call. It ends once no
@@ -48,6 +50,23 @@ struct CallDetection {
     private(set) var call: Call?
     private var candidateSince: Date?
     private var lastActive: Date?
+
+    /// What to call the call if `app`, which is using the microphone, is
+    /// really on one; nil if not. `tabs` reads a browser's tabs and is only
+    /// called for browsers.
+    static func confirm(
+        _ app: CallApp, processes: [AudioProcess], excludingPID: Int32, tabs: () -> [MeetingPages.Tab]
+    ) -> String? {
+        switch app.check {
+        case .micAlone:
+            return app.name
+        case .twoWayAudio:
+            let playing = processes.contains { $0.pid != excludingPID && $0.callApp == app && $0.isRunningOutput }
+            return playing ? app.name : nil
+        case .meetingPage:
+            return MeetingPages.meeting(in: tabs())
+        }
+    }
 
     /// Call apps holding the microphone, in a stable order.
     static func appsOnCall(_ processes: [AudioProcess], excludingPID: Int32) -> [CallApp] {
