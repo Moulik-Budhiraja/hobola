@@ -1,0 +1,200 @@
+import CoreAudio
+import Foundation
+
+/// Records one call as two tracks kept apart: the owner's microphone and
+/// what the call apps play. Each track has its own transcriber, so the
+/// microphone's lines are the owner's and the call's lines are split
+/// between the other people on it. Both tracks are also saved whole.
+///
+/// When the call plays through speakers, the microphone hears the other
+/// side too. Microphone lines wait until the call's audio has been
+/// transcribed past them, and lines that only repeat what the call said
+/// are dropped (`EchoFilter`).
+@MainActor
+final class CallSession {
+    private(set) var record: CallRecord
+    private let micCapture = AudioCapture(chunkSize: Transcriber.chunkSize)
+    private let tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
+    private let micTranscriber: Transcriber
+    private let remoteTranscriber: Transcriber
+    private let micWriter: CallTrackWriter?
+    private let remoteWriter: CallTrackWriter?
+    private var micTask: Task<Void, Never>?
+    private var remoteTask: Task<Void, Never>?
+
+    /// Microphone lines waiting for the call's audio to catch up.
+    private var pendingMic: [Utterance] = []
+    /// Recent lines from the call's audio, to check microphone lines against.
+    private var remoteHeard: [EchoFilter.Heard] = []
+    /// How far the call's audio has been transcribed.
+    private var remoteThrough: Date
+    private var remoteSpeaking = false
+    private(set) var micDeviceUID: String?
+
+    /// Saves a line. The app model owns the transcript.
+    private let save: (Utterance, CallTrack) async -> Void
+    /// Speech starting and stopping and live text on the microphone, for the menu bar.
+    private let onMicEvent: (TranscriberEvent) -> Void
+
+    /// How long a microphone line waits at most for the call's audio.
+    private static let maxHold: TimeInterval = 20
+
+    init(
+        record: CallRecord, micTranscriber: Transcriber, remoteTranscriber: Transcriber,
+        save: @escaping (Utterance, CallTrack) async -> Void, onMicEvent: @escaping (TranscriberEvent) -> Void
+    ) {
+        self.record = record
+        self.micTranscriber = micTranscriber
+        self.remoteTranscriber = remoteTranscriber
+        self.save = save
+        self.onMicEvent = onMicEvent
+        remoteThrough = record.startedAt
+        func writer(_ url: URL) -> CallTrackWriter? {
+            do {
+                return try CallTrackWriter(url: url, start: record.startedAt)
+            } catch {
+                print("Couldn't create \(url.lastPathComponent): \(error)")
+                return nil
+            }
+        }
+        micWriter = writer(record.micURL)
+        remoteWriter = writer(record.remoteURL)
+    }
+
+    /// Called when the microphone disconnects or changes format, like `AudioCapture`'s.
+    var onMicConfigurationChange: (() -> Void)? {
+        get { micCapture.onConfigurationChange }
+        set { micCapture.onConfigurationChange = newValue }
+    }
+
+    /// Starts tapping the call's audio. The microphone starts separately, so
+    /// a microphone that won't start doesn't lose the other side.
+    func startRemote(processes: [AudioObjectID]) {
+        let start = record.startedAt
+        let stream = tap.start(processes: processes, clockStart: start)
+        let transcriber = remoteTranscriber
+        let writer = remoteWriter
+        remoteTask = Task { [weak self] in
+            await transcriber.reset(streamStartDate: start)
+            var samples = 0
+            for await chunk in stream {
+                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / AudioCapture.sampleRate))
+                samples += chunk.count
+                let events = await transcriber.process(chunk)
+                await self?.handleRemote(events, through: start.addingTimeInterval(Double(samples) / AudioCapture.sampleRate))
+            }
+            await self?.handleRemote(await transcriber.flush(), through: .distantFuture)
+        }
+    }
+
+    /// Moves the tap when the call's processes change.
+    func retarget(processes: [AudioObjectID]) {
+        tap.retarget(processes)
+    }
+
+    func updateTitle(_ title: String, appIDs: [String]) {
+        record.title = title
+        record.appIDs = appIDs
+    }
+
+    /// Starts, or restarts, the microphone side on `device`.
+    func startMic(device: InputDevice?) async throws {
+        await stopMic()
+        let stream = try micCapture.start(device: device?.id)
+        micDeviceUID = device?.uid
+        let start = Date()
+        let transcriber = micTranscriber
+        let writer = micWriter
+        micTask = Task { [weak self] in
+            await transcriber.reset(streamStartDate: start)
+            var samples = 0
+            for await chunk in stream {
+                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / AudioCapture.sampleRate))
+                samples += chunk.count
+                await self?.handleMic(await transcriber.process(chunk))
+            }
+            await self?.handleMic(await transcriber.flush())
+        }
+    }
+
+    func stopMic() async {
+        micCapture.stop()
+        await micTask?.value
+        micTask = nil
+        micDeviceUID = nil
+    }
+
+    var isMicRunning: Bool { micTask != nil }
+
+    /// Stops recording both tracks now. `stop` then finishes transcribing them.
+    func stopCapturing() {
+        micCapture.stop()
+        tap.stop()
+    }
+
+    /// Stops both tracks, saves what's left and returns the finished record.
+    func stop() async -> CallRecord {
+        stopCapturing()
+        await stopMic()
+        await remoteTask?.value
+        remoteTask = nil
+        await release(force: true)
+        micWriter?.close()
+        remoteWriter?.close()
+        record.endedAt = Date()
+        record.heardRemoteAudio = tap.heardSound
+        return record
+    }
+
+    private func handleRemote(_ events: [TranscriberEvent], through: Date) async {
+        for event in events {
+            switch event {
+            case .speechStarted: remoteSpeaking = true
+            case .speechEnded: remoteSpeaking = false
+            case .partial: break
+            case .utterance(let utterance):
+                remoteHeard.append(Self.heard(utterance))
+                await save(utterance, .remote)
+            }
+        }
+        remoteThrough = through
+        let cutoff = Date().addingTimeInterval(-120)
+        remoteHeard.removeAll { $0.end < cutoff }
+        await release(force: false)
+    }
+
+    private func handleMic(_ events: [TranscriberEvent]) async {
+        for event in events {
+            if case .utterance(let utterance) = event {
+                pendingMic.append(utterance)
+            } else {
+                onMicEvent(event)
+            }
+        }
+        await release(force: false)
+    }
+
+    private static func heard(_ utterance: Utterance) -> EchoFilter.Heard {
+        EchoFilter.Heard(start: utterance.start, end: utterance.end, text: utterance.text, timed: utterance.words)
+    }
+
+    /// Saves microphone lines once the call's audio has been transcribed past
+    /// them, unless they turn out to be its echo.
+    private func release(force: Bool) async {
+        let route = OutputRoute.current()
+        let now = Date()
+        while let utterance = pendingMic.first {
+            let caughtUp = remoteThrough > utterance.end.addingTimeInterval(EchoFilter.slack) && !remoteSpeaking
+            guard force || !route.canEcho || caughtUp || now.timeIntervalSince(utterance.end) > Self.maxHold
+            else { return }
+            pendingMic.removeFirst()
+            if route.canEcho, EchoFilter.isEcho(Self.heard(utterance), remote: remoteHeard) {
+                record.echoesDropped += 1
+                print("Call: dropped a microphone line heard from the speakers: \(utterance.text)")
+                continue
+            }
+            onMicEvent(.utterance(utterance))
+            await save(utterance, .mic)
+        }
+    }
+}

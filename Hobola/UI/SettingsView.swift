@@ -92,6 +92,45 @@ private struct AccountSettings: View {
     }
 }
 
+/// Recording calls, and the system audio permission it needs for the other side.
+private struct CallSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Section {
+            Toggle("Record calls", isOn: $model.recordCalls)
+            if model.recordCalls {
+                LabeledContent("Other side of calls") {
+                    HStack(spacing: 8) {
+                        Text(accessText)
+                            .foregroundStyle(.secondary)
+                        if model.systemAudioAccess != .authorized {
+                            Button("Open Settings") { SystemAudioPermission.openSettings() }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Calls")
+        } footer: {
+            Text(
+                "When FaceTime, Zoom, Meet, Teams, Slack or another call app uses the mic, Hobola records the call as its own note: your mic as you, and the call's audio as everyone else."
+            )
+            .font(Theme.caption)
+            .foregroundStyle(.secondary)
+        }
+        .onAppear { model.refreshSystemAudioAccess() }
+    }
+
+    private var accessText: String {
+        switch model.systemAudioAccess {
+        case .authorized: "Recording"
+        case .denied: "Needs System Audio Recording access"
+        case .unknown: "Asks for access on the first call"
+        }
+    }
+}
+
 private struct GeneralSettings: View {
     let model: AppModel
 
@@ -118,9 +157,8 @@ private struct GeneralSettings: View {
                 }
                 .unavailable()
             }
+            CallSettings(model: model)
             Section("Stop listening when") {
-                Toggle("Another app is using the mic", isOn: .constant(false))
-                    .unavailable()
                 Toggle("The screen is locked", isOn: $pausesWhenLocked)
                 Picker("Battery is below", selection: .constant(20)) {
                     Text("20%").tag(20)

@@ -52,6 +52,11 @@ struct InputDevice: Hashable, Identifiable {
             ?? systemDefault ?? devices.first
     }
 
+    /// The system's default input, whatever it is.
+    static func systemDefault() -> InputDevice? {
+        systemDefault(in: all())
+    }
+
     private static func systemDefault(in devices: [InputDevice]) -> InputDevice? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
