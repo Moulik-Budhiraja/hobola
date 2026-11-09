@@ -21,6 +21,9 @@ final class CallAppTests: XCTestCase {
         // A helper's own bundle ID extends its app's.
         XCTAssertEqual(CallApp.matching(bundleID: "com.google.Chrome.helper", extra: [])?.id, "chrome")
         XCTAssertEqual(CallApp.matching(bundleID: "com.tinyspeck.slackmacgap.helper", extra: [])?.id, "slack")
+        // Helium (net.imput.helium) runs its audio service in a helper too.
+        XCTAssertEqual(CallApp.matching(bundleID: "net.imput.helium.helper", extra: [])?.id, "helium")
+        XCTAssertEqual(CallApp.matching(bundleID: "net.imput.helium.helper", extra: [])?.check, .meetingPage)
         // Safari's audio runs in WebKit's shared process; the responsible app decides.
         XCTAssertEqual(
             CallApp.matching(bundleID: "com.apple.WebKit.GPU", appBundleID: "com.apple.Safari", extra: [])?.id, "safari")
