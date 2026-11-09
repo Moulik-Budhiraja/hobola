@@ -1,0 +1,62 @@
+07:19:28 FEA693E6 remote    S2       I wanted to talk about the launch plan for the new billing page.
+07:19:36 FEA693E6 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:19:44 FEA693E6 remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:19:54 FEA693E6 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:20:02 FEA693E6 remote    S2       Great, let's also email the Beta customers on Wednesday with the release notes.
+07:20:12 FEA693E6 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:26:09 17EEFE97 remote    S2       Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:26:18 17EEFE97 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:26:27 17EEFE97 remote    S3       From design side the invoices table still needs a dark mode pass before Tuesday.
+07:26:35 17EEFE97 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:26:45 17EEFE97 remote    S2       Great, let's also email the Beta customers on Wednesday with the release notes.
+07:26:54 17EEFE97 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:27:44 96B6A255 remote    S2       joining I wanted to talk about the launch plan for the new billing page
+07:27:53 96B6A255 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:28:01 96B6A255 remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:28:11 96B6A255 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:28:19 96B6A255 remote    S2       Great, let's also email the beta customers on Wednesday with the release notes.
+07:28:29 96B6A255 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:30:46 - in-person S3       Okay, I will ask Priya to
+07:33:46 - in-person S3       Sure, I think we should ship the billing.
+07:33:52 0DA1EA6F remote    S3       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:34:06 0DA1EA6F remote    S3       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:40:55 DF2B3B25 remote    S2       Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:41:04 DF2B3B25 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:41:12 DF2B3B25 remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:41:22 DF2B3B25 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:41:30 DF2B3B25 remote    S2       Great, let's also email the Beta customers on Wednesday with the release notes.
+07:41:40 DF2B3B25 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:43:04 - in-person S3       Sure, I think we should ship the billing.
+07:43:09 86C61155 remote    S3       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:43:06 86C61155 mic       Me       page next Tuesday after the security review.
+07:43:23 86C61155 remote    S3       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:43:18 86C61155 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:45:27 9780550A remote    S2       Joining, I wanted to talk about the launch plan for the new billing page.
+07:45:35 9780550A mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:45:44 9780550A remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:45:53 9780550A mic       Me       Okay, I will ask Priya to finish.
+07:45:56 - in-person ?        Ark mode work by Monday afternoon.
+07:46:02 6554D55A remote    S2       Great. Let's also email the beta customers on Wednesday with the release.
+07:46:11 6554D55A mic       Me       Agreed. I
+07:46:12 - in-person ?        that email and share it in the channel tomorrow morning.
+07:47:29 2FD61431 remote    S2       Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:47:47 2FD61431 remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:47:35 2FD61431 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:47:53 2FD61431 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:48:05 2FD61431 remote    S2       Great, let's also email the beta customers on Wednesday with the release notes.
+07:48:11 2FD61431 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:53:14 B9772F50 remote    S2       Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:53:22 B9772F50 mic       Me       Sure, I think we should ship the billing page next to
+07:53:33 B9772F50 remote    S3       Voice's table still needs a dark mode pass before Tuesday.
+07:53:40 B9772F50 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:53:50 B9772F50 remote    S2       Great, let's also email the Beta customers on Wednesday with the release notes.
+07:53:58 B9772F50 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:54:40 F8A72E3A remote    S2       For joining, I wanted to talk about the launch plan for the new billing page.
+07:54:49 F8A72E3A mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:55:25 21257938 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.
+07:56:09 3A937A67 remote    S2       Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:56:19 3A937A67 mic       Me       Sure, I think we should ship the billing page next Tuesday after the security review.
+07:56:27 3A937A67 remote    S3       From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:56:37 3A937A67 mic       Me       Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:56:45 3A937A67 remote    S2       Great, let's also email the beta customers on Wednesday with the release notes.
+07:56:55 3A937A67 mic       Me       Agreed, I'll draft that email and share it in the channel tomorrow morning.

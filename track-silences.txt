@@ -1,0 +1,51 @@
+== data/Calls/2026-11-09/071928-fea693e6 (Chrome)
+  mic.m4a: Duration: 00:01:10.34 start: 0 end: 8.768562 start: 13.429312 end: 26.765625 start: 31.003125 end: 44.763438 start: 48.584313 end: 70.204
+  remote.m4a: Duration: 00:01:10.59 start: 3.569562 end: 16.784312 start: 21.391313 end: 34.749187 start: 39.385438 end: 70.46
+== data/Calls/2026-11-09/072146-ea460b87 (Chrome)
+  mic.m4a: Duration: 00:00:25.02 start: 0 end: 24.892
+  remote.m4a: Duration: 00:00:25.02 start: 0 end: 24.892
+== data/Calls/2026-11-09/072213-c3079e9a (Chrome)
+  mic.m4a: Duration: 00:00:25.54 start: 0 end: 25.404
+  remote.m4a: Duration: 00:00:25.54 start: 0 end: 25.404
+== data/Calls/2026-11-09/072554-17eefe97 (Safari and Chrome)
+  mic.m4a: Duration: 00:01:24.93 start: 0 end: 23.408062 start: 28.06425 end: 41.405125 start: 45.642812 end: 59.402938 start: 63.224313 end: 84.796
+  remote.m4a: Duration: 00:01:24.67 start: 0 end: 14.874063 start: 19.576625 end: 32.79175 start: 37.304063 end: 50.661938 start: 55.297812 end: 84.54
+== data/Calls/2026-11-09/072744-96b6a255 (Chrome)
+  mic.m4a: Duration: 00:01:10.85 start: 4.246437 end: 8.860375 start: 13.520188 end: 17.454062 start: 22.067688 end: 26.857312 start: 31.09 end: 35.425313 start: 40.0625 end: 44.855063 start: 48.67575 end: 70.716
+  remote.m4a: Duration: 00:01:10.85 start: 4.2915 end: 17.506812 start: 22.12025 end: 35.478063 start: 40.118688 end: 70.716
+== data/Calls/2026-11-09/073057-1a3757c2 (Zoom)
+  mic.m4a: Duration: 00:00:37.82 start: 0 end: 37.692
+  remote.m4a: Duration: 00:00:38.08 start: 0 end: 37.948
+== data/Calls/2026-11-09/073349-0da1ea6f (Zoom)
+  mic.m4a:   remote.m4a: == data/Calls/2026-11-09/074022-6be8c917 (Chrome)
+  mic.m4a: Duration: 00:00:11.97 start: 0 end: 11.836
+  remote.m4a: Duration: 00:00:11.46 start: 0 end: 11.324
+== data/Calls/2026-11-09/074055-df2b3b25 (Chrome)
+  mic.m4a: Duration: 00:01:10.59 start: 4.54875 end: 9.144 start: 13.804625 end: 17.770312 start: 22.377375 end: 27.140812 start: 31.373875 end: 35.735188 start: 40.367 end: 45.138625 start: 48.959625 end: 70.46
+  remote.m4a: Duration: 00:01:10.59 start: 4.608875 end: 17.856 start: 22.43925 end: 35.796937 start: 40.42875 end: 70.46
+== data/Calls/2026-11-09/074306-86c61155 (Zoom)
+  mic.m4a: Duration: 00:00:53.18 start: 2.50325 end: 11.727625 start: 15.960375 end: 53.052
+  remote.m4a: Duration: 00:00:53.18 start: 0 end: 3.256625 start: 7.90625 end: 16.964688 start: 21.185813 end: 53.052
+== data/Calls/2026-11-09/074527-9780550a (Chrome)
+  mic.m4a: Duration: 00:00:29.12 start: 0 end: 8.792063 start: 13.448063 end: 26.789125
+  remote.m4a: Duration: 00:00:29.12 start: 4.279562 end: 17.499938 start: 22.108125 end: 28.988
+== data/Calls/2026-11-09/074600-6554d55a (Chrome)
+  mic.m4a: Duration: 00:00:11.97 start: 0 end: 10.942938
+  remote.m4a: Duration: 00:00:11.97 start: 0 end: 1.641312 start: 5.67575 end: 11.836
+== data/Calls/2026-11-09/074726-2fd61431 (Safari)
+  mic.m4a: Duration: 00:01:02.40 start: 0 end: 8.870875 start: 13.526687 end: 26.867812 start: 31.100438 end: 44.865563 start: 48.686312 end: 62.268
+  remote.m4a: Duration: 00:01:02.40 start: 0 end: 2.944562 start: 7.645 end: 20.806687 start: 25.400313 end: 38.757875 start: 43.395 end: 62.268
+== data/Calls/2026-11-09/075314-b9772f50 (Chrome)
+  mic-2.m4a: Duration: 00:01:02.34 start: 0 end: 26.853313 start: 31.085875 end: 44.851062 start: 48.67175 end: 62.204
+  mic.m4a: Duration: 00:00:11.71 start: 0 end: 8.777313
+  remote-2.m4a: Duration: 00:01:02.40 start: 0 end: 19.903875 start: 23.21825 end: 36.576125 start: 41.221375 end: 62.268
+  remote.m4a: Duration: 00:00:11.71 start: 5.318313 end: 11.58
+== data/Calls/2026-11-09/075440-f8a72e3a (Chrome)
+  mic.m4a: Duration: 00:00:17.86 start: 0 end: 8.797625 start: 13.45825 end: 17.724
+  remote.m4a: Duration: 00:00:17.86 start: 4.39425 end: 17.60875
+== data/Calls/2026-11-09/075522-21257938 (Chrome)
+  mic.m4a: Duration: 00:00:24.51 start: 0 end: 2.961438 start: 6.78225 end: 24.38
+  remote.m4a: Duration: 00:00:24.51 start: 0 end: 24.38
+== data/Calls/2026-11-09/075604-3a937a67 (Safari and Chrome)
+  mic.m4a: Duration: 00:01:16.99 start: 0 end: 15.240375 start: 19.901125 end: 33.2375 start: 37.475188 end: 51.23525 start: 55.056 end: 76.86
+  remote.m4a: Duration: 00:01:17.25 start: 0 end: 6.011125 start: 10.710812 end: 23.949063 start: 28.54275 end: 41.90025 start: 46.5455 end: 77.116

@@ -1,0 +1,43 @@
+<!doctype html>
+<title>Hobola test call</title>
+<h1 id="state">starting</h1>
+<pre id="log"></pre>
+<script>
+// A stand-in for a web call: holds the microphone like Meet does, and plays the
+// "remote" speakers to the user through a real WebRTC peer connection.
+const params = new URLSearchParams(location.search);
+const seconds = Number(params.get('seconds') || 75);
+const delay = Number(params.get('delay') || 3);
+const log = (m) => { document.getElementById('log').textContent += new Date().toISOString() + ' ' + m + '\n'; console.log(m); };
+const state = (s) => { document.getElementById('state').textContent = s; document.title = 'Hobola test call - ' + s; };
+let mic, pc1, pc2, player;
+async function start() {
+  mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } });
+  log('microphone: ' + mic.getAudioTracks()[0].label);
+  state('in call');
+  const source = new Audio('remote.wav');
+  source.crossOrigin = 'anonymous';
+  const ctx = new AudioContext();
+  const node = ctx.createMediaElementSource(source);
+  const dest = ctx.createMediaStreamDestination();
+  node.connect(dest);
+  pc1 = new RTCPeerConnection(); pc2 = new RTCPeerConnection();
+  pc1.onicecandidate = (e) => e.candidate && pc2.addIceCandidate(e.candidate);
+  pc2.onicecandidate = (e) => e.candidate && pc1.addIceCandidate(e.candidate);
+  player = new Audio(); player.autoplay = true;
+  pc2.ontrack = (e) => { player.srcObject = e.streams[0]; log('remote track arrived'); };
+  dest.stream.getTracks().forEach((t) => pc1.addTrack(t, dest.stream));
+  const offer = await pc1.createOffer(); await pc1.setLocalDescription(offer); await pc2.setRemoteDescription(offer);
+  const answer = await pc2.createAnswer(); await pc2.setLocalDescription(answer); await pc1.setRemoteDescription(answer);
+  setTimeout(() => { source.play(); log('remote speech playing'); }, delay * 1000);
+  setTimeout(end, seconds * 1000);
+}
+function end() {
+  mic && mic.getTracks().forEach((t) => t.stop());
+  pc1 && pc1.close(); pc2 && pc2.close();
+  player && player.pause();
+  state('ended'); log('call ended, microphone released');
+}
+window.endCall = end;
+start().catch((e) => { state('error'); log(String(e)); });
+</script>

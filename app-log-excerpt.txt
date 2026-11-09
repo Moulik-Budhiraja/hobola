@@ -1,0 +1,130 @@
+07:22:11.424 Call ended: Chrome, last active 2026-11-09 07:21:59 +0000
+07:22:11.446 Call EA460B87-3075-471B-8D47-E2A67076709C finished: Chrome, 25 s, remote audio silent, 0 echoes dropped
+07:22:11.897 Call apps using the microphone: Chrome
+07:22:13.933 Call started: Chrome
+07:22:13.974 Recording Chrome call C3079E9A-308D-44BB-98C6-CD7DEA1E2167, tapping ["com.google.Chrome.helper[44518]"], output speakers
+07:22:14.002 Call microphone: BlackHole 2ch
+07:22:27.492 Call apps using the microphone: none
+07:22:39.391 Call ended: Chrome, last active 2026-11-09 07:22:27 +0000
+07:22:39.407 Call C3079E9A-308D-44BB-98C6-CD7DEA1E2167 finished: Chrome, 25 s, remote audio silent, 0 echoes dropped
+07:25:52.669 Call apps using the microphone: Safari
+07:25:54.823 Call started: Safari
+07:25:54.895 Recording Safari call 17EEFE97-280F-4376-93A0-0C05AC95C06A, tapping ["com.apple.WebKit.GPU[46639]", "com.apple.Safari[46613]"], output speakers
+07:25:54.931 Call microphone: BlackHole 2ch
+07:26:07.251 Call apps using the microphone: Chrome, Safari
+07:26:07.281 Call changed: now Chrome, Safari
+07:26:28.063 Call apps using the microphone: Chrome
+07:26:28.100 Call changed: now Chrome
+07:27:19.717 Call apps using the microphone: none
+07:27:19.734 Call ended: Safari, Chrome, last active 2026-11-09 07:27:07 +0000
+07:27:19.750 Call 17EEFE97-280F-4376-93A0-0C05AC95C06A finished: Safari and Chrome, 84 s, remote audio heard, 0 echoes dropped
+07:27:42.505 Call apps using the microphone: Chrome
+07:27:44.622 Call started: Chrome
+07:27:44.675 Recording Chrome call 96B6A255-1412-4A6A-A098-D9893ED983C3, tapping ["com.google.Chrome.helper[46965]"], output unknown
+07:27:44.711 Call microphone: BlackHole 2ch
+07:27:54.888 Call: dropped a microphone line heard from the speakers: joining, I wanted to talk about the launch plan for the new billing page.
+07:27:56.242 Note writer: Wrote the note for T2. Run folder: /tmp/hobola-e2e/data/Runs/notes/T2-2026-11-09T072720
+07:28:10.277 Call: dropped a microphone line heard from the speakers: From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:28:28.261 Call: dropped a microphone line heard from the speakers: Great, let's also email the beta customers on Wednesday with the release notes.
+07:28:55.436 Call apps using the microphone: none
+07:28:55.454 Call ended: Chrome, last active 2026-11-09 07:28:42 +0000
+07:28:55.479 Call 96B6A255-1412-4A6A-A098-D9893ED983C3 finished: Chrome, 70 s, remote audio heard, 3 echoes dropped
+07:29:27.585 Note writer: Wrote the note for T3. Run folder: /tmp/hobola-e2e/data/Runs/notes/T3-2026-11-09T072857
+07:30:46.327 Call apps using the microphone: Zoom
+07:30:48.358 Call started: Zoom
+07:30:57.706 Recording Zoom call 1A3757C2-701E-4A49-A8F5-6BAAE95816B5, tapping ["us.zoom.xos[47565]", "us.zoom.caphost[47587]"], output speakers
+07:30:57.771 Call microphone: BlackHole 2ch
+07:31:35.708 Call apps using the microphone: none
+07:31:35.736 Call ended: Zoom, last active 2026-11-09 07:31:23 +0000
+07:31:35.751 Call 1A3757C2-701E-4A49-A8F5-6BAAE95816B5 finished: Zoom, 38 s, remote audio silent, 0 echoes dropped
+07:33:47.220 Call apps using the microphone: Zoom
+07:33:49.358 Call started: Zoom
+07:33:49.464 Recording Zoom call 0DA1EA6F-A306-4301-B2F9-87AE388B11EB, tapping ["us.zoom.xos[47565]", "us.zoom.caphost[47587]"], output speakers
+07:33:49.502 Call microphone: BlackHole 2ch
+07:34:02.857 Call: dropped a microphone line heard from the speakers: next Tuesday after the security review.
+07:34:14.645 Call: dropped a microphone line heard from the speakers: Okay, I will ask Priya to finish the dark mode work by Monday afternoon.
+07:35:34.712 Call apps using the microphone: none
+07:35:34.839 Call ended: Zoom, last active 2026-11-09 07:35:22 +0000
+07:35:53.938 Call 0DA1EA6F-A306-4301-B2F9-87AE388B11EB was cut off; ended it at its last line
+07:40:20.105 Call apps using the microphone: Chrome
+07:40:22.247 Call started: Chrome
+07:40:22.307 Recording Chrome call 6BE8C917-B289-40D7-91E9-13F15C88CE3F, tapping ["com.google.Chrome[47622]", "com.google.Chrome.helper[49226]", "com.google.Chrome.helper[49227]"], output speakers
+07:40:22.361 Call microphone: BlackHole 2ch
+07:40:33.687 Call apps using the microphone: none
+07:40:34.305 Call ended: Chrome, last active 2026-11-09 07:40:22 +0000
+07:40:34.359 Call 6BE8C917-B289-40D7-91E9-13F15C88CE3F finished: Chrome, 12 s, remote audio silent, 0 echoes dropped
+07:40:49.125 Note writer: Wrote the note for T4. Run folder: /tmp/hobola-e2e/data/Runs/notes/T4-2026-11-09T074020
+07:40:53.066 Call apps using the microphone: Chrome
+07:40:55.222 Call started: Chrome
+07:40:55.265 Recording Chrome call DF2B3B25-EB7E-4C37-9E40-724988A45A63, tapping ["com.google.Chrome.helper[49442]"], output unknown
+07:40:55.290 Call microphone: BlackHole 2ch
+07:41:07.710 Call: dropped a microphone line heard from the speakers: Thanks for joining. I wanted to talk about the launch plan for the new billing page.
+07:41:21.915 Call: dropped a microphone line heard from the speakers: From the design side the invoices table still needs a dark mode pass before Tuesday.
+07:41:39.240 Call: dropped a microphone line heard from the speakers: Great, let's also email the beta customers on Wednesday with the release notes.
+07:42:05.896 Call apps using the microphone: none
+07:42:05.913 Call ended: Chrome, last active 2026-11-09 07:41:53 +0000
+07:42:05.983 Call DF2B3B25-EB7E-4C37-9E40-724988A45A63 finished: Chrome, 70 s, remote audio heard, 3 echoes dropped
+07:42:38.711 Note writer: Wrote the note for T5. Run folder: /tmp/hobola-e2e/data/Runs/notes/T5-2026-11-09T074208
+07:43:04.662 Call apps using the microphone: Zoom
+07:43:06.770 Call started: Zoom
+07:43:06.833 Recording Zoom call 86C61155-481D-4CB6-999F-0414958982CC, tapping ["us.zoom.xos[49734]", "us.zoom.caphost[49737]"], output speakers
+07:43:06.874 Call microphone: BlackHole 2ch
+07:44:00.076 Call apps using the microphone: none
+07:44:00.101 Call ended: Zoom, last active 2026-11-09 07:43:47 +0000
+07:44:00.177 Call 86C61155-481D-4CB6-999F-0414958982CC finished: Zoom, 53 s, remote audio heard, 0 echoes dropped
+07:44:38.920 Note writer: Wrote the note for T6. Run folder: /tmp/hobola-e2e/data/Runs/notes/T6-2026-11-09T074401
+07:45:24.921 Call apps using the microphone: Chrome
+07:45:27.112 Call started: Chrome
+07:45:27.149 Recording Chrome call 9780550A-B027-47C4-AA59-6455EE3A7219, tapping ["com.google.Chrome.helper[50174]"], output speakers
+07:45:27.192 Call microphone: BlackHole 2ch
+07:45:58.239 Call 9780550A-B027-47C4-AA59-6455EE3A7219 finished: Chrome, 31 s, remote audio heard, 0 echoes dropped
+07:46:01.026 Recording Chrome call 6554D55A-8F49-43CC-B1F5-CA603504DC41, tapping ["com.google.Chrome.helper[50174]"], output speakers
+07:46:01.045 Call microphone: BlackHole 2ch
+07:46:12.943 Call apps using the microphone: none
+07:46:12.968 Call ended: Chrome, last active 2026-11-09 07:46:00 +0000
+07:46:14.102 Call 6554D55A-8F49-43CC-B1F5-CA603504DC41 finished: Chrome, 13 s, remote audio heard, 0 echoes dropped
+07:46:35.310 Note writer: Wrote the note for T7. Run folder: /tmp/hobola-e2e/data/Runs/notes/T7-2026-11-09T074600
+07:47:24.694 Call apps using the microphone: Safari
+07:47:26.822 Call started: Safari
+07:47:26.950 Recording Safari call 2FD61431-CA50-44BE-99A2-00AADB2CF1DD, tapping ["com.apple.WebKit.GPU[50576]", "com.apple.Safari[50555]"], output speakers
+07:47:26.982 Call microphone: BlackHole 2ch
+07:48:24.867 Call apps using the microphone: none
+07:48:29.385 Call ended: Safari, last active 2026-11-09 07:48:17 +0000
+07:48:29.488 Call 2FD61431-CA50-44BE-99A2-00AADB2CF1DD finished: Safari, 62 s, remote audio heard, 0 echoes dropped
+07:49:33.482 Note writer: Wrote the note for T8. Run folder: /tmp/hobola-e2e/data/Runs/notes/T8-2026-11-09T074832
+07:49:33.496 Note writer: Wrote the note for T9. Run folder: /tmp/hobola-e2e/data/Runs/notes/T9-2026-11-09T074859
+07:53:11.968 Call apps using the microphone: Chrome
+07:53:14.161 Call started: Chrome
+07:53:14.224 Recording Chrome call B9772F50-DB9D-48F3-8DEF-5B6B1AA28816, tapping ["com.google.Chrome.helper[51902]"], output speakers
+07:53:14.256 Call microphone: BlackHole 2ch
+07:53:30.039 Call B9772F50-DB9D-48F3-8DEF-5B6B1AA28816 paused
+07:53:34.027 Recording Chrome call B9772F50-DB9D-48F3-8DEF-5B6B1AA28816, tapping ["com.google.Chrome.helper[51902]"], output speakers
+07:53:34.088 Call microphone: BlackHole 2ch
+07:54:12.045 Call apps using the microphone: none
+07:54:16.395 Call ended: Chrome, last active 2026-11-09 07:54:04 +0000
+07:54:16.487 Call B9772F50-DB9D-48F3-8DEF-5B6B1AA28816 finished: Chrome, 62 s, remote audio heard, 0 echoes dropped
+07:54:38.353 Call apps using the microphone: Chrome
+07:54:40.543 Call started: Chrome
+07:54:40.590 Recording Chrome call F8A72E3A-86FF-4DD4-B4DB-E268987A5196, tapping ["com.google.Chrome.helper[51902]"], output speakers
+07:54:40.622 Call microphone: BlackHole 2ch
+07:54:44.959 Note writer: Wrote the note for T10. Run folder: /tmp/hobola-e2e/data/Runs/notes/T10-2026-11-09T075418
+07:55:20.246 Call apps using the microphone: Chrome
+07:55:22.379 Call started: Chrome
+07:55:22.424 Recording Chrome call 21257938-C8CB-4E13-937B-553297E4E8D2, tapping ["com.google.Chrome.helper[51902]"], output speakers
+07:55:22.456 Call microphone: BlackHole 2ch
+07:55:38.426 Call apps using the microphone: none
+07:55:47.160 Call ended: Chrome, last active 2026-11-09 07:55:34 +0000
+07:55:47.250 Call 21257938-C8CB-4E13-937B-553297E4E8D2 finished: Chrome, 24 s, remote audio silent, 0 echoes dropped
+07:56:02.011 Call apps using the microphone: Safari
+07:56:04.203 Call started: Safari
+07:56:04.353 Recording Safari call 3A937A67-0731-43AC-9037-716BDD4D0308, tapping ["com.apple.WebKit.GPU[52433]", "com.apple.Safari[52422]"], output speakers
+07:56:04.410 Call microphone: BlackHole 2ch
+07:56:08.235 Note writer: Wrote the note for T11. Run folder: /tmp/hobola-e2e/data/Runs/notes/T11-2026-11-09T075547
+07:56:08.539 Call apps using the microphone: Chrome, Safari
+07:56:08.561 Call changed: now Chrome, Safari
+07:56:29.046 Call apps using the microphone: Chrome
+07:56:29.072 Call changed: now Chrome
+07:57:21.407 Call apps using the microphone: none
+07:57:21.425 Call ended: Safari, Chrome, last active 2026-11-09 07:57:08 +0000
+07:57:21.598 Call 3A937A67-0731-43AC-9037-716BDD4D0308 finished: Safari and Chrome, 77 s, remote audio heard, 0 echoes dropped
+07:57:47.847 Note writer: Wrote the note for T12. Run folder: /tmp/hobola-e2e/data/Runs/notes/T12-2026-11-09T075723

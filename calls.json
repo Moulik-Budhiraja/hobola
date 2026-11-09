@@ -1,0 +1,228 @@
+[
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:20:38Z",
+    "folder" : "Calls\/2026-11-09\/071928-fea693e6",
+    "heardRemoteAudio" : true,
+    "id" : "FEA693E6-F2C9-4655-AEB9-E3CC37F795B6",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:19:28Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:22:11Z",
+    "folder" : "Calls\/2026-11-09\/072146-ea460b87",
+    "heardRemoteAudio" : false,
+    "id" : "EA460B87-3075-471B-8D47-E2A67076709C",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:21:46Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:22:39Z",
+    "folder" : "Calls\/2026-11-09\/072213-c3079e9a",
+    "heardRemoteAudio" : false,
+    "id" : "C3079E9A-308D-44BB-98C6-CD7DEA1E2167",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:22:13Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.apple.Safari",
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:27:19Z",
+    "folder" : "Calls\/2026-11-09\/072554-17eefe97",
+    "heardRemoteAudio" : true,
+    "id" : "17EEFE97-280F-4376-93A0-0C05AC95C06A",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:25:54Z",
+    "title" : "Safari and Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 3,
+    "endedAt" : "2026-11-09T07:28:55Z",
+    "folder" : "Calls\/2026-11-09\/072744-96b6a255",
+    "heardRemoteAudio" : true,
+    "id" : "96B6A255-1412-4A6A-A098-D9893ED983C3",
+    "output" : "unknown",
+    "startedAt" : "2026-11-09T07:27:44Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "us.zoom.xos"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:31:35Z",
+    "folder" : "Calls\/2026-11-09\/073057-1a3757c2",
+    "heardRemoteAudio" : false,
+    "id" : "1A3757C2-701E-4A49-A8F5-6BAAE95816B5",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:30:57Z",
+    "title" : "Zoom"
+  },
+  {
+    "appIDs" : [
+      "us.zoom.xos"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:34:10Z",
+    "folder" : "Calls\/2026-11-09\/073349-0da1ea6f",
+    "id" : "0DA1EA6F-A306-4301-B2F9-87AE388B11EB",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:33:49Z",
+    "title" : "Zoom"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:40:34Z",
+    "folder" : "Calls\/2026-11-09\/074022-6be8c917",
+    "heardRemoteAudio" : false,
+    "id" : "6BE8C917-B289-40D7-91E9-13F15C88CE3F",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:40:22Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 3,
+    "endedAt" : "2026-11-09T07:42:05Z",
+    "folder" : "Calls\/2026-11-09\/074055-df2b3b25",
+    "heardRemoteAudio" : true,
+    "id" : "DF2B3B25-EB7E-4C37-9E40-724988A45A63",
+    "output" : "unknown",
+    "startedAt" : "2026-11-09T07:40:55Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "us.zoom.xos"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:44:00Z",
+    "folder" : "Calls\/2026-11-09\/074306-86c61155",
+    "heardRemoteAudio" : true,
+    "id" : "86C61155-481D-4CB6-999F-0414958982CC",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:43:06Z",
+    "title" : "Zoom"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:45:58Z",
+    "folder" : "Calls\/2026-11-09\/074527-9780550a",
+    "heardRemoteAudio" : true,
+    "id" : "9780550A-B027-47C4-AA59-6455EE3A7219",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:45:27Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:46:14Z",
+    "folder" : "Calls\/2026-11-09\/074600-6554d55a",
+    "heardRemoteAudio" : true,
+    "id" : "6554D55A-8F49-43CC-B1F5-CA603504DC41",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:46:00Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.apple.Safari"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:48:29Z",
+    "folder" : "Calls\/2026-11-09\/074726-2fd61431",
+    "heardRemoteAudio" : true,
+    "id" : "2FD61431-CA50-44BE-99A2-00AADB2CF1DD",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:47:26Z",
+    "title" : "Safari"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:54:16Z",
+    "folder" : "Calls\/2026-11-09\/075314-b9772f50",
+    "heardRemoteAudio" : true,
+    "id" : "B9772F50-DB9D-48F3-8DEF-5B6B1AA28816",
+    "output" : "speakers",
+    "parts" : 2,
+    "speakersSettled" : true,
+    "startedAt" : "2026-11-09T07:53:14Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:54:58Z",
+    "folder" : "Calls\/2026-11-09\/075440-f8a72e3a",
+    "heardRemoteAudio" : true,
+    "id" : "F8A72E3A-86FF-4DD4-B4DB-E268987A5196",
+    "output" : "speakers",
+    "startedAt" : "2026-11-09T07:54:40Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:55:47Z",
+    "folder" : "Calls\/2026-11-09\/075522-21257938",
+    "heardRemoteAudio" : false,
+    "id" : "21257938-C8CB-4E13-937B-553297E4E8D2",
+    "output" : "speakers",
+    "speakersSettled" : true,
+    "startedAt" : "2026-11-09T07:55:22Z",
+    "title" : "Chrome"
+  },
+  {
+    "appIDs" : [
+      "com.apple.Safari",
+      "com.google.Chrome"
+    ],
+    "echoesDropped" : 0,
+    "endedAt" : "2026-11-09T07:57:21Z",
+    "folder" : "Calls\/2026-11-09\/075604-3a937a67",
+    "heardRemoteAudio" : true,
+    "id" : "3A937A67-0731-43AC-9037-716BDD4D0308",
+    "output" : "speakers",
+    "speakersSettled" : true,
+    "startedAt" : "2026-11-09T07:56:04Z",
+    "title" : "Safari and Chrome"
+  }
+]
