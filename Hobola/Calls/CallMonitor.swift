@@ -21,14 +21,17 @@ final class CallMonitor {
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private var lastApps: [CallApp] = []
     private var lastOnMic: [String] = []
+    /// Set `HOBOLA_DEBUG_TABS=1` to log what detection sees.
+    private static let debug = ProcessInfo.processInfo.environment["HOBOLA_DEBUG_TABS"] != nil
     /// What each confirmed app's call is called, by app ID. An app stays
     /// confirmed while it keeps the microphone, so switching tabs mid-call
     /// doesn't end the call.
     private var confirmed: [String: String] = [:]
     /// Apps using the microphone that aren't on a call, already logged.
     private var rejected: Set<String> = []
-    /// Tabs change without Core Audio noticing, so a browser holding the
-    /// microphone off a meeting page is checked again every few seconds.
+    /// Tabs change without Core Audio noticing, such as a Meet page that
+    /// finishes loading after taking the microphone, so a browser holding the
+    /// microphone off a meeting page is checked again twice a second.
     private var recheckTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     /// Each process's bundle ID and app, which don't change while it runs.
@@ -48,13 +51,26 @@ final class CallMonitor {
         refresh()
         // Core Audio doesn't always say when a process starts using the
         // microphone, such as a browser's audio service that was already
-        // playing. Reading the list is cheap, so it's also checked every second.
+        // playing. Reading the list is cheap (about 1 ms), so it's also
+        // checked four times a second, which keeps a missed change from
+        // delaying a call's start.
         pollTask = Task { [weak self] in
+            var lastTick = Date()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard let self else { return }
+                let started = Date()
+                if Self.debug, started.timeIntervalSince(lastTick) > 0.45 {
+                    print("Poll ran \(Int(started.timeIntervalSince(lastTick) * 1000)) ms after the last one")
+                }
+                lastTick = started
                 let current = Self.currentProcesses(identities: &self.identities)
-                if current != self.processes { self.refresh(current) }
+                if current != self.processes {
+                    if Self.debug {
+                        print("Poll saw a change (read in \(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+                    }
+                    self.refresh(current)
+                }
             }
         }
     }
@@ -105,7 +121,7 @@ final class CallMonitor {
         // in place, so read everything again once it is.
         if watchProcesses() { scheduleRefresh() }
         let onMic = CallDetection.appsOnCall(processes, excludingPID: ownPID)
-        if ProcessInfo.processInfo.environment["HOBOLA_DEBUG_TABS"] != nil, onMic.map(\.id) != lastOnMic {
+        if Self.debug, onMic.map(\.id) != lastOnMic {
             print("On the microphone: \(onMic.map(\.name))")
             lastOnMic = onMic.map(\.id)
         }
@@ -149,7 +165,7 @@ final class CallMonitor {
         recheckTask = nil
         if waiting {
             recheckTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
                 self?.refresh()
             }

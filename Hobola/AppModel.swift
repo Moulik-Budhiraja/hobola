@@ -998,12 +998,13 @@ final class AppModel {
         case .ended(let call, let lastActive):
             print("Call ended: \(call.apps.map(\.name).joined(separator: ", ")), last active \(lastActive)")
             detectedCall = nil
+            callLastActive = lastActive
             if let pausedCall {
                 // It ended while recording was paused.
                 self.pausedCall = nil
                 var record = pausedCall.record
                 record.endedAt = lastActive
-                Task { await finishCall(record) }
+                Task { await finishCall(record, lastMicActive: lastActive) }
             }
             Task { await reconcileCapture() }
         }
@@ -1074,6 +1075,9 @@ final class AppModel {
     /// screen locks. Resuming during the same call continues its record.
     @ObservationIgnored private var pausedCall: (record: CallRecord, detectedAt: Date)?
 
+    /// When a call app last held the microphone, for the call that just ended.
+    @ObservationIgnored private var callLastActive: Date?
+
     private func stopCallCapture() async {
         guard let session = callSession else { return }
         callSession = nil
@@ -1090,13 +1094,22 @@ final class AppModel {
             print("Call \(record.id) paused")
             return
         }
-        await finishCall(record)
+        // Only the call that just ended was last active then.
+        let lastActive = detectedCall == nil ? callLastActive : nil
+        callLastActive = nil
+        await finishCall(record, lastMicActive: lastActive)
     }
 
     /// Saves a call that has ended, settles its speakers, then writes its note.
-    private func finishCall(_ ended: CallRecord) async {
+    private func finishCall(_ ended: CallRecord, lastMicActive: Date? = nil) async {
         var record = ended
         if record.endedAt == nil { record.endedAt = Date() }
+        let duration = (lastMicActive ?? record.endedAt!).timeIntervalSince(record.startedAt)
+        if CallRecord.isBlip(duration: duration, lines: segments.filter { $0.callId == record.id }.count) {
+            try? await callStore.remove(record)
+            print("Call \(record.id) was only \(Int(duration)) s with nothing said; discarded")
+            return
+        }
         do {
             try await callStore.save(record)
         } catch {

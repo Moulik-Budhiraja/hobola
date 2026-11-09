@@ -22,13 +22,16 @@ struct AudioProcess: Hashable, Sendable {
 /// a meeting page and a messenger must be playing audio too. Pure, so it
 /// can be tested with made-up process lists and tabs.
 ///
-/// A call starts once a call app has held the microphone for `startDelay`, so
-/// an app checking the microphone for a moment isn't a call. It ends once no
+/// A call starts once a confirmed call app has held the microphone for
+/// `startDelay`. The second signal already rules out most things that aren't
+/// calls, so this only needs to skip an app checking the microphone for an
+/// instant; a short call where nobody spoke is thrown away when it ends
+/// (`CallRecord.isBlip`). It ends once no
 /// call app has held it for `endGrace`, which covers apps that let go of the
 /// microphone briefly, such as when the input device changes, and a call moving
 /// from one app to another.
 struct CallDetection {
-    static let startDelay: TimeInterval = 2
+    static let startDelay: TimeInterval = 0.5
     static let endGrace: TimeInterval = 12
 
     struct Call: Equatable, Sendable {
@@ -50,6 +53,8 @@ struct CallDetection {
     private(set) var call: Call?
     private var candidateSince: Date?
     private var lastActive: Date?
+    /// No call app has held the microphone since `lastActive`.
+    private var released = false
 
     /// What to call the call if `app`, which is using the microphone, is
     /// really on one; nil if not. `tabs` reads a browser's tabs and is only
@@ -94,12 +99,20 @@ struct CallDetection {
         }
 
         if apps.isEmpty {
+            // `update` only runs when something changes, so the first time
+            // nobody holds the microphone is when it was let go.
+            if !released {
+                released = true
+                lastActive = now
+            }
             let last = lastActive ?? now
             guard now.timeIntervalSince(last) >= Self.endGrace else { return [] }
             call = nil
             lastActive = nil
+            released = false
             return [.ended(current, lastActive: last)]
         }
+        released = false
         lastActive = now
         guard apps != current.activeApps else { return [] }
         current.activeApps = apps

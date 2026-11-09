@@ -42,6 +42,16 @@ struct CallRecord: Codable, Identifiable, Hashable, Sendable {
     /// its note waits for the final labels.
     var speakersSettled: Bool? = nil
 
+    /// A call where the microphone was held this briefly and nobody said
+    /// anything was an app trying the microphone, not a call, and is thrown
+    /// away when it ends. Measured to the last time the app held the
+    /// microphone, not to the end of the grace period after it.
+    static let blipSeconds: TimeInterval = 10
+
+    static func isBlip(duration: TimeInterval, lines: Int) -> Bool {
+        lines == 0 && duration < blipSeconds
+    }
+
     var folderURL: URL { TranscriptStore.dataURL.appendingPathComponent(folder, isDirectory: true) }
     var micURL: URL { file("mic") }
     var remoteURL: URL { file("remote") }
@@ -76,6 +86,13 @@ actor CallStore {
         }
         try FileManager.default.createDirectory(
             at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.encoder.encode(calls).write(to: Self.fileURL, options: .atomic)
+    }
+
+    /// Forgets a call and deletes its audio.
+    func remove(_ call: CallRecord) throws {
+        calls.removeAll { $0.id == call.id }
+        try? FileManager.default.removeItem(at: call.folderURL)
         try Self.encoder.encode(calls).write(to: Self.fileURL, options: .atomic)
     }
 

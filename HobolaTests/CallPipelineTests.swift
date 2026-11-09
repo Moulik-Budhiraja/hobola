@@ -123,6 +123,12 @@ final class CallNotesTests: XCTestCase {
             ).count, 1)
     }
 
+    func testShortSilentCallsAreBlips() {
+        XCTAssertTrue(CallRecord.isBlip(duration: 3, lines: 0))
+        XCTAssertFalse(CallRecord.isBlip(duration: 3, lines: 1))
+        XCTAssertFalse(CallRecord.isBlip(duration: 30, lines: 0))
+    }
+
     func testResumedCallWritesNewFiles() {
         var record = call("a")
         XCTAssertEqual(record.micURL.lastPathComponent, "mic.m4a")

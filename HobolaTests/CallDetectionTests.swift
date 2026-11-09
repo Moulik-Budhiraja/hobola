@@ -139,23 +139,46 @@ final class CallDetectionTests: XCTestCase {
 
     func testAMomentOnTheMicrophoneIsNotACall() {
         var detection = CallDetection()
+        let step = CallDetection.startDelay / 3
         _ = detection.update(apps: [zoom], now: t0)
-        XCTAssertEqual(detection.update(apps: [], now: t0.addingTimeInterval(0.5)), [])
-        XCTAssertEqual(detection.update(apps: [zoom], now: t0.addingTimeInterval(1)), [])
-        XCTAssertEqual(detection.update(apps: [zoom], now: t0.addingTimeInterval(2)), [])
+        XCTAssertEqual(detection.update(apps: [], now: t0.addingTimeInterval(step)), [])
+        // Taking it again starts the wait over.
+        XCTAssertEqual(detection.update(apps: [zoom], now: t0.addingTimeInterval(2 * step)), [])
+        XCTAssertEqual(detection.update(apps: [zoom], now: t0.addingTimeInterval(4 * step)), [])
         XCTAssertNil(detection.call)
+    }
+
+    func testACallStartsWithinASecond() {
+        // The second signal rules out non-calls, so the wait is short.
+        XCTAssertLessThanOrEqual(CallDetection.startDelay, 0.5)
+        var detection = CallDetection()
+        _ = detection.update(apps: [zoom], now: t0)
+        guard case .started = detection.update(apps: [zoom], now: t0.addingTimeInterval(CallDetection.startDelay)).first
+        else { return XCTFail("no call") }
     }
 
     func testEndsAfterTheGrace() {
         var detection = started(with: [zoom])
         let stop = t0.addingTimeInterval(60)
-        XCTAssertEqual(detection.update(apps: [zoom], now: stop), [])
+        // Seen without the microphone at `stop`: that's when it was let go.
+        XCTAssertEqual(detection.update(apps: [zoom], now: stop.addingTimeInterval(-1)), [])
+        XCTAssertEqual(detection.update(apps: [], now: stop), [])
         XCTAssertEqual(detection.update(apps: [], now: stop.addingTimeInterval(1)), [])
         XCTAssertEqual(detection.nextDeadline, stop.addingTimeInterval(CallDetection.endGrace))
         let events = detection.update(apps: [], now: stop.addingTimeInterval(CallDetection.endGrace))
         guard case .ended(_, let lastActive) = events.first else { return XCTFail("\(events)") }
         XCTAssertEqual(lastActive, stop)
         XCTAssertNil(detection.call)
+    }
+
+    func testLastActiveIsWhenTheMicrophoneWasLetGo() {
+        // Nothing changes while the call goes on, so update isn't called.
+        var detection = started(with: [zoom])
+        let letGo = t0.addingTimeInterval(40)
+        XCTAssertEqual(detection.update(apps: [], now: letGo), [])
+        let events = detection.update(apps: [], now: letGo.addingTimeInterval(CallDetection.endGrace))
+        guard case .ended(_, let lastActive) = events.first else { return XCTFail("\(events)") }
+        XCTAssertEqual(lastActive, letGo)
     }
 
     func testBriefDropKeepsTheCall() {
