@@ -46,6 +46,14 @@ actor Segmenter {
         isRunning = true
         defer { isRunning = false }
 
+        // Calls don't need the agent, so they get their topics even while
+        // segmenting is waiting to retry.
+        do {
+            try await addFinishedCalls()
+        } catch {
+            print("Couldn't add call topics: \(error)")
+        }
+
         if let lastFailure, now().timeIntervalSince(lastFailure) < Self.retryDelay { return [] }
 
         var outcomes: [Outcome] = []
@@ -96,13 +104,27 @@ actor Segmenter {
         let text: String
     }
 
-    private func loadSegments() async throws -> [Line] {
-        let speakers = SpeakerDirectory.load()
+    /// Every finished call becomes its own topic, here so new topic numbers
+    /// never clash with a run's.
+    private func addFinishedCalls() async throws {
+        let calls = CallStore.load().filter { $0.endedAt != nil }
+        guard !calls.isEmpty else { return }
+        try await topics.addCalls(calls, segments: await allSegments())
+    }
+
+    private func allSegments() async -> [TranscriptSegment] {
         var segments: [TranscriptSegment] = []
         for day in await transcripts.days() {
             segments += await transcripts.loadSegments(for: day)
         }
         return segments
+    }
+
+    /// In-person lines only. Calls are topics of their own.
+    private func loadSegments() async throws -> [Line] {
+        let speakers = SpeakerDirectory.load()
+        return await allSegments()
+            .filter { $0.callId == nil }
             .sorted { $0.start < $1.start }
             .map { Line(segment: $0, text: speakers.render($0)) }
     }

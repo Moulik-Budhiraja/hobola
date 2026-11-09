@@ -190,8 +190,24 @@ actor NoteWriter {
             ## This run
 
             You are writing the note for T\(topic.id) "\(topic.title)". Its transcript is `topic.txt`, lines L1–L\(lines). Your working folder also has `context.json`, which `./notes` reads. Never edit it directly.
-
+            \(callContext(topic))
             Start with `./notes topic`.
+            """
+    }
+
+    /// What the note writer needs to know about a call: see "Calls" in the prompt.
+    private func callContext(_ topic: Topic) -> String {
+        guard let callId = topic.callId else { return "" }
+        let call = CallStore.load().first { $0.id == callId }
+        let app = call?.title ?? "a call app"
+        var minutes = ""
+        if let call, let end = call.endedAt {
+            minutes = ", \(max(1, Int(end.timeIntervalSince(call.startedAt) / 60))) min"
+        }
+        return """
+
+            This topic is a whole call on \(app)\(minutes). Lines marked (me) came from the owner's microphone; everyone else was on the other end of the call. Title the note after what the call was about, not the app.
+
             """
     }
 
