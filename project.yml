@@ -2,7 +2,8 @@ name: Hobola
 options:
   bundleIdPrefix: dev.moulik
   deploymentTarget:
-    macOS: "14.0"
+    # 14.4 for Core Audio process taps, which record the other side of calls.
+    macOS: "14.4"
     iOS: "26.0"
   createIntermediateGroups: true
 
@@ -59,7 +60,8 @@ targets:
         # An exception AppKit swallows leaves Swift's runtime corrupt and the
         # app crashes later somewhere unrelated, so crash where it's raised.
         NSApplicationCrashOnExceptions: true
-        NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
+        NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations and calls.
+        NSAudioCaptureUsageDescription: Hobola records what call apps play, so the other side of your calls ends up in their notes.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
