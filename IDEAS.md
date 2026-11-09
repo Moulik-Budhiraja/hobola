@@ -1,12 +1,27 @@
 # Hobola ideas
 
-Hobola is a Mac app that records the in-person conversations I have during the day and turns them into notes. Granola already handles video meetings well, so Hobola leaves those alone. It is a side project for me and my friends, and everyone using it has agreed to be recorded.
+Hobola is a Mac app that records the conversations I have during the day, in person and on calls, and turns them into notes. It is a side project for me and my friends, and everyone using it has agreed to be recorded.
 
 ## Always-on capture
 
-Hobola runs in the background all day and records only the Mac's microphone. A voice activity detector runs all the time, and the rest of the pipeline only runs when it hears speech. Most of the day is silence, music or typing, so most of the time almost nothing runs.
+Hobola runs in the background all day and records the Mac's microphone, plus the call's own audio during calls. A voice activity detector runs all the time, and the rest of the pipeline only runs when it hears speech. Most of the day is silence, music or typing, so most of the time almost nothing runs.
 
-Recording pauses when the Mac sleeps, the screen locks, the lid closes or the battery is low. It also pauses when another app is using the microphone or a call app is running. That way Hobola doesn't record meetings Granola already covers, or audio coming out of the speakers.
+Recording pauses when the Mac sleeps, the screen locks, the lid closes or the battery is low.
+
+## Calls
+
+Hobola records calls on the Mac by itself, the way Granola does. A call app holding the microphone means a call: FaceTime, phone calls relayed from an iPhone, Zoom, Teams, Slack, Discord, WhatsApp, Webex and the like, or any browser, which only takes the microphone for Meet, Teams on the web and so on. Core Audio lists every process using audio and says which ones are using the microphone, so Hobola watches that list. A call starts once a call app has held the microphone for 2 seconds and ends 12 seconds after no call app does, so a call can move between apps without splitting.
+
+During a call, in-person listening stops and the call is recorded as two separate tracks:
+
+- the microphone, which is always me
+- what the call apps play, captured with a Core Audio process tap on just those apps, which is everyone else
+
+Each track has its own transcriber. The call's track is diarized like in-person speech, except a voice there can never be me. Both tracks are also kept whole, lined up on the same clock.
+
+On speakers, the microphone also hears the other side. Since the call's audio is captured on its own, a microphone line whose words were said on the call's track at the same moment is that echo and is dropped. With headphones there is nothing to drop.
+
+A call is its own note. When it ends it becomes a closed topic straight away, without the segmenter, and the note writer writes it within a few minutes.
 
 ## Audio pipeline
 
