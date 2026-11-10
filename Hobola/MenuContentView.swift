@@ -133,6 +133,9 @@ struct MenuContentView: View {
                     "Screen is locked"
                 } else { "Asleep" }
             return (.secondary, "Paused", reason)
+        case .onCall(let title):
+            let since = model.detectedCall.map { "Since \(Format.time($0.startedAt))" }
+            return (Theme.live, "Recording \(title) call", since)
         case .listening, .hearingSpeech:
             guard let live = model.library.live, let conversation = live.conversations.last else {
                 return (Theme.live, "Listening", nil)

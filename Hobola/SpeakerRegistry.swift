@@ -131,7 +131,9 @@ actor SpeakerRegistry {
 
     // MARK: - Identification
 
-    func identify(_ samples: [Float], at date: Date) -> [SpeakerSpan] {
+    /// `excludingOwner` keeps the owner out of the matches, for the other
+    /// side of a call, where the owner can't be.
+    func identify(_ samples: [Float], at date: Date, excludingOwner: Bool = false) -> [SpeakerSpan] {
         guard let timeline = try? sortformer.processComplete(samples) else { return [] }
         let voices = timeline.speakers.values
             .map { $0.finalizedSegments.map { (start: Double($0.startTime), end: Double($0.endTime), activity: $0.activity) } }
@@ -142,7 +144,7 @@ actor SpeakerRegistry {
             let others = voices.enumerated().filter { $0.offset != index }.flatMap(\.element)
             let seconds = segments.reduce(0) { $0 + $1.end - $1.start }
             let id = embedding(for: Self.soloAudio(segments, excluding: others, in: samples))
-                .flatMap { match($0, seconds: seconds, at: date) }
+                .flatMap { match($0, seconds: seconds, at: date, excludingOwner: excludingOwner) }
             spans += segments.map { SpeakerSpan(speakerId: id, start: $0.start, end: $0.end, activity: $0.activity) }
         }
         save()
@@ -182,8 +184,8 @@ actor SpeakerRegistry {
     /// Returns the matching speaker, or nil for a voice nobody has been heard
     /// with yet. Live matching sees one utterance, too little to tell a new
     /// person from a stray voice, so the conversation pass adds new voices.
-    private func match(_ embedding: [Float], seconds: Double, at date: Date) -> UUID? {
-        guard let (id, distance) = closest(to: embedding) else { return nil }
+    private func match(_ embedding: [Float], seconds: Double, at date: Date, excludingOwner: Bool = false) -> UUID? {
+        guard let (id, distance) = closest(to: embedding, excludingOwner: excludingOwner) else { return nil }
         if distance < Self.updateThreshold && seconds >= Self.minUpdateSeconds {
             addEmbedding(embedding, seconds: seconds, to: id)
         }
@@ -195,9 +197,9 @@ actor SpeakerRegistry {
 
     /// The nearest speaker under the match threshold. Numbered and named
     /// speakers win over passing voices that are also close enough.
-    private func closest(to embedding: [Float]) -> (UUID, Float)? {
+    private func closest(to embedding: [Float], excludingOwner: Bool = false) -> (UUID, Float)? {
         let candidates = profiles.values
-            .filter { $0.mergedInto == nil && !$0.centroid.isEmpty }
+            .filter { $0.mergedInto == nil && !$0.centroid.isEmpty && !(excludingOwner && $0.isMe) }
             .map { (profile: $0, distance: SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
             .filter { $0.distance < Self.matchThreshold }
         let known = candidates.filter { !$0.profile.isProvisional && !$0.profile.discarded }
@@ -230,10 +232,10 @@ actor SpeakerRegistry {
     /// close matches also refine the speaker's voice signature, which the
     /// pass only does once per conversation so the same audio isn't counted
     /// twice.
-    func resolve(_ voices: [HeardVoice], learn: Bool) -> [UUID?] {
+    func resolve(_ voices: [HeardVoice], learn: Bool, excludingOwner: Bool = false) -> [UUID?] {
         let ids = voices.map { voice -> UUID? in
             guard let embedding = voice.embedding else { return nil }
-            if let (id, distance) = closest(to: embedding) {
+            if let (id, distance) = closest(to: embedding, excludingOwner: excludingOwner) {
                 if learn, distance < Self.updateThreshold, voice.soloSeconds >= Self.minUpdateSeconds {
                     addEmbedding(embedding, seconds: voice.soloSeconds, to: id)
                 }
@@ -253,7 +255,13 @@ actor SpeakerRegistry {
     /// its voice matches, or a new passing voice, and the group's voice
     /// replaces that speaker's signature. Shorter voices join the nearest
     /// group or speaker under the match threshold.
-    func rebuild(_ voices: [HeardVoice]) -> [UUID?] {
+    ///
+    /// `remote` are the voices heard on the other side of a call, by index.
+    /// They can't be the owner, as in live matching: a remote voice in a
+    /// group that turns out to be the owner is taken out of it and matched
+    /// on its own against everyone else, and adds nothing to the owner's
+    /// signature.
+    func rebuild(_ voices: [HeardVoice], remote: Set<Int> = []) -> [UUID?] {
         var ids = [UUID?](repeating: nil, count: voices.count)
         let core = voices.indices.filter {
             voices[$0].embedding != nil && voices[$0].soloSeconds >= Self.minNewSpeakerSeconds
@@ -265,12 +273,24 @@ actor SpeakerRegistry {
         var newVoices: [(centroid: [Float], date: Date, members: [Int])] = []
         var anchors: [(id: UUID?, members: [Int], sum: [Float])] = []
         for group in groups {
-            let members = group.map { core[$0] }
-            var sum = [Float](repeating: 0, count: voices[members[0]].embedding!.count)
-            for index in members {
-                sum = zip(sum, voices[index].embedding!).map { $0 + $1 * Float(voices[index].soloSeconds) }
+            var members = group.map { core[$0] }
+            func weighted(_ members: [Int]) -> [Float] {
+                var sum = [Float](repeating: 0, count: voices[members[0]].embedding!.count)
+                for index in members {
+                    sum = zip(sum, voices[index].embedding!).map { $0 + $1 * Float(voices[index].soloSeconds) }
+                }
+                return sum
             }
-            anchors.append((closest(to: normalized(sum))?.0, members, sum))
+            var sum = weighted(members)
+            var anchor = closest(to: normalized(sum))?.0
+            if let id = anchor, profiles[id]?.isMe == true, members.contains(where: remote.contains) {
+                // The owner's group keeps only what the owner's microphone heard.
+                members.removeAll(where: remote.contains)
+                guard !members.isEmpty else { continue }
+                sum = weighted(members)
+                anchor = closest(to: normalized(sum))?.0
+            }
+            anchors.append((anchor, members, sum))
         }
         for anchor in anchors {
             if let id = anchor.id {
@@ -291,7 +311,7 @@ actor SpeakerRegistry {
 
         for index in voices.indices where ids[index] == nil {
             guard let embedding = voices[index].embedding else { continue }
-            ids[index] = closest(to: embedding)?.0
+            ids[index] = closest(to: embedding, excludingOwner: remote.contains(index))?.0
         }
         save()
         return ids
@@ -426,6 +446,23 @@ actor SpeakerRegistry {
         let weight = Float(min(profile.speechSeconds, 300))
         profiles[id]?.centroid = normalized(
             zip(profile.centroid, embedding).map { $0 * weight + $1 * Float(seconds) })
+    }
+
+    /// The speaker marked as the owner, made now if there isn't one, for the
+    /// microphone side of calls. A new owner has no voice yet, so the owner
+    /// can merge the speaker they already were into it, or mark that one
+    /// as them instead.
+    func ensureOwner(at date: Date) -> UUID {
+        if let owner = profiles.values.first(where: { $0.isMe && $0.mergedInto == nil }) {
+            return owner.id
+        }
+        let profile = SpeakerProfile(
+            id: UUID(), number: nextNumber, name: nil, isMe: true, centroid: [],
+            speechSeconds: 0, firstSeen: date, lastSeen: date, mergedInto: nil)
+        nextNumber += 1
+        profiles[profile.id] = profile
+        save()
+        return profile.id
     }
 
     func rename(_ id: UUID, to name: String) {

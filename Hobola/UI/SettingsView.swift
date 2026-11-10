@@ -122,6 +122,41 @@ private extension View {
 
 // MARK: - Pages
 
+/// Recording calls, and the permissions it needs for the other side and for
+/// calls in a browser.
+private struct CallSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        SettingsGroup(title: "Calls") {
+            SettingsToggle(title: "Record calls", isOn: $model.recordCalls)
+            if model.recordCalls {
+                SettingsRow(title: "Other side of calls") {
+                    SettingsNote(text: accessText)
+                    if model.systemAudioAccess != .authorized {
+                        PillButton("Open Settings") { SystemAudioPermission.openSettings() }
+                    }
+                }
+                SettingsRow(title: "Calls in a browser") {
+                    SettingsNote(text: model.canSeeBrowserTabs ? "Recording" : "Needs Accessibility access")
+                    if !model.canSeeBrowserTabs {
+                        PillButton("Open Settings") { BrowserTabs.openSettings() }
+                    }
+                }
+            }
+        }
+        .onAppear { model.refreshSystemAudioAccess() }
+    }
+
+    private var accessText: String {
+        switch model.systemAudioAccess {
+        case .authorized: "Recording"
+        case .denied: "Needs System Audio Recording access"
+        case .unknown: "Asks for access on the first call"
+        }
+    }
+}
+
 private struct GeneralSettings: View {
     let model: AppModel
 
@@ -161,6 +196,7 @@ private struct GeneralSettings: View {
                 }
                 .unavailable()
             }
+            CallSettings(model: model)
             SettingsGroup(title: "Stop listening when") {
                 SettingsToggle(title: "The screen is locked", isOn: $pausesWhenLocked)
                 SettingsToggle(title: "Another app is using the mic", isOn: .constant(false))

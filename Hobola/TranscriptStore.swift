@@ -22,6 +22,10 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     var language: String? = nil
     /// What the English transcriber wrote, kept when the text was replaced.
     var heardAs: String? = nil
+    /// The call it was said on. Nil for in-person speech.
+    var callId: String? = nil
+    /// Which side of the call: the owner's microphone or the call's audio.
+    var track: CallTrack? = nil
 }
 
 /// One transcribed word. Times are seconds from the utterance start.
@@ -76,7 +80,9 @@ actor TranscriptStore {
         return decoder
     }()
 
-    func save(_ utterance: Utterance, recordingId: String? = nil) throws -> TranscriptSegment {
+    func save(
+        _ utterance: Utterance, recordingId: String? = nil, call: (id: String, track: CallTrack)? = nil
+    ) throws -> TranscriptSegment {
         let id = UUID()
         let dayURL = Self.dayURL(for: utterance.start)
         let audioDir = dayURL.appendingPathComponent("audio", isDirectory: true)
@@ -88,7 +94,7 @@ actor TranscriptStore {
         let segment = TranscriptSegment(
             id: id, start: utterance.start, end: utterance.end, text: utterance.text,
             confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns,
-            recordingId: recordingId, words: utterance.words)
+            recordingId: recordingId, words: utterance.words, callId: call?.id, track: call?.track)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
         return segment
     }

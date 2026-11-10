@@ -599,6 +599,7 @@ private struct Sidebar: View {
         let (text, isLive): (String, Bool) =
             switch model.status {
             case .listening, .hearingSpeech: ("Listening", true)
+            case .onCall(let title): ("Recording \(title) call", true)
             case .paused: ("Paused", false)
             case .loadingModels: ("Loading models", false)
             case .needsMicrophoneAccess: ("No microphone access", false)

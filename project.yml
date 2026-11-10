@@ -2,7 +2,8 @@ name: Hobola
 options:
   bundleIdPrefix: dev.moulik
   deploymentTarget:
-    macOS: "14.0"
+    # 14.4 for Core Audio process taps, which record the other side of calls.
+    macOS: "14.4"
     iOS: "26.0"
   createIntermediateGroups: true
 
@@ -65,16 +66,35 @@ targets:
         # An exception AppKit swallows leaves Swift's runtime corrupt and the
         # app crashes later somewhere unrelated, so crash where it's raised.
         NSApplicationCrashOnExceptions: true
-        NSMicrophoneUsageDescription: Ebola records your microphone to transcribe in-person conversations.
+        NSMicrophoneUsageDescription: Ebola records your microphone to transcribe in-person conversations and calls.
+        NSAudioCaptureUsageDescription: Ebola records what call apps play, so the other side of your calls ends up in their notes.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
+    scheme:
+      testTargets:
+        - HobolaTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
+
+  # Unit tests run inside the app, which starts nothing while tests run.
+  HobolaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - HobolaTests
+    dependencies:
+      - target: Hobola
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Hobola.app/Contents/MacOS/Hobola
+        BUNDLE_LOADER: $(TEST_HOST)
 
   # The iPhone app records, uploads to the server's holding zone for the home
   # Mac to transcribe, and reads and organises notes like the website.

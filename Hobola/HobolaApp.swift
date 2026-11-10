@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -15,7 +16,15 @@ import SwiftUI
 @main
 enum Entry {
     static func main() {
+        // Log lines as they happen, even when output goes to a file.
+        setlinebuf(stdout)
         let arguments = Array(CommandLine.arguments.dropFirst())
+        // Unit tests load into the app. Run nothing but the event loop, so
+        // tests don't record or touch saved data.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApplication.shared.run()
+            exit(0)
+        }
         if (CommandLine.arguments.first as NSString?)?.lastPathComponent == AgentAccess.commandName {
             exit(HobolaCLI.run(arguments))
         }
@@ -136,6 +145,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.sharing.handle(url)
             }
         }
+    }
+
+    /// Quitting during a call finishes it first, so its audio files are
+    /// complete. Gives up after 10 seconds rather than hold up quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.isRecordingCall else { return .terminateNow }
+        var replied = false
+        let reply = {
+            guard !replied else { return }
+            replied = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await model.finishCallBeforeQuitting()
+            reply()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            reply()
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

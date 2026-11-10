@@ -13,6 +13,9 @@ struct Topic: Codable, Identifiable, Hashable {
     var lastLineAt: Date
     var createdAt: Date
     var updatedAt: Date
+    /// The call this topic is, for a call's note. A call is its own topic
+    /// and the segmenter never sees its lines.
+    var callId: String? = nil
 
     var label: String { "T\(id)" }
 }

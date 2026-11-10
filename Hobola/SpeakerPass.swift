@@ -49,7 +49,9 @@ actor SpeakerPass {
     }
 
     /// Splits segments, oldest first, into conversations at long silences, and
-    /// long conversations into chunks.
+    /// long conversations into chunks. A call is its own conversation, apart
+    /// from in-person speech around it. Callers leave out the microphone side
+    /// of calls, which is always the owner.
     static func chunks(_ segments: [TranscriptSegment]) -> [[TranscriptSegment]] {
         var chunks: [[TranscriptSegment]] = []
         var seconds: TimeInterval = 0
@@ -57,6 +59,7 @@ actor SpeakerPass {
             let duration = segment.end.timeIntervalSince(segment.start)
             if let last = chunks.last?.last,
                 segment.start.timeIntervalSince(last.end) < conversationGap,
+                segment.callId == last.callId,
                 seconds + duration <= maxChunkSeconds
             {
                 chunks[chunks.count - 1].append(segment)
@@ -72,10 +75,12 @@ actor SpeakerPass {
     /// New speaker turns for one chunk. `learn` lets the voices refine the
     /// saved speakers, for a conversation that has ended.
     func label(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], learn: Bool) async -> Update {
+        // The other side of a call can't be the owner.
+        let excludingOwner = chunk.first?.track == .remote
         let ids = Set(chunk.map(\.id))
         audio = audio.filter { ids.contains($0.key) }
         guard let heard = await listen(chunk, audio: urls, keepAudio: true) else { return Update() }
-        let speakers = await registry.resolve(heard.voices, learn: learn)
+        let speakers = await registry.resolve(heard.voices, learn: learn, excludingOwner: excludingOwner)
         return Update(turns: Self.turns(heard, speakers: speakers), words: heard.recovered)
     }
 

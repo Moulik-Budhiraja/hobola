@@ -13,6 +13,8 @@ final class AppModel {
         case needsMicrophoneAccess
         case listening
         case hearingSpeech
+        /// Recording a call, such as "Zoom" or "Google Meet".
+        case onCall(String)
         case paused
         case failed(String)
     }
@@ -27,7 +29,7 @@ final class AppModel {
         didSet {
             // Speech starting and stopping changes the status many times a
             // minute. The library only cares whether Hobola is listening.
-            let listening = status == .listening || status == .hearingSpeech
+            let listening = status == .listening || status == .hearingSpeech || isOnCall
             if listening != isListening { isListening = listening }
         }
     }
@@ -61,6 +63,32 @@ final class AppModel {
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
     private var transcriber: Transcriber?
+    /// The two sides of a call: the microphone is always the owner, and the
+    /// call's audio is everyone else.
+    private var callMicTranscriber: Transcriber?
+    private var callRemoteTranscriber: Transcriber?
+    /// Notices calls starting and ending from which apps use the microphone.
+    private let callMonitor = CallMonitor()
+    private let callStore = CallStore()
+    /// The call being recorded. In-person capture is off meanwhile.
+    private var callSession: CallSession?
+    /// The call going on now, recorded or not.
+    private(set) var detectedCall: CallDetection.Call?
+    /// Calls that have finished, whose conversation pass can run straight away.
+    @ObservationIgnored private var finishedCallIds = Set(CallStore.load().filter { $0.endedAt != nil }.map(\.id))
+    /// Record calls when one is detected. Off goes back to in-person
+    /// listening during calls, as before calls were recorded.
+    var recordCalls = UserDefaults.standard.object(forKey: AppModel.recordCallsKey) as? Bool ?? true {
+        didSet {
+            guard recordCalls != oldValue else { return }
+            UserDefaults.standard.set(recordCalls, forKey: Self.recordCallsKey)
+            Task { await reconcileCapture() }
+        }
+    }
+    private(set) var systemAudioAccess = SystemAudioPermission.status()
+    /// Accessibility lets Hobola see a browser's tabs, which is how it tells
+    /// a Meet from dictation. Without it, browsers never count as calls.
+    private(set) var canSeeBrowserTabs = BrowserTabs.isTrusted
     /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
     private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
@@ -135,6 +163,9 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
         observeInputDevices()
+        callMonitor.onEvent = { [weak self] event in self?.callChanged(event) }
+        callMonitor.onProcessesChanged = { [weak self] in self?.retargetCall() }
+        callMonitor.start()
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -149,6 +180,7 @@ final class AppModel {
     static let pauseWhenLockedKey = "pauseWhenLocked"
     static let userPausedKey = "userPaused"
     static let showLiveTranscriptKey = "showLiveTranscript"
+    static let recordCallsKey = "recordCalls"
 
     /// Topics, notes and transcript arranged as notes. Rebuilt only after
     /// something it depends on changes.
@@ -207,10 +239,15 @@ final class AppModel {
 
     var isUserPaused: Bool { pauseReasons.contains(.user) }
 
+    var isOnCall: Bool {
+        if case .onCall = status { true } else { false }
+    }
+
     var menuBarSymbol: String {
         // Someone's brief is waiting to be read.
         if hasUnseenArrival { return "person.wave.2.fill" }
         switch status {
+        case .onCall: return "phone.fill"
         case .hearingSpeech: return "waveform.circle.fill"
         case .listening: return "waveform"
         case .loadingModels: return "arrow.down.circle"
@@ -343,6 +380,7 @@ final class AppModel {
         Task {
             // Notes and briefs being written now read the lines before they went.
             await noteWriter.forgot()
+            await forgetCallAudio(since: cutoff, at: now)
             do {
                 try await store.removeSegments(ids, on: gone.map(\.start))
                 try await segmenter.topics.forget(ids)
@@ -359,6 +397,26 @@ final class AppModel {
             await sharing.unpublish(filed.filter { library.thread($0) == nil })
             try? await Task.sleep(for: .seconds(4))
             if forgotten?.at == now { forgotten = nil }
+        }
+    }
+
+    /// Deletes the recordings of calls that ran into the forgotten stretch.
+    /// A call keeps each side as one long recording as well as line by line,
+    /// and a long recording can't have a piece cut out, so the whole of it
+    /// goes. The lines from before the stretch keep their own audio. A call
+    /// still going carries on in new files.
+    private func forgetCallAudio(since cutoff: Date, at now: Date) async {
+        if callSession != nil {
+            await stopCallCapture()
+            await reconcileCapture()
+        }
+        let fm = FileManager.default
+        for call in await callStore.calls where (call.endedAt ?? now) > cutoff {
+            let files = (try? fm.contentsOfDirectory(at: call.folderURL, includingPropertiesForKeys: [.creationDateKey])) ?? []
+            for file in files where file.pathExtension == "m4a" {
+                let created = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+                if created <= now { try? fm.removeItem(at: file) }
+            }
         }
     }
 
@@ -412,6 +470,7 @@ final class AppModel {
             all += await store.loadSegments(for: day)
         }
         segments = all.sorted { $0.start < $1.start }
+        await finishInterruptedCalls()
         await reloadNotes()
         speakers = Dictionary(SpeakerRegistry.savedProfiles().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         #if DEBUG
@@ -458,12 +517,16 @@ final class AppModel {
             }
             self.registry = registry
             transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
+            callMicTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, speakerMode: .owner)
+            callRemoteTranscriber = await Transcriber(
+                vad: vad, asr: asr, speakers: registry, emitsPartials: false, speakerMode: .othersThanOwner)
             recordingTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, emitsPartials: false)
         } catch {
             status = .failed("Couldn't load models: \(error.localizedDescription)")
             return
         }
 
+        Task { await requestSystemAudioAccess() }
         await reconcileCapture()
         await backfillSpeakers()
         await reloadNotes()
@@ -707,7 +770,8 @@ final class AppModel {
                 // First run: start from the latest conversation. Older ones keep
                 // their labels until Recheck.
                 self.speakerPassFinishedThrough =
-                    SpeakerPass.chunks(self.segments).last?.first?.start.addingTimeInterval(-1) ?? Date()
+                    SpeakerPass.chunks(self.segments.filter { $0.track != .mic }).last?.first?.start
+                    .addingTimeInterval(-1) ?? Date()
             }
             while !Task.isCancelled {
                 await self?.runSpeakerPasses()
@@ -777,7 +841,7 @@ final class AppModel {
                         confidence: segment.confidence, audioFile: segment.audioFile,
                         turns: LanguagePass.turns(segment.turns, words: rewrite.words),
                         recordingId: segment.recordingId, words: rewrite.words, language: rewrite.language,
-                        heardAs: segment.text))
+                        heardAs: segment.text, callId: segment.callId, track: segment.track))
             }
         }
         var rewrittenTopics: Set<Int> = []
@@ -821,11 +885,14 @@ final class AppModel {
         defer { isSpeakerPassRunning = false }
 
         let finished = speakerPassFinishedThrough
-        let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished })
+        let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished && $0.track != .mic })
         let now = Date()
         for (index, chunk) in chunks.enumerated() {
             guard let last = chunk.last else { continue }
+            // A call that has ended is over, however recent.
+            let callEnded = last.callId.map(finishedCallIds.contains) ?? false
             let isOpen = index == chunks.count - 1 && now.timeIntervalSince(last.end) < SpeakerPass.conversationGap
+                && !callEnded
             if isOpen {
                 guard last.end > lastOpenPassThrough, now.timeIntervalSince(lastOpenPassAt) >= 120 else { continue }
                 await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false))
@@ -846,7 +913,7 @@ final class AppModel {
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
         let around = segments.filter {
-            $0.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
+            $0.track != .mic && $0.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
                 && $0.start < end.addingTimeInterval(SpeakerPass.conversationGap)
         }
         for chunk in SpeakerPass.chunks(around) {
@@ -861,7 +928,7 @@ final class AppModel {
     /// by hand keep it.
     func recheckSpeakers() {
         guard let speakerPass, let registry, speakerRecheckProgress == nil, backfillRemaining == 0 else { return }
-        let chunks = SpeakerPass.chunks(segments)
+        let chunks = SpeakerPass.chunks(segments.filter { $0.track != .mic })
         speakerRecheckProgress = (0, chunks.count)
         speakerRecheckSummary = nil
         Task {
@@ -871,14 +938,19 @@ final class AppModel {
 
             var heard: [(found: SpeakerPass.Heard, offset: Int)] = []
             var voices: [HeardVoice] = []
+            // Voices from the other side of a call, which can't be the owner.
+            var remote: Set<Int> = []
             for (index, chunk) in chunks.enumerated() {
                 if let found = await speakerPass.listen(chunk, audio: audioURLs(chunk)) {
                     heard.append((found, voices.count))
+                    if chunk.first?.track == .remote {
+                        remote.formUnion(voices.count..<voices.count + found.voices.count)
+                    }
                     voices += found.voices
                 }
                 speakerRecheckProgress = (index + 1, chunks.count)
             }
-            let ids = await registry.rebuild(voices)
+            let ids = await registry.rebuild(voices, remote: remote)
             var update = SpeakerPass.Update()
             for (found, offset) in heard {
                 let speakers = Array(ids[offset..<offset + found.voices.count])
@@ -1037,6 +1109,12 @@ final class AppModel {
                     // one it should use changes, such as the system default.
                     // A microphone appearing can also be what a failed start
                     // was waiting for.
+                    if let session = self.callSession {
+                        if self.callInputDevice()?.uid != session.micDeviceUID {
+                            Task { await self.restartCapture() }
+                        }
+                        return
+                    }
                     let wanted = self.deviceToCapture()?.uid
                     let moved = self.captureTask != nil && wanted != self.captureDeviceUID
                     let unblocked = self.captureTask == nil && self.isFailed && wanted != nil
@@ -1096,6 +1174,15 @@ final class AppModel {
         return chosen.flatMap { uid in inputDevices.first { $0.uid == uid } } ?? InputDevice.forDefault()
     }
 
+    /// The microphone for a call: the chosen one, otherwise the system's
+    /// default input even if it's a Bluetooth headset. The call app already
+    /// put the headset in call mode, and it's the microphone the call hears.
+    private func callInputDevice() -> InputDevice? {
+        let chosen = usingDefaultForNow ? nil : inputDeviceUID
+        return chosen.flatMap { uid in inputDevices.first { $0.uid == uid } } ?? InputDevice.systemDefault()
+            ?? InputDevice.forDefault()
+    }
+
     private var isFailed: Bool {
         if case .failed = status { true } else { false }
     }
@@ -1117,13 +1204,35 @@ final class AppModel {
         while needsReconcile {
             needsReconcile = false
             let shouldRun = pauseReasons.isEmpty
+            let onCall = shouldRun && recordCalls && detectedCall != nil
             let restart = needsRestart
             needsRestart = false
 
-            if captureTask != nil && (!shouldRun || restart) {
+            // Switching between a call and in-person listening stops the old
+            // audio at once and starts the new before the old transcription
+            // finishes, so nothing said meanwhile is lost.
+            if let callSession, !onCall {
+                callSession.stopCapturing()
+                if shouldRun, captureTask == nil { startCapture() }
+                await stopCallCapture()
+            }
+            var startedCall = false
+            if captureTask != nil && (!shouldRun || onCall || restart) {
+                if onCall, callSession == nil {
+                    capture.stop()
+                    await startCallCapture()
+                    startedCall = true
+                }
                 await stopCapture()
             }
-            if shouldRun {
+            if onCall {
+                if let callSession {
+                    // A call that just started has already tried its microphone.
+                    if !startedCall, restart || !callSession.isMicRunning { await startCallMic(callSession) }
+                } else {
+                    await startCallCapture()
+                }
+            } else if shouldRun {
                 if captureTask == nil { startCapture() }
             } else {
                 status = .paused
@@ -1188,6 +1297,244 @@ final class AppModel {
         captureTask = nil
         captureDeviceUID = nil
         partialText = nil
+    }
+
+    // MARK: - Calls
+
+    private func callChanged(_ event: CallDetection.Event) {
+        switch event {
+        case .started(let call):
+            print("Call started: \(call.apps.map(\.name).joined(separator: ", "))")
+            detectedCall = call
+            Task { await reconcileCapture() }
+        case .changed(let call):
+            print("Call changed: now \(call.activeApps.map(\.name).joined(separator: ", "))")
+            detectedCall = call
+            if let callSession {
+                let title = callMonitor.label(for: call)
+                callSession.updateTitle(title, appIDs: call.apps.compactMap(\.bundleIDs.first))
+                status = .onCall(title)
+                retargetCall()
+            }
+        case .ended(let call, let lastActive):
+            print("Call ended: \(call.apps.map(\.name).joined(separator: ", ")), last active \(lastActive)")
+            detectedCall = nil
+            callLastActive = lastActive
+            if let pausedCall {
+                // It ended while recording was paused.
+                self.pausedCall = nil
+                var record = pausedCall.record
+                record.endedAt = lastActive
+                Task { await finishCall(record, lastMicActive: lastActive) }
+            }
+            Task { await reconcileCapture() }
+        }
+    }
+
+    /// Keeps the tap on the call apps' processes as they come and go, such as
+    /// a browser starting a new audio process.
+    private func retargetCall() {
+        guard let callSession, let call = callMonitor.call else { return }
+        callSession.retarget(processes: callMonitor.tapTargets(for: call).map(\.objectID))
+    }
+
+    private func startCallCapture() async {
+        guard let call = detectedCall, let callMicTranscriber, let callRemoteTranscriber else { return }
+        let title = callMonitor.label(for: call)
+        var record: CallRecord
+        if let paused = pausedCall, paused.detectedAt == call.startedAt {
+            // Resuming after a pause during the same call continues it.
+            record = paused.record
+            record.parts = (record.parts ?? 1) + 1
+            record.title = title
+        } else {
+            record = CallRecord.new(
+                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current())
+        }
+        pausedCall = nil
+        let callId = record.id
+        let session = CallSession(
+            record: record, micTranscriber: callMicTranscriber, remoteTranscriber: callRemoteTranscriber,
+            save: { [weak self] utterance, track in await self?.saveCallLine(utterance, callId: callId, track: track) },
+            onMicEvent: { [weak self] event in self?.handleCallMic(event) })
+        session.onMicConfigurationChange = { [weak self] in
+            Task { await self?.hardwareChanged() }
+        }
+        callSession = session
+        status = .onCall(title)
+        do {
+            try await callStore.save(record)
+        } catch {
+            print("Couldn't save the call: \(error)")
+        }
+        let targets = callMonitor.tapTargets(for: call)
+        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
+        session.startRemote(processes: targets.map(\.objectID))
+        await startCallMic(session)
+    }
+
+    private func startCallMic(_ session: CallSession) async {
+        let device = callInputDevice()
+        do {
+            try await session.startMic(device: device)
+            startFailures = 0
+            print("Call microphone: \(device?.name ?? "none")")
+        } catch {
+            // The call's audio keeps recording; try the microphone again shortly.
+            print("Call microphone didn't start: \(error.localizedDescription)")
+            startFailures += 1
+            let delay = startFailures <= 3 ? 1 : min(30, 5 * (startFailures - 3))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.callSession === session, !session.isMicRunning else { return }
+                await self.hardwareChanged()
+            }
+        }
+    }
+
+    /// A call recording paused while the call goes on, such as when the
+    /// screen locks. Resuming during the same call continues its record.
+    @ObservationIgnored private var pausedCall: (record: CallRecord, detectedAt: Date)?
+
+    /// When a call app last held the microphone, for the call that just ended.
+    @ObservationIgnored private var callLastActive: Date?
+
+    private func stopCallCapture() async {
+        guard let session = callSession else { return }
+        callSession = nil
+        // Still counts as recording while the last lines are saved, so
+        // quitting waits for them.
+        finishingCalls += 1
+        defer { finishingCalls -= 1 }
+        var record = await session.stop()
+        partialText = nil
+        // The call is still going, so it keeps its record whether recording
+        // is paused or has already been resumed while the last lines saved.
+        if let call = detectedCall, recordCalls {
+            record.endedAt = nil
+            pausedCall = (record, call.startedAt)
+            do {
+                try await callStore.save(record)
+            } catch {
+                print("Couldn't save the call: \(error)")
+            }
+            print("Call \(record.id) paused")
+            return
+        }
+        // Only the call that just ended was last active then.
+        let lastActive = detectedCall == nil ? callLastActive : nil
+        callLastActive = nil
+        await finishCall(record, lastMicActive: lastActive)
+    }
+
+    /// Saves a call that has ended, settles its speakers, then writes its note.
+    private func finishCall(_ ended: CallRecord, lastMicActive: Date? = nil) async {
+        var record = ended
+        if record.endedAt == nil { record.endedAt = Date() }
+        let duration = (lastMicActive ?? record.endedAt!).timeIntervalSince(record.startedAt)
+        if CallRecord.isBlip(duration: duration, lines: segments.filter { $0.callId == record.id }.count) {
+            try? await callStore.remove(record)
+            print("Call \(record.id) was only \(Int(duration)) s with nothing said; discarded")
+            return
+        }
+        do {
+            try await callStore.save(record)
+        } catch {
+            print("Couldn't save the call: \(error)")
+        }
+        finishedCallIds.insert(record.id)
+        print(
+            "Call \(record.id) finished: \(record.title), \(Int(record.endedAt?.timeIntervalSince(record.startedAt) ?? 0)) s, "
+                + "remote audio \(record.heardRemoteAudio == true ? "heard" : "silent"), \(record.echoesDropped) echoes dropped")
+        if record.heardRemoteAudio != true { systemAudioAccess = SystemAudioPermission.status() }
+        // Settle the call's speakers now, then write its note.
+        Task { [weak self] in
+            guard let self else { return }
+            while self.isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            if self.speakerPass != nil {
+                await self.runSpeakerPasses()
+                record.speakersSettled = true
+                try? await self.callStore.save(record)
+            }
+            self.checkForNotesNow()
+        }
+    }
+
+    /// Finishes a call being recorded before the app quits, so its audio
+    /// files are complete and its last lines saved.
+    func finishCallBeforeQuitting() async {
+        // A call that was just stopped is still saving its last lines.
+        while finishingCalls > 0 { try? await Task.sleep(for: .milliseconds(100)) }
+        if let pausedCall {
+            self.pausedCall = nil
+            var record = pausedCall.record
+            record.endedAt = Date()
+            try? await callStore.save(record)
+        }
+        guard let session = callSession else { return }
+        callSession = nil
+        var record = await session.stop()
+        record.endedAt = Date()
+        try? await callStore.save(record)
+    }
+
+    /// Calls whose last lines are still being saved after their capture stopped.
+    @ObservationIgnored private var finishingCalls = 0
+
+    var isRecordingCall: Bool { callSession != nil || pausedCall != nil || finishingCalls > 0 }
+
+    /// A call still open from an earlier run was cut off by quitting or a
+    /// crash. It ends at its last line, so it still gets its note.
+    private func finishInterruptedCalls() async {
+        for var call in await callStore.calls where call.endedAt == nil {
+            call.endedAt = segments.filter { $0.callId == call.id }.map(\.end).max() ?? call.startedAt
+            do {
+                try await callStore.save(call)
+                finishedCallIds.insert(call.id)
+                print("Call \(call.id) was cut off; ended it at its last line")
+            } catch {
+                print("Couldn't save the call: \(error)")
+            }
+        }
+    }
+
+    private func saveCallLine(_ utterance: Utterance, callId: String, track: CallTrack) async {
+        // Said during a stretch that was forgotten.
+        if wasForgotten(utterance) { return }
+        do {
+            let segment = try await store.save(utterance, call: (callId, track))
+            if wasForgotten(utterance) {
+                try? await store.removeSegments([segment.id], on: [segment.start])
+                return
+            }
+            // The two tracks finish lines out of order, so keep the list sorted.
+            let index = segments.lastIndex { $0.start <= segment.start }.map { $0 + 1 } ?? 0
+            segments.insert(segment, at: index)
+        } catch {
+            print("Failed to save call line: \(error)")
+        }
+    }
+
+    private func handleCallMic(_ event: TranscriberEvent) {
+        switch event {
+        case .partial(let text): partialText = text
+        case .speechEnded, .utterance: partialText = nil
+        case .speechStarted: break
+        }
+    }
+
+    /// Asks for system audio access at launch rather than when the first
+    /// call starts, so the first call isn't missing the other side.
+    private func requestSystemAudioAccess() async {
+        guard recordCalls else { return }
+        if !canSeeBrowserTabs { BrowserTabs.requestAccess() }
+        guard systemAudioAccess == .unknown else { return }
+        systemAudioAccess = await SystemAudioPermission.request()
+    }
+
+    func refreshSystemAudioAccess() {
+        systemAudioAccess = SystemAudioPermission.status()
+        canSeeBrowserTabs = BrowserTabs.isTrusted
     }
 
     private func handle(_ events: [TranscriberEvent]) async {
