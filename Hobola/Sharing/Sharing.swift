@@ -30,7 +30,9 @@ final class Sharing {
     }
 
     /// Kept on disk with the notes, so spaces show before the first sync and offline.
-    private(set) var me: ServerMe?
+    private(set) var me: ServerMe? {
+        didSet { if me?.user.id != oldValue?.user.id { model?.updateBeacon() } }
+    }
     /// Every note this account can see on the server, by server ID, as kept
     /// in `WorkspaceCopy`.
     private(set) var copies: [String: SharedNote] = [:]

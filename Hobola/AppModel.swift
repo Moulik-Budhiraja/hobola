@@ -23,7 +23,12 @@ final class AppModel {
         case screenLocked
     }
 
-    private(set) var status: Status = .loadingModels(progress: nil) { didSet { libraryCache = nil } }
+    private(set) var status: Status = .loadingModels(progress: nil) {
+        didSet {
+            libraryCache = nil
+            updateBeacon()
+        }
+    }
     /// Every saved utterance, oldest first.
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
@@ -72,6 +77,13 @@ final class AppModel {
     private let clips = ClipPlayer()
     /// The notes server: signing in, spaces and published notes.
     let sharing = Sharing()
+    /// Tells the owner's iPhone and Apple Watch nearby that this Mac is listening.
+    @ObservationIgnored private let beacon = MacBeacon()
+
+    func updateBeacon() {
+        let listening = status == .listening || status == .hearingSpeech
+        beacon.update(listening: listening, accountId: sharing.me?.user.id)
+    }
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isReconciling = false
@@ -374,9 +386,9 @@ final class AppModel {
         }
     }
 
-    /// Transcribes audio the iPhone recorded as if this Mac had heard it, so
-    /// it's sorted into notes like everything else. Lines this Mac heard
-    /// itself at the same time are kept and the iPhone's copies dropped.
+    /// Transcribes audio the iPhone or Apple Watch recorded as if this Mac had
+    /// heard it, so it's sorted into notes like everything else. A line this
+    /// Mac, or the other device, already has is kept and the new copy dropped.
     /// Transcribing the same recording again replaces what it added before.
     /// Returns how many utterances it added.
     @discardableResult
@@ -395,7 +407,7 @@ final class AppModel {
 
         var added = 0
         func keep(_ events: [TranscriberEvent]) async throws {
-            for case .utterance(let utterance) in events where !heardHere(utterance) {
+            for case .utterance(let utterance) in events where !alreadyHeard(utterance, recordingId: id) {
                 let segment = try await store.save(utterance, recordingId: id)
                 let index = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
                 segments.insert(segment, at: index)
@@ -419,13 +431,14 @@ final class AppModel {
         return added
     }
 
-    /// Whether this Mac already has a line saying mostly the same words at the
-    /// same time, which happens when the iPhone records beside it.
-    private func heardHere(_ utterance: Utterance) -> Bool {
+    /// Whether there's already a line saying mostly the same words at the same
+    /// time, heard by this Mac or in another recording, which happens when the
+    /// iPhone or watch records beside this Mac or each other.
+    private func alreadyHeard(_ utterance: Utterance, recordingId: String) -> Bool {
         let words = Self.words(utterance.text)
         guard !words.isEmpty else { return false }
         let nearby = segments.filter {
-            $0.recordingId == nil && $0.start < utterance.end.addingTimeInterval(5)
+            $0.recordingId != recordingId && $0.start < utterance.end.addingTimeInterval(5)
                 && $0.end > utterance.start.addingTimeInterval(-5)
         }
         guard !nearby.isEmpty else { return false }

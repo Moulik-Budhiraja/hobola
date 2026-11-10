@@ -16,7 +16,7 @@ struct FloatingRecorder: View {
                 Button(action: open) {
                     HStack(spacing: 10) {
                         if recorder.isRecording {
-                            LiveDot(interrupted: recorder.state == .interrupted)
+                            LiveDot(interrupted: !recorder.isKeeping)
                             if let startedAt = recorder.startedAt {
                                 Elapsed(since: startedAt)
                                     .font(Theme.body.monospacedDigit())
@@ -138,6 +138,8 @@ private struct RecordButton: View {
             VStack(spacing: 4) {
                 if recorder.state == .interrupted {
                     Text("Paused for a call")
+                } else if recorder.isMacNearby {
+                    Text("Paused · Mac nearby")
                 }
                 if let error = recorder.error {
                     Text(error)
@@ -167,7 +169,7 @@ private struct SessionRow: View {
                 .frame(width: 32, height: 32)
                 .background(Theme.fill, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
-                Text(Format.time(session.startedAt))
+                Text(session.isFromWatch ? "\(Format.time(session.startedAt)) · Apple Watch" : Format.time(session.startedAt))
                     .font(Theme.headline)
                 Text(status)
                     .font(Theme.subheadline)
@@ -184,6 +186,7 @@ private struct SessionRow: View {
 
     private var icon: String {
         if isLive { return "waveform" }
+        if session.isFromWatch { return "applewatch" }
         if session.isDone { return "checkmark" }
         if session.clips.contains(where: { !$0.uploaded }) { return "arrow.up" }
         return "clock"

@@ -17,12 +17,18 @@ final class Recordings {
         let duration: TimeInterval
         var uploaded = false
         var server: ServerState?
+        /// Nil for the iPhone's own recordings, from before there was a watch app.
+        var source: Source?
 
         var serverId: String { id.uuidString.lowercased() }
     }
 
     enum ServerState: String, Codable {
         case waiting, transcribing, done
+    }
+
+    enum Source: String, Codable {
+        case phone, watch
     }
 
     /// Everything recorded between pressing record and stop.
@@ -33,6 +39,7 @@ final class Recordings {
         var startedAt: Date { clips.map(\.startedAt).min() ?? .distantPast }
         var duration: TimeInterval { clips.reduce(0) { $0 + $1.duration } }
         var isDone: Bool { clips.allSatisfy { $0.server == .done } }
+        var isFromWatch: Bool { clips.first?.source == .watch }
     }
 
     struct HomeMac: Decodable, Hashable {
@@ -52,7 +59,7 @@ final class Recordings {
         Task { @MainActor in self?.finished(id, status: status) }
     }
 
-    static let folderURL: URL = {
+    nonisolated static let folderURL: URL = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let url = support.appendingPathComponent("Recordings", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -66,7 +73,7 @@ final class Recordings {
 
     private static let indexURL = folderURL.appendingPathComponent("index.json")
 
-    static func fileURL(for id: UUID) -> URL {
+    nonisolated static func fileURL(for id: UUID) -> URL {
         folderURL.appendingPathComponent("\(id.uuidString.lowercased()).m4a")
     }
 
@@ -91,14 +98,15 @@ final class Recordings {
 
     // MARK: Adding
 
-    /// A finished file from the recorder.
-    func add(id: UUID, sessionId: UUID, startedAt: Date, duration: TimeInterval) {
+    /// A finished file from the recorder or the watch, already in the folder.
+    func add(id: UUID, sessionId: UUID, startedAt: Date, duration: TimeInterval, source: Source = .phone) {
         let url = Self.fileURL(for: id)
         guard duration >= 1, FileManager.default.fileExists(atPath: url.path) else {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        clips.append(Clip(id: id, sessionId: sessionId, startedAt: startedAt, duration: duration))
+        guard !clips.contains(where: { $0.id == id }) else { return }
+        clips.append(Clip(id: id, sessionId: sessionId, startedAt: startedAt, duration: duration, source: source))
         save()
         uploadWaiting()
     }
