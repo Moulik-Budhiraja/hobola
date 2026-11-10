@@ -235,6 +235,60 @@ final class AppModel {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    // MARK: - Forget
+
+    /// What Forget last removed, shown in the menu bar for a few seconds.
+    private(set) var forgotten: (seconds: TimeInterval, at: Date)?
+    /// Speech that began before this is dropped when its utterance finishes.
+    @ObservationIgnored private var forgetSpeechBefore = Date.distantPast
+
+    /// Deletes everything heard in the last `seconds`, for when someone asks
+    /// to go off the record: the audio, the transcript lines, where they were
+    /// filed, what's being said right now, and the copies the agents were
+    /// given to read. It can't be undone.
+    func forget(last seconds: TimeInterval) {
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-seconds)
+        forgetSpeechBefore = now
+        partialText = nil
+        let gone = segments.filter { $0.end > cutoff }
+        let ids = Set(gone.map(\.id))
+        // Notes already written from these lines are written again without them.
+        let written = Set(ids.compactMap { topicAssignments[$0]?.topic }.filter { notes[$0] != nil })
+        segments.removeAll { ids.contains($0.id) }
+        forgotten = (seconds, now)
+        Task {
+            do {
+                try await store.removeSegments(ids, on: gone.map(\.start))
+                try await segmenter.topics.forget(ids)
+                try await noteWriter.notes.remove(written)
+            } catch {
+                print("Failed to forget: \(error)")
+            }
+            await Task.detached { Self.removeRuns(mentioning: ids) }.value
+            await reloadNotes()
+            try? await Task.sleep(for: .seconds(4))
+            if forgotten?.at == now { forgotten = nil }
+        }
+    }
+
+    /// Deletes the working folders of agent runs that were shown any of these
+    /// utterances, since each holds a copy of the transcript it read. A run
+    /// still going fails without its folder, and its lines are sorted again.
+    private nonisolated static func removeRuns(mentioning ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let fm = FileManager.default
+        let names = ids.map(\.uuidString)
+        for (root, file) in [(Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile)] {
+            for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+                guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8),
+                    names.contains(where: { text.localizedCaseInsensitiveContains($0) })
+                else { continue }
+                try? fm.removeItem(at: folder)
+            }
+        }
+    }
+
     func togglePause() {
         setPaused(!isUserPaused, reason: .user)
         UserDefaults.standard.set(isUserPaused, forKey: Self.userPausedKey)
@@ -921,6 +975,8 @@ final class AppModel {
                 partialText = text
             case .utterance(let utterance):
                 partialText = nil
+                // Being said when Forget was chosen.
+                if utterance.start < forgetSpeechBefore { continue }
                 do {
                     let segment = try await store.save(utterance)
                     segments.append(segment)

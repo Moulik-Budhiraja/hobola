@@ -66,6 +66,7 @@ struct MenuContentView: View {
                         help: model.isUserPaused ? "Resume" : "Pause"
                     ) { model.togglePause() }
                 }
+                ForgetMenu(model: model)
                 MicrophoneMenu(model: model)
                 IconButton(symbol: "sidebar.left", help: "Open Hobola") {
                     dismiss()
@@ -82,6 +83,9 @@ struct MenuContentView: View {
     }
 
     private var headerState: (dot: Color, title: String, subtitle: String?) {
+        if let forgotten = model.forgotten {
+            return (.secondary, "Forgotten", "The last \(ForgetMenu.name(forgotten.seconds))")
+        }
         switch model.status {
         case .loadingModels(let progress):
             let subtitle = progress.flatMap { $0 < 1 ? "Downloading \(Int($0 * 100))%" : nil }
@@ -106,6 +110,39 @@ struct MenuContentView: View {
             let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
             return (Theme.live, live.title, "Listening · picked up from \(Format.time(today.start))")
         }
+    }
+}
+
+/// Deletes what was just heard, for when someone asks to go off the record.
+private struct ForgetMenu: View {
+    let model: AppModel
+
+    static let choices: [TimeInterval] = [5 * 60, 15 * 60, 60 * 60]
+
+    static func name(_ seconds: TimeInterval) -> String {
+        seconds >= 3600 ? "hour" : "\(Int(seconds / 60)) minutes"
+    }
+
+    var body: some View {
+        ThemedMenu(width: 200, debugName: "forget") { close in
+            VStack(spacing: 0) {
+                MenuSectionLabel(title: "Forget the last")
+                ForEach(Self.choices, id: \.self) { seconds in
+                    MenuRow(title: Self.name(seconds).capitalized, symbol: "eraser", isDestructive: true) {
+                        close()
+                        model.forget(last: seconds)
+                    }
+                }
+            }
+        } label: { isOpen in
+            Image(systemName: "eraser")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.88))
+                .frame(width: 30, height: 28)
+                .background(.primary.opacity(isOpen ? 0.18 : 0.1), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .help("Forget")
     }
 }
 

@@ -76,6 +76,13 @@ actor TopicStore {
         try save()
     }
 
+    /// Drops where forgotten utterances were filed.
+    func forget(_ segmentIds: Set<UUID>) throws {
+        let before = data.assignments.count
+        for id in segmentIds { data.assignments.removeValue(forKey: id.uuidString) }
+        if data.assignments.count != before { try save() }
+    }
+
     private func refreshLineTimes(for ids: Set<Int>, segmentTimes: [UUID: Date]) {
         var first: [Int: Date] = [:]
         var last: [Int: Date] = [:]

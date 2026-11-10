@@ -153,6 +153,15 @@ actor TranscriptStore {
     /// that was cut off partway can be transcribed again from the start.
     /// Returns the IDs removed.
     func removeSegments(fromRecording recordingId: String, on days: [Date]) throws -> Set<UUID> {
+        try removeSegments(on: days) { $0.recordingId == recordingId }
+    }
+
+    /// Deletes these utterances and their audio, for Forget.
+    func removeSegments(_ ids: Set<UUID>, on days: [Date]) throws {
+        _ = try removeSegments(on: days) { ids.contains($0.id) }
+    }
+
+    private func removeSegments(on days: [Date], where matches: (TranscriptSegment) -> Bool) throws -> Set<UUID> {
         var removed: Set<UUID> = []
         for day in Set(days.map { Self.dayFormatter.string(from: $0) }) {
             let dayURL = Self.rootURL.appendingPathComponent(day, isDirectory: true)
@@ -160,9 +169,7 @@ actor TranscriptStore {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             var output = Data()
             for line in text.split(separator: "\n") {
-                if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)),
-                    segment.recordingId == recordingId
-                {
+                if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), matches(segment) {
                     removed.insert(segment.id)
                     try? FileManager.default.removeItem(at: dayURL.appendingPathComponent(segment.audioFile))
                     continue

@@ -54,6 +54,16 @@ actor NoteStore {
         data.notes.first { $0.topicId == topicId }
     }
 
+    /// Deletes these topics' notes, so they're written again from the
+    /// transcript as it is now.
+    func remove(_ topicIds: Set<Int>) throws {
+        let before = data.notes.count
+        data.notes.removeAll { topicIds.contains($0.topicId) }
+        data.speakerFlags.removeAll { topicIds.contains($0.topicId) }
+        guard data.notes.count != before else { return }
+        try TopicStore.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
+    }
+
     func save(_ note: Note, flags: [SpeakerFlag]) throws {
         data.notes.removeAll { $0.topicId == note.topicId }
         data.notes.append(note)
