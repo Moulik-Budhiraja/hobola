@@ -54,6 +54,9 @@ struct NoteView: View {
                     .frame(width: 380)
             }
         }
+        // A line opened from search shows the transcript even if it was hidden.
+        .onAppear { if navigation.focus != nil { showsTranscript = true } }
+        .onChange(of: navigation.focus) { _, focus in if focus != nil { showsTranscript = true } }
     }
 
     /// "Today · 44m", or "Thu 8 Oct – Today · 1h 52m" across days.
@@ -408,6 +411,7 @@ struct TranscriptPane: View {
     let thread: Library.Thread
     @Binding var isShown: Bool
 
+    @Environment(Navigation.self) private var navigation
     @State private var expanded: Set<String> = []
     private static let end = "end"
 
@@ -415,9 +419,7 @@ struct TranscriptPane: View {
         let lastDay = Calendar.current.startOfDay(for: thread.conversations.last?.start ?? Date())
         let earlier = thread.conversations.filter { $0.start < lastDay }
         let recent = thread.conversations.filter { $0.start >= lastDay }
-        let reviews = Dictionary(
-            library.reviews.filter { $0.threadId == thread.id }.map { ($0.flag.segmentId, $0) },
-            uniquingKeysWith: { first, _ in first })
+        let focus = navigation.focus
 
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -435,19 +437,16 @@ struct TranscriptPane: View {
 
             ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !earlier.isEmpty {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(earlier) { conversation in
-                                collapsedRow(conversation)
-                                if expanded.contains(conversation.id) {
-                                    ConversationBlock(model: model, conversation: conversation, reviews: reviews)
-                                        .padding(.horizontal, 8)
-                                        .padding(.bottom, 16)
-                                }
-                            }
+                // Lazy, so a long conversation opens as fast as a short one:
+                // only the lines on screen are built.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(earlier) { conversation in
+                        collapsedRow(conversation)
+                            .padding(.horizontal, 16)
+                        if expanded.contains(conversation.id) {
+                            ConversationRows(model: model, conversation: conversation, focus: focus)
+                            Color.clear.frame(height: 16)
                         }
-                        .padding(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                     }
 
                     HStack(spacing: 8) {
@@ -457,30 +456,43 @@ struct TranscriptPane: View {
                         Theme.separator.frame(height: 1)
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, earlier.isEmpty ? 4 : 16)
+                    .padding(.top, earlier.isEmpty ? 4 : 24)
 
                     ForEach(Array(recent.enumerated()), id: \.element.id) { index, conversation in
                         if index > 0 {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
-                        ConversationBlock(
-                            model: model, conversation: conversation, reviews: reviews,
-                            partialText: conversation.isLive ? model.partialText : nil
-                        )
-                        .padding(.horizontal, 24)
-                        .padding(.top, 12)
+                        ConversationRows(
+                            model: model, conversation: conversation, focus: focus,
+                            partialText: conversation.isLive ? model.partialText : nil)
                     }
+                    Color.clear.frame(height: 24).id(Self.end)
                 }
-                .padding(.bottom, 24)
-                Color.clear.frame(height: 1).id(Self.end)
+                .padding(.top, 4)
             }
             .defaultScrollAnchor(.bottom)
             .clipped()
             .onAppear {
                 // After the first layout, or the offset is lost when text wraps.
-                DispatchQueue.main.async { proxy.scrollTo(Self.end, anchor: .bottom) }
+                if focus == nil { DispatchQueue.main.async { proxy.scrollTo(Self.end, anchor: .bottom) } }
             }
             .onChange(of: thread.lines.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
+            // A line opened from search: open its conversation and bring it into view.
+            .task(id: focus) {
+                guard let focus,
+                    let conversation = thread.conversations.first(where: { conversation in
+                        conversation.lines.contains { $0.segmentId == focus.segmentId }
+                    }),
+                    let group = ConversationRows.groups(conversation).first(where: { group in
+                        group.contains { $0.segmentId == focus.segmentId && $0.turnIndex == focus.turnIndex }
+                    }) ?? ConversationRows.groups(conversation).first(where: { group in
+                        group.contains { $0.segmentId == focus.segmentId }
+                    })
+                else { return }
+                if conversation.start < lastDay { expanded.insert(conversation.id) }
+                try? await Task.sleep(for: .milliseconds(80))
+                proxy.scrollTo(group[0].id, anchor: .center)
+            }
             }
         }
         .background(Theme.paneBackground)
@@ -489,7 +501,7 @@ struct TranscriptPane: View {
 
     private func collapsedRow(_ conversation: Library.Conversation) -> some View {
         let isOpen = expanded.contains(conversation.id)
-        let names = Set(conversation.lines.compactMap { $0.speaker }.filter { !$0.isMe }).map(\.displayName).sorted()
+        let names = Set(conversation.lines.compactMap { $0.speaker }.filter { !$0.isMe }.map(\.displayName)).sorted()
         return Button {
             if isOpen { expanded.remove(conversation.id) } else { expanded.insert(conversation.id) }
         } label: {
@@ -527,18 +539,22 @@ private struct GapDivider: View {
                 .fixedSize()
             Theme.separator.frame(height: 1)
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.top, 24)
+        .padding(.bottom, 12)
     }
 }
 
-private struct ConversationBlock: View {
+/// One conversation as rows of a lazy stack: when it was, then each person's
+/// run of lines.
+private struct ConversationRows: View {
     let model: AppModel
     let conversation: Library.Conversation
-    let reviews: [UUID: Library.Review]
+    var focus: Navigation.LineFocus?
     var partialText: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        Group {
             if conversation.isLive {
                 HStack(spacing: 6) {
                     Circle().fill(Theme.live).frame(width: 6, height: 6)
@@ -556,12 +572,8 @@ private struct ConversationBlock: View {
                         .disabled(true)
                 }
             }
-            ForEach(groups, id: \.first!.id) { group in
-                if let review = reviews[group[0].segmentId] {
-                    ReviewCard(model: model, review: review, lines: group)
-                } else {
-                    UtteranceView(model: model, lines: group)
-                }
+            ForEach(Self.groups(conversation), id: \.first!.id) { group in
+                UtteranceView(model: model, lines: group, focus: focus)
             }
             if let partialText, !partialText.isEmpty {
                 Text(partialText)
@@ -570,15 +582,18 @@ private struct ConversationBlock: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
     }
 
-    /// Consecutive lines by the same speaker, split where a flagged utterance starts or ends.
-    private var groups: [[Library.Line]] {
+    /// Consecutive lines by the same speaker.
+    static func groups(_ conversation: Library.Conversation) -> [[Library.Line]] {
         var groups: [[Library.Line]] = []
         for line in conversation.lines {
             if let last = groups.last?.last, last.speaker?.id == line.speaker?.id,
-                (reviews[last.segmentId] == nil) == (reviews[line.segmentId] == nil),
-                reviews[line.segmentId] == nil || last.segmentId == line.segmentId
+                // Long runs are split so a lazy row never holds a whole monologue.
+                groups[groups.count - 1].count < 12
             {
                 groups[groups.count - 1].append(line)
             } else {
@@ -593,6 +608,8 @@ private struct ConversationBlock: View {
 struct UtteranceView: View {
     let model: AppModel
     let lines: [Library.Line]
+    /// The line a search result opened, which is marked.
+    var focus: Navigation.LineFocus?
 
     var body: some View {
         let speaker = lines[0].speaker
@@ -606,42 +623,16 @@ struct UtteranceView: View {
                     .lineSpacing(3)
                     .foregroundStyle(line.isAside ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    .background(
+                        focus?.segmentId == line.segmentId ? Theme.highlight : .clear,
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .padding(.horizontal, -4)
                     .contentShape(Rectangle())
                     .contextMenu { LineMenu(model: model, line: line) }
             }
         }
-    }
-}
-
-/// A line the note writer thought had the wrong speaker.
-struct ReviewCard: View {
-    let model: AppModel
-    let review: Library.Review
-    var lines: [Library.Line]?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            UtteranceView(model: model, lines: lines ?? review.lines)
-            Text(review.flag.reason)
-                .font(Theme.subheadline)
-                .foregroundStyle(Theme.reviewText)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 16) {
-                LinkButton("Split voice", font: Theme.subheadline) {}
-                    .disabled(true)
-                LinkButton("Play clip", font: Theme.subheadline) {
-                    let line = review.lines[0]
-                    model.play(line.segmentId, turnIndex: line.turnIndex)
-                }
-                LinkButton("Dismiss", font: Theme.subheadline, role: .secondary) {
-                    model.dismiss(review)
-                }
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.reviewFill, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -672,6 +663,9 @@ struct LineMenu: View {
                     }
                 }
                 Button(speaker.isMe ? "This isn't me" : "This is me") { model.setMe(speaker.id, !speaker.isMe) }
+                if !speaker.isMe {
+                    Button("Discard Voice") { model.setDiscarded(speaker.id, true) }
+                }
             }
         }
         Divider()

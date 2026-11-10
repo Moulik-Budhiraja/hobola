@@ -56,6 +56,61 @@ actor TopicStore {
         try save()
     }
 
+    /// Makes a closed topic for each finished call that doesn't have one,
+    /// holding every line of the call, so the note writer writes its note
+    /// next. Returns the new topics.
+    @discardableResult
+    func addCalls(_ calls: [CallRecord], segments: [TranscriptSegment], now: Date = Date()) throws -> [Topic] {
+        let plan = Self.callTopics(calls, segments: segments, existing: data, now: now)
+        guard !plan.isEmpty else { return [] }
+        var added: [Topic] = []
+        for (call, lines) in plan {
+            guard let first = lines.first, let last = lines.last else { continue }
+            let topic = Topic(
+                id: data.nextTopicId, title: "\(call.title) call",
+                description: "A \(call.title) call recorded from \(Self.clock.string(from: call.startedAt)).",
+                continues: nil, isClosed: true, firstLineAt: first.start, lastLineAt: last.start,
+                createdAt: now, updatedAt: now, callId: call.id)
+            data.nextTopicId += 1
+            data.topics.append(topic)
+            for line in lines {
+                data.assignments[line.id.uuidString] = TopicAssignment(kind: .topic, topic: topic.id, note: nil)
+            }
+            added.append(topic)
+        }
+        try save()
+        return added
+    }
+
+    /// A call whose speakers never got settled, such as when the speaker
+    /// model isn't loaded, gets its topic this long after it ended anyway.
+    static let unsettledCallWait: TimeInterval = 15 * 60
+
+    /// Finished calls that need a topic, with their lines in time order.
+    /// Calls nobody spoke on get none.
+    static func callTopics(_ calls: [CallRecord], segments: [TranscriptSegment], existing: Stored, now: Date = Date())
+        -> [(call: CallRecord, lines: [TranscriptSegment])]
+    {
+        let done = Set(existing.topics.compactMap(\.callId))
+        let byCall = Dictionary(grouping: segments.filter { $0.callId != nil }, by: { $0.callId! })
+        return calls
+            .filter { call in
+                guard let ended = call.endedAt, !done.contains(call.id) else { return false }
+                return call.speakersSettled == true || now.timeIntervalSince(ended) > unsettledCallWait
+            }
+            .sorted { $0.startedAt < $1.startedAt }
+            .compactMap { call in
+                guard let lines = byCall[call.id], !lines.isEmpty else { return nil }
+                return (call, lines.sorted { $0.start < $1.start })
+            }
+    }
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     /// Closes the open topic once nothing has been added to it for 6 hours.
     func closeStaleTopic(now: Date) throws {
         guard let open = openTopic, now.timeIntervalSince(open.lastLineAt) > TopicRules.maxGap,
@@ -73,6 +128,31 @@ actor TopicStore {
         let assignment = previous.flatMap { data.assignments[$0.uuidString] }
             ?? TopicAssignment(kind: .noise, topic: nil, note: "Arrived after its time was segmented")
         data.assignments[segmentId.uuidString] = assignment
+        try save()
+    }
+
+    /// Drops where forgotten utterances were filed, and what the topics
+    /// they were in say about them. A topic left with no lines is removed. One
+    /// that keeps some loses its title and description, which were written
+    /// from the lines that are gone and are shown to later agent runs.
+    func forget(_ segmentIds: Set<UUID>) throws {
+        var touched: Set<Int> = []
+        for id in segmentIds {
+            if let topic = data.assignments.removeValue(forKey: id.uuidString)?.topic { touched.insert(topic) }
+        }
+        guard !touched.isEmpty else { return }
+        let remaining = Set(data.assignments.values.compactMap(\.topic))
+        let emptied = touched.subtracting(remaining)
+        data.topics.removeAll { emptied.contains($0.id) }
+        for index in data.topics.indices {
+            if let earlier = data.topics[index].continues, emptied.contains(earlier) {
+                data.topics[index].continues = nil
+            }
+            guard touched.contains(data.topics[index].id) else { continue }
+            data.topics[index].title = "Conversation"
+            data.topics[index].description = "Part of this conversation was forgotten."
+            data.topics[index].updatedAt = Date()
+        }
         try save()
     }
 

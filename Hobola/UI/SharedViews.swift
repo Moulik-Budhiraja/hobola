@@ -217,21 +217,22 @@ private struct SharedNoteList: View {
 
     var body: some View {
         let days = Dictionary(grouping: notes) { Calendar.current.startOfDay(for: $0.startedAt) }
-        VStack(alignment: .leading, spacing: 24) {
+        let newest = days.keys.max()
+        // Lazy and flat, like `NoteList`.
+        LazyVStack(alignment: .leading, spacing: 4) {
             if notes.isEmpty {
                 Text("No notes yet")
                     .font(Theme.body)
                     .foregroundStyle(.secondary)
             }
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Format.day(day))
-                        .font(Theme.headline)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 4)
-                    ForEach(days[day] ?? []) { note in
-                        SharedNoteRow(model: model, note: note, folder: folder(note))
-                    }
+                Text(Format.day(day))
+                    .font(Theme.headline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, day == newest ? 0 : 20)
+                    .padding(.bottom, 4)
+                ForEach(days[day] ?? []) { note in
+                    SharedNoteRow(model: model, note: note, folder: folder(note))
                 }
             }
         }

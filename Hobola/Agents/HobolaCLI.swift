@@ -388,7 +388,7 @@ enum HobolaCLI {
                 for person in people(in: topic.id) { notesBySpeaker[person.handle ?? "", default: 0] += 1 }
             }
             let named = speakers.profiles.values
-                .filter { $0.mergedInto == nil && $0.number != nil }
+                .filter { $0.mergedInto == nil && $0.number != nil && !$0.discarded }
                 .sorted { $0.lastSeen > $1.lastSeen }
             guard !named.isEmpty else { return "Hobola hasn't named anyone yet." }
             let rows = named.map { profile in
@@ -430,7 +430,7 @@ enum HobolaCLI {
         func person(_ text: String) throws -> SpeakerDirectory.Speaker {
             let query = text.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased()
             let everyone = speakers.profiles.values
-                .filter { $0.mergedInto == nil && $0.number != nil }
+                .filter { $0.mergedInto == nil && $0.number != nil && !$0.discarded }
                 .map { speakers.speaker(for: $0.id) }
             if query == "me", let me = everyone.first(where: \.isMe) { return me }
             if let exact = everyone.first(where: { $0.name.lowercased() == query || $0.handle?.lowercased() == query }) {

@@ -1,0 +1,4 @@
+/* The app is called Ebola. The bundle keeps the file name Hobola.app, so
+   installed copies still update in place, and macOS shows this name instead. */
+"CFBundleName" = "Ebola";
+"CFBundleDisplayName" = "Ebola";

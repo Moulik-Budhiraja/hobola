@@ -16,6 +16,16 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     /// Every word with its time, so speakers can be decided again later.
     /// Missing on segments saved before words were kept.
     var words: [TimedWord]? = nil
+    /// Set once `LanguagePass` has looked at a line that didn't read as
+    /// English: "hi" or "zh" when it was transcribed again in that language,
+    /// "en" when it was left as it was.
+    var language: String? = nil
+    /// What the English transcriber wrote, kept when the text was replaced.
+    var heardAs: String? = nil
+    /// The call it was said on. Nil for in-person speech.
+    var callId: String? = nil
+    /// Which side of the call: the owner's microphone or the call's audio.
+    var track: CallTrack? = nil
 }
 
 /// One transcribed word. Times are seconds from the utterance start.
@@ -70,7 +80,9 @@ actor TranscriptStore {
         return decoder
     }()
 
-    func save(_ utterance: Utterance, recordingId: String? = nil) throws -> TranscriptSegment {
+    func save(
+        _ utterance: Utterance, recordingId: String? = nil, call: (id: String, track: CallTrack)? = nil
+    ) throws -> TranscriptSegment {
         let id = UUID()
         let dayURL = Self.dayURL(for: utterance.start)
         let audioDir = dayURL.appendingPathComponent("audio", isDirectory: true)
@@ -82,7 +94,7 @@ actor TranscriptStore {
         let segment = TranscriptSegment(
             id: id, start: utterance.start, end: utterance.end, text: utterance.text,
             confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns,
-            recordingId: recordingId, words: utterance.words)
+            recordingId: recordingId, words: utterance.words, callId: call?.id, track: call?.track)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
         return segment
     }
@@ -127,6 +139,25 @@ actor TranscriptStore {
         try updateSpeakers(turns, words: [:], on: day)
     }
 
+    /// Rewrites one day's transcript with these segments in place of the ones
+    /// with the same IDs.
+    func replace(_ segments: [TranscriptSegment], on day: Date) throws {
+        guard !segments.isEmpty else { return }
+        let byId = Dictionary(segments.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var output = Data()
+        for line in text.split(separator: "\n") {
+            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), let new = byId[segment.id] {
+                output.append(try encoder.encode(new))
+            } else {
+                output.append(Data(line.utf8))
+            }
+            output.append(0x0A)
+        }
+        try output.write(to: url, options: .atomic)
+    }
+
     /// Rewrites one day's transcript with new speaker turns, and word timings
     /// recovered for segments saved without them.
     func updateSpeakers(_ turns: [UUID: [SpeakerTurn]], words: [UUID: [TimedWord]], on day: Date) throws {
@@ -153,6 +184,15 @@ actor TranscriptStore {
     /// that was cut off partway can be transcribed again from the start.
     /// Returns the IDs removed.
     func removeSegments(fromRecording recordingId: String, on days: [Date]) throws -> Set<UUID> {
+        try removeSegments(on: days) { $0.recordingId == recordingId }
+    }
+
+    /// Deletes these utterances and their audio, for Forget.
+    func removeSegments(_ ids: Set<UUID>, on days: [Date]) throws {
+        _ = try removeSegments(on: days) { ids.contains($0.id) }
+    }
+
+    private func removeSegments(on days: [Date], where matches: (TranscriptSegment) -> Bool) throws -> Set<UUID> {
         var removed: Set<UUID> = []
         for day in Set(days.map { Self.dayFormatter.string(from: $0) }) {
             let dayURL = Self.rootURL.appendingPathComponent(day, isDirectory: true)
@@ -160,9 +200,7 @@ actor TranscriptStore {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             var output = Data()
             for line in text.split(separator: "\n") {
-                if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)),
-                    segment.recordingId == recordingId
-                {
+                if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), matches(segment) {
                     removed.insert(segment.id)
                     try? FileManager.default.removeItem(at: dayURL.appendingPathComponent(segment.audioFile))
                     continue

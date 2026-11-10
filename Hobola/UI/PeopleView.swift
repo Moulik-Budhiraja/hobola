@@ -6,6 +6,7 @@ struct PeopleContent: View {
     let library: Library
 
     @State private var showsPassing = false
+    @State private var showsDiscarded = false
 
     var body: some View {
         let speakers = model.activeSpeakers
@@ -54,6 +55,36 @@ struct PeopleContent: View {
                         Text("Passing voices").font(Theme.headline)
                     }
                     .padding(.top, 16)
+                }
+            }
+
+            let discarded = model.discardedSpeakers
+            if !discarded.isEmpty {
+                HStack(spacing: 12) {
+                    Text("\(discarded.count) discarded voice\(discarded.count == 1 ? "" : "s")")
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.tertiary)
+                    LinkButton(showsDiscarded ? "Hide" : "Show", font: Theme.subheadline) { showsDiscarded.toggle() }
+                }
+                .padding(.top, 16)
+                if showsDiscarded {
+                    VStack(spacing: 0) {
+                        ForEach(discarded) { speaker in
+                            HStack(spacing: 8) {
+                                Avatar(speaker: nil, size: 24)
+                                Text(speaker.displayName)
+                                    .font(Theme.body)
+                                Text(Format.lastTalked(speaker.lastSeen))
+                                    .font(Theme.body)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                LinkButton("Restore") { model.setDiscarded(speaker.id, false) }
+                            }
+                            .frame(height: 44)
+                            .overlay(alignment: .bottom) { Theme.rowSeparator.frame(height: 1) }
+                        }
+                    }
+                    .padding(.top, 8)
                 }
             }
         }
@@ -113,6 +144,7 @@ private struct UnnamedCard: View {
                         SpeakerEditor(speaker: speaker, model: model)
                     }
                 MergeMenu(model: model, speaker: speaker)
+                LinkButton("Discard", role: .secondary) { model.setDiscarded(speaker.id, true) }
             }
         }
         .padding(16)
@@ -221,9 +253,21 @@ struct PersonView: View {
                     SpeakerMergeMenu(model: model, speaker: speaker) { isOpen, _ in
                         PillLabel(title: "Merge into…", symbol: "arrow.triangle.merge", isOpen: isOpen)
                     }
+                    if !speaker.isMe {
+                        Button("Discard") {
+                            model.setDiscarded(speaker.id, true)
+                            navigation.back()
+                        }
+                    }
                 }
             }
             .padding(.top, 12)
+
+            if BriefCard.hasContent(model, speaker) {
+                BriefCard(model: model, speaker: speaker)
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .padding(.top, 24)
+            }
 
             NoteList(threads: threads, excluding: speaker.id)
                 .frame(maxWidth: 720, alignment: .leading)
@@ -281,47 +325,6 @@ private struct PlayButton: View {
         }
         .buttonStyle(.plain)
         .help("Play clip")
-    }
-}
-
-struct ReviewView: View {
-    let model: AppModel
-    let library: Library
-
-    @Environment(Navigation.self) private var navigation
-
-    var body: some View {
-        Page {
-            Text("To review")
-                .font(Theme.pageTitle)
-                .tracking(-0.68)
-                .padding(.top, 12)
-
-            if library.reviews.isEmpty {
-                Text("Nothing to review")
-                    .font(Theme.body)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 32)
-            } else {
-                VStack(alignment: .leading, spacing: 32) {
-                    ForEach(library.reviews) { review in
-                        VStack(alignment: .leading, spacing: 12) {
-                            if let thread = library.thread(review.threadId) {
-                                Button {
-                                    navigation.push(.note(thread.id))
-                                } label: {
-                                    Text(thread.title).font(Theme.headline)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            ReviewCard(model: model, review: review)
-                        }
-                        .frame(maxWidth: 600, alignment: .leading)
-                    }
-                }
-                .padding(.top, 32)
-            }
-        }
     }
 }
 

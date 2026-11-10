@@ -108,9 +108,8 @@ final class AudioCapture {
         guard
             let deviceFormat = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: hardware.mSampleRate, channels: 1, interleaved: false),
-            let targetFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
-            let converter = AVAudioConverter(from: deviceFormat, to: targetFormat)
+            let resampler = ChunkResampler(
+                inputRate: hardware.mSampleRate, chunkSize: chunkSize, continuation: continuation)
         else { throw CaptureError.unsupportedFormat }
         var client = deviceFormat.streamDescription.pointee
         try check(
@@ -124,9 +123,7 @@ final class AudioCapture {
         AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, &size)
 
         let reader = Unmanaged.passRetained(
-            Reader(
-                unit: unit, capacity: max(maxFrames, 8192), converter: converter, chunkSize: chunkSize,
-                continuation: continuation))
+            Reader(unit: unit, capacity: max(maxFrames, 8192), resampler: resampler))
         var callback = AURenderCallbackStruct(inputProc: inputCallback, inputProcRefCon: reader.toOpaque())
         do {
             try check(
@@ -154,7 +151,7 @@ final class AudioCapture {
             AudioComponentInstanceDispose(unit)
         }
         unit = nil
-        reader?.takeUnretainedValue().finish()
+        reader?.takeUnretainedValue().resampler.finish()
         reader?.release()
         reader = nil
     }
@@ -228,51 +225,101 @@ private let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, f
     let status = AudioUnitRender(reader.unit, flags, timeStamp, bus, frames, &list)
     guard status == noErr else { return status }
     let samples = Array(UnsafeBufferPointer(start: reader.samples, count: Int(frames)))
-    reader.queue.async { reader.receive(samples) }
+    reader.resampler.receive(samples)
     return noErr
 }
 
-/// Converts what the microphone delivers to 16 kHz and cuts it into chunks.
-/// Everything but `samples` is only touched on `queue`.
+/// The audio unit and the buffer it renders into. `samples` is only touched
+/// on Core Audio's thread.
 private final class Reader {
     let unit: AudioUnit
     let capacity: UInt32
     let samples: UnsafeMutablePointer<Float>
-    let queue = DispatchQueue(label: "dev.moulik.hobola.capture", qos: .userInitiated)
-    private let converter: AVAudioConverter
-    private let chunkSize: Int
-    private let continuation: AsyncStream<[Float]>.Continuation
-    private var pending: [Float] = []
+    let resampler: ChunkResampler
 
-    init(
-        unit: AudioUnit, capacity: UInt32, converter: AVAudioConverter, chunkSize: Int,
-        continuation: AsyncStream<[Float]>.Continuation
-    ) {
+    init(unit: AudioUnit, capacity: UInt32, resampler: ChunkResampler) {
         self.unit = unit
         self.capacity = capacity
         samples = .allocate(capacity: Int(capacity))
-        self.converter = converter
-        self.chunkSize = chunkSize
-        self.continuation = continuation
-        pending.reserveCapacity(chunkSize * 2)
+        self.resampler = resampler
     }
 
     deinit {
         samples.deallocate()
     }
+}
 
-    func receive(_ input: [Float]) {
-        guard !input.isEmpty, let converted = convert(input) else { return }
-        pending.append(contentsOf: converted)
-        while pending.count >= chunkSize {
-            continuation.yield(Array(pending.prefix(chunkSize)))
-            pending.removeFirst(chunkSize)
-        }
+/// Converts mono audio at a device's rate to 16 kHz and cuts it into chunks.
+/// `receive` can be called from any thread; the work happens on `queue`.
+final class ChunkResampler: @unchecked Sendable {
+    let queue = DispatchQueue(label: "dev.moulik.hobola.capture", qos: .userInitiated)
+    private var converter: AVAudioConverter
+    private let chunkSize: Int
+    private let continuation: AsyncStream<[Float]>.Continuation
+    private var pending: [Float] = []
+    /// When set, silence is added wherever the input stopped for a while, so
+    /// sample positions keep following the clock from this date. A process
+    /// tap goes quiet while it's being rebuilt, and the transcript times
+    /// count samples.
+    private let clockStart: Date?
+    private var delivered = 0
+
+    init?(
+        inputRate: Double, chunkSize: Int, continuation: AsyncStream<[Float]>.Continuation, clockStart: Date? = nil
+    ) {
+        guard let converter = Self.converter(from: inputRate) else { return nil }
+        self.converter = converter
+        self.chunkSize = chunkSize
+        self.continuation = continuation
+        self.clockStart = clockStart
+        pending.reserveCapacity(chunkSize * 2)
+    }
+
+    private static func converter(from inputRate: Double) -> AVAudioConverter? {
+        guard
+            let input = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: inputRate, channels: 1, interleaved: false),
+            let output = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: AudioCapture.sampleRate, channels: 1, interleaved: false)
+        else { return nil }
+        return AVAudioConverter(from: input, to: output)
+    }
+
+    /// Takes input at another rate from now on, such as a new process tap.
+    func setInputRate(_ rate: Double) -> Bool {
+        guard rate != queue.sync(execute: { converter.inputFormat.sampleRate }) else { return true }
+        guard let converter = Self.converter(from: rate) else { return false }
+        queue.async { self.converter = converter }
+        return true
+    }
+
+    func receive(_ samples: [Float]) {
+        let arrived = Date()
+        queue.async { self.process(samples, arrived: arrived) }
     }
 
     /// Ends the stream after any audio already handed over.
     func finish() {
         queue.async { self.continuation.finish() }
+    }
+
+    private func process(_ input: [Float], arrived: Date) {
+        guard !input.isEmpty, let converted = convert(input) else { return }
+        if let clockStart {
+            let expected = Int(arrived.timeIntervalSince(clockStart) * AudioCapture.sampleRate) - converted.count
+            let have = delivered + pending.count
+            // Gaps longer than an IO buffer or two, not the jitter of when
+            // buffers arrive.
+            if expected - have > Int(AudioCapture.sampleRate / 5) {
+                pending.append(contentsOf: repeatElement(0, count: expected - have))
+            }
+        }
+        pending.append(contentsOf: converted)
+        while pending.count >= chunkSize {
+            continuation.yield(Array(pending.prefix(chunkSize)))
+            pending.removeFirst(chunkSize)
+            delivered += chunkSize
+        }
     }
 
     private func convert(_ input: [Float]) -> [Float]? {

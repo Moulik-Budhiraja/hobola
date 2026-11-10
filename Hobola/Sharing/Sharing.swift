@@ -15,6 +15,9 @@ final class Sharing {
         var spaceId: String?
         var folderId: String?
         var contentHash: String
+        /// `SyncStamp` of the note as it was sent. While it matches, the note
+        /// hasn't changed and isn't built again to check.
+        var stamp: String? = nil
     }
 
     enum LinkAccess: String, CaseIterable {
@@ -33,7 +36,9 @@ final class Sharing {
     private(set) var me: ServerMe?
     /// Every note this account can see on the server, by server ID, as kept
     /// in `WorkspaceCopy`.
-    private(set) var copies: [String: SharedNote] = [:]
+    private(set) var copies: [String: SharedNote] = [:] { didSet { copiesVersion += 1 } }
+    /// Goes up whenever the kept notes change, so search knows to index again.
+    private(set) var copiesVersion = 0
     private(set) var isSignedIn = ServerToken.load() != nil
     private(set) var isSigningIn = false
     /// Thread IDs to their published copies.
@@ -167,6 +172,7 @@ final class Sharing {
         defer { isSyncing = false }
         do {
             me = try await WorkspaceCopy.fetchMe(server)
+            await deleteForgotten(server)
             try await reconcile(server)
             try await applyClaims(server)
             await syncNotes(server)
@@ -192,7 +198,8 @@ final class Sharing {
             }
             if ref.spaceId != entry.spaceId || ref.folderId != entry.folderId || ref.id != entry.id {
                 published[threadId] = Published(
-                    id: ref.id, spaceId: ref.spaceId, folderId: ref.folderId, contentHash: entry.contentHash)
+                    id: ref.id, spaceId: ref.spaceId, folderId: ref.folderId, contentHash: entry.contentHash,
+                    stamp: entry.stamp)
             }
         }
         save()
@@ -215,14 +222,70 @@ final class Sharing {
 
     /// Sends notes the server doesn't have yet and notes that changed here.
     /// Waits until speakers have loaded, or every line would go out as "Unknown".
+    ///
+    /// Building what's sent for every note took two seconds on the main
+    /// thread, every two minutes. So each note is first compared by a cheap
+    /// stamp of what it's built from, and only built when that changed.
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
-        for thread in model.library.threads
-        where !thread.isUnsorted && (thread.parts.last?.note != nil || published[thread.id] != nil) {
+        let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+        var stamped = false
+        for candidate in model.library.threads
+        where !candidate.isUnsorted && (candidate.parts.last?.note != nil || published[candidate.id] != nil) {
+            // The note as it is now. Forget can run between two of these,
+            // and a note it removed must not be sent from the earlier list.
+            guard let thread = model.library.thread(candidate.id) else { continue }
             let entry = published[thread.id]
+            let stamp = stamps.stamp(thread)
+            if let entry, entry.stamp == stamp { continue }
             let payload = payload(thread, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
-            guard payload.contentHash != entry?.contentHash else { continue }
-            if (try? await send(payload, threadId: thread.id, server: server)) == nil { continue }
+            if payload.contentHash == entry?.contentHash {
+                published[thread.id]?.stamp = stamp
+                stamped = true
+            } else if (try? await send(payload, threadId: thread.id, server: server)) != nil {
+                published[thread.id]?.stamp = stamp
+                stamped = true
+            }
+            // Lets the app answer clicks between notes when many changed at once.
+            await Task.yield()
+        }
+        if stamped { save() }
+    }
+
+    // MARK: - Forgetting
+
+    /// Notes Forget removed entirely, whose copies on the server still have
+    /// to go. Kept until the server confirms, so it survives being offline.
+    private static let forgottenKey = "forgottenPublishedNotes"
+
+    /// Takes down the published copies of notes that Forget left with no
+    /// lines. Nothing here builds them any more, so sync would never update them.
+    func unpublish(_ threadIds: Set<Int>) async {
+        let ids = threadIds.filter { published[$0] != nil }
+        guard !ids.isEmpty else { return }
+        let pending = Set(UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? [])
+        UserDefaults.standard.set(Array(pending.union(ids.map(sourceKey))), forKey: Self.forgottenKey)
+        for id in ids {
+            if let entry = published[id] {
+                copies[entry.id] = nil
+                WorkspaceCopy.removeNote(entry.id)
+            }
+            published[id] = nil
+        }
+        save()
+        if let server { await deleteForgotten(server) }
+    }
+
+    /// Tries again for copies that couldn't be taken down, such as while offline.
+    private func deleteForgotten(_ server: NotesServer) async {
+        for key in UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? [] {
+            let query = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
+            guard (try? await server.data("DELETE", "/api/mac/notes?sourceKey=\(query)", body: nil as NotesServer.Empty?)) != nil
+            else { continue }
+            // Read again before saving: another Forget may have added to the
+            // list while this request was out.
+            let pending = (UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? []).filter { $0 != key }
+            UserDefaults.standard.set(pending, forKey: Self.forgottenKey)
         }
     }
 
@@ -242,6 +305,12 @@ final class Sharing {
             id: created.id, spaceId: payload.spaceId, folderId: payload.folderId, contentHash: payload.contentHash)
         published[threadId] = entry
         save()
+        // Forgotten while it was being sent, such as a first Copy Link still
+        // on its way: it comes straight down again.
+        if let model, model.library.thread(threadId) == nil {
+            await unpublish([threadId])
+            throw CancellationError()
+        }
         return entry
     }
 
@@ -261,6 +330,8 @@ final class Sharing {
             try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
             lastError = nil
             await refreshCopies()
+        } catch is CancellationError {
+            // The note was forgotten while it moved, and is already taken down.
         } catch {
             published[thread.id] = previous
             if let previous { copies[previous.id] = previousCopy }

@@ -2,7 +2,7 @@ import FluidAudio
 import Foundation
 
 /// A finished stretch of speech with its transcript.
-struct Utterance {
+struct Utterance: Sendable {
     let start: Date
     let end: Date
     let samples: [Float]
@@ -34,6 +34,16 @@ enum TranscriberEvent {
 /// Sample indexes are absolute positions in the current capture stream, which
 /// matches how the VAD reports its speech start and end events.
 actor Transcriber {
+    /// Who the voices in this stream can be.
+    enum Speakers: Sendable {
+        /// Anyone, decided by voice. In-person speech.
+        case anyone
+        /// Always the owner: the microphone side of a call.
+        case owner
+        /// Anyone but the owner: the other side of a call.
+        case othersThanOwner
+    }
+
     static let chunkSize = VadManager.chunkSize
     private static let sampleRate = VadManager.sampleRate
 
@@ -53,6 +63,7 @@ actor Transcriber {
     /// Live capture shows what's being said as it's said. Recordings
     /// transcribed after the fact skip that.
     private let emitsPartials: Bool
+    private let speakerMode: Speakers
     private let segmentation = VadSegmentationConfig(
         minSpeechDuration: 0.25, minSilenceDuration: 0.8, speechPadding: 0.2)
 
@@ -64,11 +75,15 @@ actor Transcriber {
     private var speechStart: Int?
     private var lastPartialAt = 0
 
-    init(vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry, emitsPartials: Bool = true) async {
+    init(
+        vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry, emitsPartials: Bool = true,
+        speakerMode: Speakers = .anyone
+    ) async {
         self.vad = vad
         self.asr = asr
         self.speakers = speakers
         self.emitsPartials = emitsPartials
+        self.speakerMode = speakerMode
         self.vadState = await vad.makeStreamState()
     }
 
@@ -173,9 +188,16 @@ actor Transcriber {
     }
 
     private func speakerTurns(for samples: [Float], result: ASRResult, at date: Date) async -> [SpeakerTurn] {
-        let spans = await speakers.identify(samples, at: date)
-        let words = buildWordTimings(from: result.tokenTimings ?? [])
         let duration = Double(samples.count) / Double(Self.sampleRate)
+        let spans: [SpeakerSpan]
+        switch speakerMode {
+        case .anyone: spans = await speakers.identify(samples, at: date)
+        case .othersThanOwner: spans = await speakers.identify(samples, at: date, excludingOwner: true)
+        case .owner:
+            let owner = await speakers.ensureOwner(at: date)
+            spans = [SpeakerSpan(speakerId: owner, start: 0, end: duration, activity: 1)]
+        }
+        let words = buildWordTimings(from: result.tokenTimings ?? [])
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return Self.turns(words: words, spans: spans, text: text, duration: duration)
     }

@@ -1,0 +1,45 @@
+#if DEBUG
+    import AppKit
+    import Foundation
+
+    /// Switches for test runs of a debug build.
+    ///
+    /// `HOBOLA_OFFLINE=1` (or `HOBOLA_NO_CAPTURE=1`) shows the saved data in `HOBOLA_DATA_DIR` without
+    /// listening, loading models, running the agents, talking to the notes
+    /// server or touching the `hobola` command, so a test run can sit beside
+    /// the installed app. `HOBOLA_HANGS=1` prints every time the main thread
+    /// is busy for longer than 30 ms. `HOBOLA_TOUR=1` walks through the main
+    /// window's pages and quits, for timing them.
+    enum DebugRun {
+        private static let environment = ProcessInfo.processInfo.environment
+
+        static let isOffline = environment["HOBOLA_OFFLINE"] == "1" || environment["HOBOLA_NO_CAPTURE"] == "1"
+        static let isTour = environment["HOBOLA_TOUR"] == "1"
+
+        static func log(_ message: String) {
+            FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))
+        }
+
+        /// What the next stall is blamed on.
+        nonisolated(unsafe) static var step = "launch"
+
+        /// Pings the main thread every 5 ms from a background thread and
+        /// prints how long it took to answer when that's over 30 ms.
+        static func watchForHangs() {
+            guard environment["HOBOLA_HANGS"] == "1" else { return }
+            let thread = Thread {
+                while true {
+                    let sent = DispatchTime.now()
+                    let answered = DispatchSemaphore(value: 0)
+                    DispatchQueue.main.async { answered.signal() }
+                    answered.wait()
+                    let ms = Double(DispatchTime.now().uptimeNanoseconds - sent.uptimeNanoseconds) / 1_000_000
+                    if ms > 30 { log("stall \(Int(ms)) ms during \(step)") }
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+            }
+            thread.qualityOfService = .userInteractive
+            thread.start()
+        }
+    }
+#endif

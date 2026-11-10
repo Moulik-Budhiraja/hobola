@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -7,6 +8,7 @@ import SwiftUI
 ///     Hobola notes <command> ...    the note writer agent's ./notes tool
 ///     Hobola segment-now            run the segmenter until it has caught up, then exit
 ///     Hobola write-notes-now        write notes for closed topics that have none, then exit
+///     Hobola write-briefs-now       write the briefs that are out of date, then exit
 ///     Hobola agent-access install|remove
 ///                                   add or remove the hobola command and agent skill
 ///     hobola <command> ...          the read-only command for coding agents, when
@@ -14,7 +16,15 @@ import SwiftUI
 @main
 enum Entry {
     static func main() {
+        // Log lines as they happen, even when output goes to a file.
+        setlinebuf(stdout)
         let arguments = Array(CommandLine.arguments.dropFirst())
+        // Unit tests load into the app. Run nothing but the event loop, so
+        // tests don't record or touch saved data.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApplication.shared.run()
+            exit(0)
+        }
         if (CommandLine.arguments.first as NSString?)?.lastPathComponent == AgentAccess.commandName {
             exit(HobolaCLI.run(arguments))
         }
@@ -39,8 +49,25 @@ enum Entry {
             }
         case "segment-now":
             runBlocking { for outcome in await Segmenter().runUntilCaughtUp() { print(outcome) } }
+        #if DEBUG
+            case "language-check":
+                // Hobola language-check <audio file>...  what LanguagePass makes of each.
+                let files = Array(arguments.dropFirst())
+                runBlocking {
+                    let pass = LanguagePass()
+                    for file in files {
+                        switch await pass.check(URL(fileURLWithPath: file)) {
+                        case .rewrite(let rewrite): print("\(rewrite.language): \(rewrite.text)")
+                        case .keep: print("keep")
+                        case .unavailable: print("unavailable")
+                        }
+                    }
+                }
+        #endif
         case "write-notes-now":
             runBlocking { for outcome in await NoteWriter().writeDueNotes() { print(outcome) } }
+        case "write-briefs-now":
+            runBlocking { for outcome in await BriefWriter().writeDueBriefs() { print(outcome) } }
         default:
             HobolaApp.main()
         }
@@ -69,14 +96,15 @@ struct HobolaApp: App {
             Image(systemName: delegate.model.menuBarSymbol)
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            SettingsView(model: delegate.model)
-        }
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { delegate.updater.checkForUpdates() }
                     .disabled(!delegate.updater.canCheckForUpdates)
+            }
+            // Settings is a page in the main window.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { MainWindowController.shared.show(delegate.model, route: .settings(.general)) }
+                    .keyboardShortcut(",", modifiers: .command)
             }
         }
     }
@@ -89,7 +117,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        AgentAccess.refresh()
+        #if DEBUG
+            DebugRun.watchForHangs()
+            if !DebugRun.isOffline { AgentAccess.refresh() }
+        #else
+            AgentAccess.refresh()
+        #endif
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin =
             event?.eventID == AEEventID(kAEOpenApplication)
@@ -112,6 +145,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.sharing.handle(url)
             }
         }
+    }
+
+    /// Quitting during a call finishes it first, so its audio files are
+    /// complete. Gives up after 10 seconds rather than hold up quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.isRecordingCall else { return .terminateNow }
+        var replied = false
+        let reply = {
+            guard !replied else { return }
+            replied = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await model.finishCallBeforeQuitting()
+            reply()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            reply()
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
