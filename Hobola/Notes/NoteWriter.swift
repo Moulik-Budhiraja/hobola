@@ -109,7 +109,8 @@ actor NoteWriter {
             participants: participants,
             topics: topics.topics,
             notes: await notes.data.notes,
-            transcripts: transcriptsById)
+            transcripts: transcriptsById,
+            vocabulary: Vocabulary.load())
 
         let folder: URL
         do {
@@ -138,6 +139,12 @@ actor NoteWriter {
             try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()), flags: flags)
         } catch {
             return .failed(topic: topic.id, folder: folder, reason: "\(error)")
+        }
+        // Names and terms the agent worked out, for every later run.
+        if let words = try? TopicStore.decoder.decode(
+            [VocabularyTerm].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.wordsFile)))
+        {
+            Vocabulary.add(words)
         }
         return .saved(topic: topic.id, folder: folder)
     }
@@ -184,7 +191,7 @@ actor NoteWriter {
     private func prompt(topic: Topic, lines: Int) -> String {
         let base = Bundle.main.url(forResource: "note-writer", withExtension: "md")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        return base + """
+        return base + Vocabulary.promptSection() + """
 
 
             ## This run

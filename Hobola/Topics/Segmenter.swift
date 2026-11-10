@@ -229,7 +229,7 @@ actor Segmenter {
             let last = run.lines[range.upperBound]
             return "\(first.label)–\(last.label), \(Self.clock.string(from: first.start)) to \(Self.clock.string(from: last.start))"
         }
-        return base + """
+        return base + Vocabulary.promptSection() + """
 
 
             ## This run

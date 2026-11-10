@@ -10,6 +10,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             SpeakerSettings(model: model)
                 .tabItem { Label("Speakers", systemImage: "mic") }
+            VocabularySettings()
+                .tabItem { Label("Words", systemImage: "character.book.closed") }
             AccountSettings(sharing: model.sharing)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
             AgentSettings()
@@ -197,6 +199,63 @@ private struct SpeakerSettings: View {
         .formStyle(.grouped)
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Names and terms the transcriber gets wrong. Notes add to it as they're
+/// written, and words can be added and removed here.
+private struct VocabularySettings: View {
+    @State private var terms: [VocabularyTerm] = []
+    @State private var word = ""
+    @State private var heard = ""
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 8) {
+                    TextField("Word", text: $word, prompt: Text("Granola"))
+                    TextField("Heard as", text: $heard, prompt: Text("Grenal, Renola"))
+                    Button("Add", action: add)
+                        .disabled(word.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .labelsHidden()
+                .onSubmit(add)
+            } header: {
+                Text("Names and words")
+            }
+            Section {
+                if terms.isEmpty {
+                    Text("None yet").foregroundStyle(.secondary)
+                }
+                ForEach(terms) { term in
+                    LabeledContent {
+                        Button {
+                            terms = Vocabulary.remove(term.id)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Remove")
+                    } label: {
+                        Text(term.term)
+                        if !term.heard.isEmpty {
+                            Text(term.heard.joined(separator: ", "))
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 420)
+        .onAppear { terms = Vocabulary.load() }
+    }
+
+    private func add() {
+        let spellings = heard.split(separator: ",").map { String($0) }
+        terms = Vocabulary.add([VocabularyTerm(term: word, heard: spellings)])
+        word = ""
+        heard = ""
     }
 }
 

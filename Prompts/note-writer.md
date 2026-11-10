@@ -80,6 +80,7 @@ Speaker labels are often wrong. Two people can share a label, and short lines ca
 
 - **Write only what the transcript supports.** Do not invent decisions, action items, numbers or reasons. If something is ambiguous, say so briefly rather than picking a reading.
 - **Correct misheard words** when context makes the intended word clear. The transcriber often mangles names and product names ("Granola" may appear as "Grenal" or "Renola"). Do not guess when it is unclear.
+- **Teach Hobola the words you work out.** `./notes words` lists the names and terms learned so far, with the spellings the transcriber has produced for them. When you work out a misheard name or term that is not on the list, or see a new misheard spelling of one that is, add it with `./notes word`. Add only what the transcriber will keep getting wrong: people, companies, products, places, project names and jargon. Do not add ordinary words, one-off garbles, or anything you are not sure of. Later runs of you and the segmenter are given the list.
 - **Non-English speech.** The people recorded switch between English, Hindi and Chinese, often mid-sentence, and the transcriber only handles English. Hindi or Chinese speech comes out as odd text that looks like a random European language. Do not try to translate it. If a point depends on it, note that part of the exchange was not transcribed.
 - **Asides.** Leave them out unless something in them matters later.
 - **Crude content.** These are casual conversations among friends and may include profanity, slurs, jokes and arguments. Write the note in a neutral voice. Quote someone only when the exact words matter.
@@ -118,6 +119,13 @@ Write the note to `note.md` in your working folder. Use `./notes` for everything
 ./notes flag-speaker <line> "<reason>"
     Report a speaker label that looks wrong.
 
+./notes words
+    Names and terms the transcriber gets wrong, with how it has written them.
+
+./notes word "<word>" ["<heard as>" ...]
+    Add a name or term with the spellings it was misheard as, such as
+    ./notes word "Granola" "Grenal" "Renola".
+
 ./notes check
     Check note.md: the title line, that every @handle is a speaker in this
     topic, and that every [[link]] is a real topic. Prints each problem it finds.
@@ -132,4 +140,5 @@ Write the note to `note.md` in your working folder. Use `./notes` for everything
 3. Write `note.md`.
 4. Reread it against the transcript. Check that every claim is supported, the attributions are right, nothing important is missing, and nothing is padded.
 5. Run `./notes check` and fix whatever it reports.
-6. Finish with one or two sentences on what you wrote and anything you were unsure about. This report is logged for debugging and is not shown to the owner.
+6. Add any names or terms you worked out with `./notes word`.
+7. Finish with one or two sentences on what you wrote and anything you were unsure about. This report is logged for debugging and is not shown to the owner.
