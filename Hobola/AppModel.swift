@@ -77,6 +77,7 @@ final class AppModel {
     private var lastOpenPassAt = Date.distantPast
     private let segmenter = Segmenter()
     private let noteWriter = NoteWriter()
+    private let briefWriter = BriefWriter()
     private var segmenterTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     private let clips = ClipPlayer()
@@ -142,6 +143,7 @@ final class AppModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
                 self?.minute = Date()
+                self?.expireArrivals()
             }
         }
         sharing.model = self
@@ -215,11 +217,13 @@ final class AppModel {
     var isUserPaused: Bool { pauseReasons.contains(.user) }
 
     var menuBarSymbol: String {
+        // Someone's brief is waiting to be read.
+        if hasUnseenArrival { return "person.wave.2.fill" }
         switch status {
-        case .hearingSpeech: "waveform.circle.fill"
-        case .listening: "waveform"
-        case .loadingModels: "arrow.down.circle"
-        case .paused, .needsMicrophoneAccess, .failed: "waveform.slash"
+        case .hearingSpeech: return "waveform.circle.fill"
+        case .listening: return "waveform"
+        case .loadingModels: return "arrow.down.circle"
+        case .paused, .needsMicrophoneAccess, .failed: return "waveform.slash"
         }
     }
 
@@ -236,6 +240,80 @@ final class AppModel {
             print("Failed to update launch at login: \(error)")
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    // MARK: - Briefs
+
+    /// What's open with each person, by speaker ID.
+    private(set) var briefs: [UUID: Brief] = [:]
+    /// People who started talking in the conversation going on now, newest
+    /// first, whose briefs the menu bar shows.
+    private(set) var arrivals: [UUID] = []
+    /// An arrival the owner hasn't opened the menu bar to see yet.
+    private(set) var hasUnseenArrival = false
+
+    /// Someone counts as arriving when they haven't been heard for this long.
+    private static let arrivalGap: TimeInterval = 60 * 60
+    /// They must talk this much first, since one short line is often
+    /// given to the wrong person.
+    private static let arrivalSeconds: TimeInterval = 4
+    @ObservationIgnored private var lastHeard: [UUID: Date]?
+    @ObservationIgnored private var arriving: [UUID: (first: Date, seconds: TimeInterval)] = [:]
+
+    /// The people whose briefs to show now, who each have something to show.
+    var arrivedSpeakers: [SpeakerProfile] {
+        arrivals.compactMap { speaker(for: $0) }
+    }
+
+    func dismissArrival(_ id: UUID) {
+        arrivals.removeAll { $0 == id }
+        if arrivals.isEmpty { hasUnseenArrival = false }
+    }
+
+    func sawArrivals() {
+        if hasUnseenArrival { hasUnseenArrival = false }
+    }
+
+    /// Notices a named person starting to talk after a while away, from a
+    /// line just heard.
+    private func noteArrivals(in segment: TranscriptSegment) {
+        if lastHeard == nil {
+            // When everyone was last heard, from the lines before this one.
+            var heard: [UUID: Date] = [:]
+            for earlier in segments where earlier.id != segment.id {
+                for turn in earlier.turns ?? [] {
+                    guard let id = speaker(for: turn.speakerId)?.id else { continue }
+                    heard[id] = max(heard[id] ?? .distantPast, earlier.end)
+                }
+            }
+            lastHeard = heard
+        }
+        arriving = arriving.filter { segment.start.timeIntervalSince($0.value.first) < 180 }
+        for turn in segment.turns ?? [] {
+            guard let person = speaker(for: turn.speakerId), !person.isMe, !(person.name ?? "").isEmpty else { continue }
+            if let last = lastHeard?[person.id], segment.start.timeIntervalSince(last) < Self.arrivalGap {
+                lastHeard?[person.id] = segment.end
+                continue
+            }
+            var candidate = arriving[person.id] ?? (segment.start, 0)
+            candidate.seconds += turn.end - turn.start
+            arriving[person.id] = candidate
+            guard candidate.seconds >= Self.arrivalSeconds else { continue }
+            arriving[person.id] = nil
+            lastHeard?[person.id] = segment.end
+            arrivals.removeAll { $0 == person.id }
+            arrivals.insert(person.id, at: 0)
+            hasUnseenArrival = true
+        }
+    }
+
+    /// Briefs go away once the conversation has been over for a while.
+    private func expireArrivals() {
+        guard !arrivals.isEmpty, let last = segments.last,
+            Date().timeIntervalSince(last.end) > Library.conversationGap
+        else { return }
+        arrivals = []
+        hasUnseenArrival = false
     }
 
     // MARK: - Forget
@@ -319,6 +397,12 @@ final class AppModel {
         speakers = SpeakerDirectory.load().profiles
         #if DEBUG
             if DebugRun.isOffline {
+                // HOBOLA_ARRIVAL=<name> shows that person's brief in the menu bar.
+                if let name = ProcessInfo.processInfo.environment["HOBOLA_ARRIVAL"],
+                    let person = activeSpeakers.first(where: { $0.name == name })
+                {
+                    arrivals = [person.id]
+                }
                 status = .paused
                 return
             }
@@ -405,13 +489,16 @@ final class AppModel {
     /// Runs in the background, never live.
     private func startSegmenting() {
         guard segmenterTask == nil else { return }
-        segmenterTask = Task.detached { [weak self, segmenter, noteWriter] in
+        segmenterTask = Task.detached { [weak self, segmenter, noteWriter, briefWriter] in
             while !Task.isCancelled {
                 for outcome in await segmenter.runUntilCaughtUp() {
                     print("Segmenter: \(outcome)")
                 }
                 for outcome in await noteWriter.writeDueNotes() {
                     print("Note writer: \(outcome)")
+                }
+                for outcome in await briefWriter.writeDueBriefs() {
+                    print("Brief writer: \(outcome)")
                 }
                 await self?.reloadNotes()
                 try? await Task.sleep(for: .seconds(5 * 60))
@@ -427,6 +514,7 @@ final class AppModel {
         topics = topicData.topics
         notes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
         speakerFlags = noteData.speakerFlags
+        briefs = Dictionary(BriefWriter.load().map { ($0.speakerId, $0) }, uniquingKeysWith: { _, last in last })
         topicAssignments = Dictionary(
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
             uniquingKeysWith: { first, _ in first })
@@ -1059,6 +1147,7 @@ final class AppModel {
                 do {
                     let segment = try await store.save(utterance)
                     segments.append(segment)
+                    noteArrivals(in: segment)
                 } catch {
                     print("Failed to save segment: \(error)")
                 }
