@@ -366,16 +366,19 @@ final class AppModel {
     /// utterances, since each holds a copy of the transcript it read. A run
     /// still going fails without its folder, and its lines are sorted again.
     ///
-    /// A segmenter run names every utterance it holds. A note writer run
-    /// names only its own topic's, and also holds the transcripts of recent
-    /// topics and every note written so far, without naming their
-    /// utterances. So once any forgotten line had been filed in a topic,
-    /// every note writer run goes.
+    /// A segmenter run names every utterance it holds, and also holds the
+    /// titles and descriptions of recent topics. A note writer run names
+    /// only its own topic's utterances, and also holds the transcripts of
+    /// recent topics and every note written so far. So once any forgotten
+    /// line had been filed in a topic, every run of both goes.
     private nonisolated static func removeRuns(mentioning ids: Set<UUID>, anyFiled: Bool) {
         guard !ids.isEmpty else { return }
         let fm = FileManager.default
         let names = ids.map(\.uuidString)
-        if anyFiled { try? fm.removeItem(at: NoteWriter.runsURL) }
+        if anyFiled {
+            try? fm.removeItem(at: NoteWriter.runsURL)
+            try? fm.removeItem(at: Segmenter.runsURL)
+        }
         for (root, file) in [(Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile)] {
             for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8),
@@ -576,6 +579,11 @@ final class AppModel {
         func keep(_ events: [TranscriberEvent]) async throws {
             for case .utterance(let utterance) in events where !heardHere(utterance) && !wasForgotten(utterance) {
                 let segment = try await store.save(utterance, recordingId: id)
+                // Forget can run while the line is being saved.
+                if wasForgotten(utterance) {
+                    try? await store.removeSegments([segment.id], on: [segment.start])
+                    continue
+                }
                 let index = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
                 segments.insert(segment, at: index)
                 added += 1
@@ -1199,6 +1207,11 @@ final class AppModel {
                 if wasForgotten(utterance) { continue }
                 do {
                     let segment = try await store.save(utterance)
+                    // Forget can run while the line is being saved.
+                    if wasForgotten(utterance) {
+                        try? await store.removeSegments([segment.id], on: [segment.start])
+                        continue
+                    }
                     segments.append(segment)
                     noteArrivals(in: segment)
                 } catch {

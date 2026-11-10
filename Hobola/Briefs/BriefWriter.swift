@@ -7,7 +7,8 @@ struct Brief: Codable, Hashable {
     /// `- ` bullets, or empty when nothing is open.
     var body: String
     /// The notes it was written from, newest last. It's written again when
-    /// these are no longer the person's newest notes.
+    /// these are no longer the person's newest notes, or one of them has
+    /// been written again since.
     var noteIds: [Int]
     var writtenAt: Date
 
@@ -115,7 +116,13 @@ actor BriefWriter {
                 .sorted { $0.firstLineAt < $1.firstLineAt }
                 .suffix(Self.notesPerBrief)
             guard !theirs.isEmpty else { continue }
-            if briefs.first(where: { $0.speakerId == profile.id })?.noteIds == theirs.map(\.id) { continue }
+            // Up to date while it was written from these same notes, and
+            // none of them has been written again since.
+            if let brief = briefs.first(where: { $0.speakerId == profile.id }), brief.noteIds == theirs.map(\.id),
+                !theirs.contains(where: { (notes[$0.id]?.writtenAt ?? .distantPast) > brief.writtenAt })
+            {
+                continue
+            }
             if let failed = failures[profile.id], now.timeIntervalSince(failed) < Self.retryDelay { continue }
             due.append((profile, Array(theirs)))
         }
