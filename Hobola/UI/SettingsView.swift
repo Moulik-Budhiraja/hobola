@@ -138,7 +138,9 @@ private struct CallSettings: View {
                     }
                 }
                 SettingsRow(title: "Calls in a browser") {
-                    SettingsNote(text: model.canSeeBrowserTabs ? "Recording" : "Needs Accessibility access")
+                    // A browser plays every tab through one process, so a call
+                    // in one tab records whatever the others play meanwhile.
+                    SettingsNote(text: model.canSeeBrowserTabs ? "Records all the browser's audio" : "Needs Accessibility access")
                     if !model.canSeeBrowserTabs {
                         PillButton("Open Settings") { BrowserTabs.openSettings() }
                     }
