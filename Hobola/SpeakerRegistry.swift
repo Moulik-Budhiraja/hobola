@@ -499,6 +499,11 @@ actor SpeakerRegistry {
         var profiles: [SpeakerProfile]
     }
 
+    /// The saved speakers, read straight from disk.
+    static func savedProfiles() -> [SpeakerProfile] {
+        loadStored()?.profiles ?? []
+    }
+
     private static func loadStored() -> Stored? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         return try? JSONDecoder().decode(Stored.self, from: data)

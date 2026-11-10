@@ -129,14 +129,8 @@ actor NoteWriter {
             return .failed(topic: topic.id, folder: folder, reason: "\(problems.joined(separator: " ")) \(result.summary)")
         }
 
-        let rawFlags = (try? JSONDecoder().decode(
-            [NotesCLI.Flag].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.flagsFile)))) ?? []
-        let flags = rawFlags.compactMap { flag -> SpeakerFlag? in
-            guard let line = context.lines.first(where: { $0.label == flag.label }) else { return nil }
-            return SpeakerFlag(topicId: topic.id, segmentId: line.segmentId, reason: flag.reason, flaggedAt: Date())
-        }
         do {
-            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()), flags: flags)
+            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()))
         } catch {
             return .failed(topic: topic.id, folder: folder, reason: "\(error)")
         }

@@ -43,12 +43,8 @@ final class AppModel {
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
     /// Notes by topic ID.
     private(set) var notes: [Int: Note] = [:] { didSet { libraryCache = nil } }
-    private(set) var speakerFlags: [SpeakerFlag] = [] { didSet { libraryCache = nil } }
     /// Utterance ID to its topic assignment.
     private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryCache = nil } }
-    /// Speaker flags the owner dismissed, by `Library.reviewKey`.
-    private(set) var dismissedReviews: Set<String> = Set(
-        UserDefaults.standard.stringArray(forKey: "dismissedReviews") ?? []) { didSet { libraryCache = nil } }
     /// Ticks every minute so "live" and "now" stay current.
     private var minute = Date() { didSet { libraryCache = nil } }
     @ObservationIgnored private var libraryCache: Library?
@@ -158,11 +154,11 @@ final class AppModel {
     /// something it depends on changes.
     var library: Library {
         // Reading these makes views that use the library update when they change.
-        _ = (isListening, segments, speakers, topics, notes, speakerFlags, topicAssignments, dismissedReviews, minute)
+        _ = (isListening, segments, speakers, topics, notes, topicAssignments, minute)
         if let libraryCache { return libraryCache }
         let library = Library(
             segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
-            flags: speakerFlags, dismissed: dismissedReviews, isListening: isListening, now: Date(),
+            isListening: isListening, now: Date(),
             speaker: { [self] in speaker(for: $0) })
         libraryCache = library
         libraryVersion += 1
@@ -193,11 +189,6 @@ final class AppModel {
         }
         todayCache = (startOfDay, lines)
         return lines
-    }
-
-    func dismiss(_ review: Library.Review) {
-        dismissedReviews.insert(review.id)
-        UserDefaults.standard.set(Array(dismissedReviews), forKey: "dismissedReviews")
     }
 
     /// Plays one line's audio.
@@ -394,7 +385,7 @@ final class AppModel {
         }
         segments = all.sorted { $0.start < $1.start }
         await reloadNotes()
-        speakers = SpeakerDirectory.load().profiles
+        speakers = Dictionary(SpeakerRegistry.savedProfiles().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         #if DEBUG
             if DebugRun.isOffline {
                 // HOBOLA_ARRIVAL=<name> shows that person's brief in the menu bar.
@@ -403,7 +394,7 @@ final class AppModel {
                 {
                     arrivals = [person.id]
                 }
-                status = .paused
+                status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
                 return
             }
         #endif
@@ -513,7 +504,6 @@ final class AppModel {
         let noteData = await NoteStore().data
         topics = topicData.topics
         notes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
-        speakerFlags = noteData.speakerFlags
         briefs = Dictionary(BriefWriter.load().map { ($0.speakerId, $0) }, uniquingKeysWith: { _, last in last })
         topicAssignments = Dictionary(
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },

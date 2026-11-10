@@ -1,98 +1,126 @@
 import SwiftUI
 
-/// The Settings window. Rows Hobola can't act on yet are shown but disabled.
+/// The pages of Settings, listed in the sidebar while Settings is open.
+enum SettingsSection: String, CaseIterable {
+    case general, speakers, words, account, agents, advanced
+
+    var title: String { rawValue.capitalized }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .speakers: "mic"
+        case .words: "character.book.closed"
+        case .account: "person.crop.circle"
+        case .agents: "terminal"
+        case .advanced: "text.alignleft"
+        }
+    }
+}
+
+/// One page of Settings in the main window. Rows Hobola can't act on yet are
+/// shown but disabled.
 struct SettingsView: View {
     let model: AppModel
+    let section: SettingsSection
 
     var body: some View {
-        TabView {
-            GeneralSettings(model: model)
-                .tabItem { Label("General", systemImage: "gearshape") }
-            SpeakerSettings(model: model)
-                .tabItem { Label("Speakers", systemImage: "mic") }
-            VocabularySettings()
-                .tabItem { Label("Words", systemImage: "character.book.closed") }
-            AccountSettings(sharing: model.sharing)
-                .tabItem { Label("Account", systemImage: "person.crop.circle") }
-            AgentSettings()
-                .tabItem { Label("Agents", systemImage: "terminal") }
-            AdvancedSettings(model: model)
-                .tabItem { Label("Advanced", systemImage: "text.alignleft") }
+        Page(centered: true) {
+            Text(section.title)
+                .font(Theme.pageTitle)
+                .tracking(-0.68)
+                .padding(.top, 48)
+            Group {
+                switch section {
+                case .general: GeneralSettings(model: model)
+                case .speakers: SpeakerSettings(model: model)
+                case .words: VocabularySettings()
+                case .account: AccountSettings(sharing: model.sharing)
+                case .agents: AgentSettings()
+                case .advanced: AdvancedSettings(model: model)
+                }
+            }
+            .padding(.top, 20)
         }
-        .frame(width: 640)
     }
 }
 
-/// The notes server account notes are published with.
-private struct AccountSettings: View {
-    let sharing: Sharing
+// MARK: - Rows
+
+/// A group of rows with hairlines between them, under an optional small label.
+private struct SettingsGroup<Content: View>: View {
+    var title: String?
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        Form {
-            Section {
-                if let me = sharing.me {
-                    LabeledContent("Signed in as") {
-                        Text(me.user.email)
-                    }
-                    LabeledContent("Spaces") {
-                        Text(me.spaces.isEmpty ? "None" : me.spaces.map(\.name).joined(separator: ", "))
-                    }
-                    HStack {
-                        Button("Open notes.proletic.co") { NSWorkspace.shared.open(NotesServer.url("/")) }
-                        Spacer()
-                        Button("Sign Out") { sharing.signOut() }
-                    }
-                } else if sharing.isSignedIn {
-                    LabeledContent("Signed in") {
-                        ProgressView().controlSize(.small)
-                    }
-                } else {
-                    LabeledContent("Notes server") {
-                        Button(sharing.isSigningIn ? "Waiting for the Browser…" : "Sign In with Google…") {
-                            sharing.signIn()
-                        }
-                    }
-                }
-                if let error = sharing.lastError {
-                    Text(error)
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            if let title {
+                Text(title)
+                    .font(Theme.captionBold)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 28)
+                    .padding(.bottom, 6)
             }
-            if sharing.me != nil, let isHome = sharing.inbox.isHome {
-                Section {
-                    LabeledContent("iPhone recordings") {
-                        if isHome {
-                            Text("Transcribed on this Mac")
-                        } else {
-                            HStack(spacing: 8) {
-                                Text(sharing.inbox.homeMac.map { "Transcribed on \($0.name)" } ?? "No home Mac")
-                                    .foregroundStyle(.secondary)
-                                Button("Use This Mac") {
-                                    Task { if let server = sharing.server { await sharing.inbox.makeHome(server) } }
-                                }
-                            }
-                        }
-                    }
-                    if isHome, !sharing.inbox.waiting.isEmpty {
-                        LabeledContent("Waiting") {
-                            HStack(spacing: 8) {
-                                if sharing.inbox.current != nil { ProgressView().controlSize(.small) }
-                                Text("\(sharing.inbox.waiting.count)")
-                            }
-                        }
-                    }
-                    if let error = sharing.inbox.lastError {
-                        Text(error).foregroundStyle(.secondary)
-                    }
-                }
-            }
+            // Every row draws a hairline above itself. The first row's is hidden.
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .mask(Rectangle().padding(.top, 1))
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
-        .task { await sharing.sync() }
     }
 }
+
+/// A 40 pt row: what the setting is, then its control.
+private struct SettingsRow<Control: View>: View {
+    let title: String
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(Theme.body)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            control()
+        }
+        .frame(height: 40)
+        .overlay(alignment: .top) { Theme.separator.frame(height: 1) }
+    }
+}
+
+/// A row that is only a switch.
+private struct SettingsToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text(title).font(Theme.body).lineLimit(1)
+        }
+        .toggleStyle(.hobola)
+        .frame(height: 40)
+        .overlay(alignment: .top) { Theme.separator.frame(height: 1) }
+    }
+}
+
+/// Quiet text beside a control, such as progress or an error.
+private struct SettingsNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Theme.body)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+}
+
+private extension View {
+    /// Greys out a row Hobola can't act on yet.
+    func unavailable() -> some View {
+        disabled(true).opacity(0.4)
+    }
+}
+
+// MARK: - Pages
 
 private struct GeneralSettings: View {
     let model: AppModel
@@ -102,60 +130,67 @@ private struct GeneralSettings: View {
     @State private var name = ""
 
     var body: some View {
-        Form {
-            Section {
-                TextField("Your name", text: $name, prompt: Text("Me"))
-                    .onSubmit(saveName)
-                    .disabled(model.owner == nil)
-                MicrophonePicker(model: model)
-                Toggle(
-                    "Launch at login",
-                    isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
-                Toggle("Show live transcript in menu bar", isOn: $showsLiveTranscript)
-                LabeledContent("Open Hobola") {
-                    Text("⌃⌥H")
-                        .padding(.vertical, 2)
-                        .padding(.horizontal, 8)
-                        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 5))
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup {
+                SettingsRow(title: "Your name") {
+                    TextField("Me", text: $name)
+                        .textFieldStyle(.plain)
+                        .font(Theme.body)
+                        .padding(.horizontal, 10)
+                        .frame(width: 180, height: 26)
+                        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6))
+                        .onSubmit(saveName)
+                        .disabled(model.owner == nil)
                 }
-                .unavailable()
-            }
-            Section("Stop listening when") {
-                Toggle("Another app is using the mic", isOn: .constant(false))
-                    .unavailable()
-                Toggle("The screen is locked", isOn: $pausesWhenLocked)
-                Picker("Battery is below", selection: .constant(20)) {
-                    Text("20%").tag(20)
-                }
-                .unavailable()
-            }
-            Section("Notes") {
-                Picker("Split and summarize with", selection: .constant("codex")) {
-                    Text("Codex").tag("codex")
-                }
-                .unavailable()
-                Picker("Keep audio", selection: .constant("forever")) {
-                    Text("Forever").tag("forever")
-                }
-                .unavailable()
-            }
-            Section {
-                LabeledContent("Version") {
-                    HStack {
-                        Text(AppUpdater.version)
-                        Button(AppUpdater.shared.isUpdateAvailable ? "Update Now…" : "Check for Updates…") {
-                            AppUpdater.shared.checkForUpdates()
-                        }
-                        .disabled(!AppUpdater.shared.canCheckForUpdates)
+                SettingsRow(title: "Microphone") {
+                    MicrophoneMenu(model: model) { isOpen in
+                        PillLabel(title: microphoneName, isOpen: isOpen)
                     }
                 }
+                SettingsToggle(
+                    title: "Launch at login",
+                    isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+                SettingsToggle(title: "Live transcript in menu bar", isOn: $showsLiveTranscript)
+                SettingsRow(title: "Open Hobola") {
+                    Text("⌃⌥H")
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .unavailable()
+            }
+            SettingsGroup(title: "Stop listening when") {
+                SettingsToggle(title: "The screen is locked", isOn: $pausesWhenLocked)
+                SettingsToggle(title: "Another app is using the mic", isOn: .constant(false))
+                    .unavailable()
+                SettingsRow(title: "Battery is below") {
+                    PillLabel(title: "20%", isOpen: false)
+                }
+                .unavailable()
+            }
+            SettingsGroup(title: "Notes") {
+                SettingsRow(title: "Summarize with") {
+                    PillLabel(title: "Codex", isOpen: false)
+                }
+                .unavailable()
+                SettingsRow(title: "Keep audio") {
+                    PillLabel(title: "Forever", isOpen: false)
+                }
+                .unavailable()
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear { name = model.owner?.name ?? "" }
+        // The owner is known a moment after launch.
+        .onChange(of: model.owner?.id) { name = model.owner?.name ?? "" }
         .onDisappear(perform: saveName)
+    }
+
+    /// The chosen microphone, or the default when none is chosen.
+    private var microphoneName: String {
+        guard let uid = model.inputDeviceUID else { return "System Default" }
+        return model.inputDevices.first { $0.uid == uid }?.name ?? "Not Connected"
     }
 
     private func saveName() {
@@ -168,37 +203,84 @@ private struct SpeakerSettings: View {
     let model: AppModel
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        if let progress = model.speakerRecheckProgress {
-                            ProgressView().controlSize(.small)
-                            Text("\(progress.done) of \(progress.total) conversations")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        } else if let summary = model.speakerRecheckSummary {
-                            Text(summary).foregroundStyle(.secondary)
-                        }
-                        Button("Recheck") { model.recheckSpeakers() }
-                            .disabled(
-                                !model.canRecheckSpeakers || model.speakerRecheckProgress != nil
-                                    || model.backfillRemaining > 0)
-                    }
-                } label: {
-                    Text("Who was talking")
-                    Text("Listens to every recording again, learns everyone's voice from all of it, then decides who said each line. Lines you assigned yourself stay as they are.")
+        SettingsGroup {
+            SettingsRow(title: "Recheck who was talking") {
+                if let progress = model.speakerRecheckProgress {
+                    ProgressView().controlSize(.small)
+                    SettingsNote(text: "\(progress.done) of \(progress.total) conversations")
+                        .monospacedDigit()
+                } else if let summary = model.speakerRecheckSummary {
+                    SettingsNote(text: summary)
                 }
-                if model.backfillRemaining > 0 {
-                    LabeledContent("Older lines to label") {
-                        Text("\(model.backfillRemaining)")
+                PillButton("Recheck") { model.recheckSpeakers() }
+                    .disabled(
+                        !model.canRecheckSpeakers || model.speakerRecheckProgress != nil
+                            || model.backfillRemaining > 0)
+            }
+            if model.backfillRemaining > 0 {
+                SettingsRow(title: "Older lines to label") {
+                    SettingsNote(text: "\(model.backfillRemaining)")
+                }
+            }
+        }
+    }
+}
+
+/// The notes server account notes are published with.
+private struct AccountSettings: View {
+    let sharing: Sharing
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup {
+                if let me = sharing.me {
+                    SettingsRow(title: me.user.email) {
+                        PillButton("Sign out") { sharing.signOut() }
+                    }
+                    SettingsRow(title: "Website") {
+                        PillButton("Open") { NSWorkspace.shared.open(NotesServer.url("/")) }
+                    }
+                } else if sharing.isSignedIn {
+                    SettingsRow(title: "Signed in") {
+                        ProgressView().controlSize(.small)
+                    }
+                } else {
+                    SettingsRow(title: "Notes server") {
+                        PillButton(sharing.isSigningIn ? "Waiting for the browser…" : "Sign in with Google") {
+                            sharing.signIn()
+                        }
+                    }
+                }
+                if let error = sharing.lastError {
+                    SettingsRow(title: "Problem") { SettingsNote(text: error) }
+                }
+            }
+            if sharing.me != nil, let isHome = sharing.inbox.isHome {
+                SettingsGroup(title: "iPhone") {
+                    SettingsRow(title: "Recordings") {
+                        if isHome {
+                            SettingsNote(text: "Transcribed on this Mac")
+                        } else {
+                            SettingsNote(
+                                text: sharing.inbox.homeMac.map { "Transcribed on \($0.name)" } ?? "No home Mac")
+                            PillButton("Use this Mac") {
+                                Task { if let server = sharing.server { await sharing.inbox.makeHome(server) } }
+                            }
+                        }
+                    }
+                    if isHome, !sharing.inbox.waiting.isEmpty {
+                        SettingsRow(title: "Waiting") {
+                            if sharing.inbox.current != nil { ProgressView().controlSize(.small) }
+                            SettingsNote(text: "\(sharing.inbox.waiting.count)")
+                        }
+                    }
+                    if let error = sharing.inbox.lastError {
+                        SettingsRow(title: "Problem") { SettingsNote(text: error) }
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
+        .task { await sharing.sync() }
     }
 }
 
@@ -210,44 +292,32 @@ private struct VocabularySettings: View {
     @State private var heard = ""
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 8) {
-                    TextField("Word", text: $word, prompt: Text("Granola"))
-                    TextField("Heard as", text: $heard, prompt: Text("Grenal, Renola"))
-                    Button("Add", action: add)
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup {
+                HStack(spacing: 12) {
+                    TextField("Word", text: $word)
+                        .frame(width: 180)
+                    TextField("Heard as", text: $heard)
+                    PillButton("Add", action: add)
                         .disabled(word.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                .labelsHidden()
+                .textFieldStyle(.plain)
+                .font(Theme.body)
                 .onSubmit(add)
-            } header: {
-                Text("Names and words")
+                .frame(height: 40)
+                .overlay(alignment: .top) { Theme.separator.frame(height: 1) }
             }
-            Section {
-                if terms.isEmpty {
-                    Text("None yet").foregroundStyle(.secondary)
-                }
+            SettingsGroup(title: terms.isEmpty ? nil : "Learned") {
                 ForEach(terms) { term in
-                    LabeledContent {
-                        Button {
+                    SettingsRow(title: term.term) {
+                        SettingsNote(text: term.heard.joined(separator: ", "))
+                        IconButton(symbol: "minus.circle", help: "Remove") {
                             terms = Vocabulary.remove(term.id)
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Remove")
-                    } label: {
-                        Text(term.term)
-                        if !term.heard.isEmpty {
-                            Text(term.heard.joined(separator: ", "))
                         }
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(height: 420)
         .onAppear { terms = Vocabulary.load() }
     }
 
@@ -265,33 +335,16 @@ private struct AgentSettings: View {
     @State private var error: String?
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent {
-                    if isInstalled {
-                        HStack {
-                            Text("Installed").foregroundStyle(.secondary)
-                            Button("Remove") { change(AgentAccess.uninstall) }
-                        }
-                    } else {
-                        Button("Install") { change(AgentAccess.install) }
-                    }
-                } label: {
-                    Text("Claude Code and Codex")
-                    Text("Lets your agents search your notes and transcripts with the hobola command. They can read them but can't change anything.")
-                }
-                if let error {
-                    Text(error).foregroundStyle(.secondary)
-                }
-            } footer: {
-                Text("Adds ~/.local/bin/hobola and a hobola skill in ~/.agents/skills and ~/.claude/skills.")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+        SettingsGroup {
+            SettingsToggle(
+                title: "Let Claude Code and Codex read notes",
+                isOn: Binding(
+                    get: { isInstalled },
+                    set: { change($0 ? AgentAccess.install : AgentAccess.uninstall) }))
+            if let error {
+                SettingsRow(title: "Problem") { SettingsNote(text: error) }
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear { isInstalled = AgentAccess.isInstalled }
     }
 
@@ -310,30 +363,26 @@ private struct AdvancedSettings: View {
     let model: AppModel
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Recordings") {
-                    Button("Show in Finder") { model.openRecordingsFolder() }
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup {
+                SettingsRow(title: "Recordings") {
+                    PillButton("Show in Finder") { model.openRecordingsFolder() }
                 }
-                LabeledContent("Sort and write notes") {
-                    Button("Check now") { model.checkForNotesNow() }
+                SettingsRow(title: "Sort and write notes") {
+                    PillButton("Check now") { model.checkForNotesNow() }
                 }
             }
-            Section {
-                LabeledContent("Hobola") {
-                    Button("Quit") { NSApplication.shared.terminate(nil) }
+            SettingsGroup(title: "Hobola") {
+                SettingsRow(title: "Version \(AppUpdater.version)") {
+                    PillButton(AppUpdater.shared.isUpdateAvailable ? "Update now" : "Check for updates") {
+                        AppUpdater.shared.checkForUpdates()
+                    }
+                    .disabled(!AppUpdater.shared.canCheckForUpdates)
+                }
+                SettingsRow(title: "Quit Hobola") {
+                    PillButton("Quit") { NSApplication.shared.terminate(nil) }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private extension View {
-    /// Greys out a row Hobola can't act on yet.
-    func unavailable() -> some View {
-        disabled(true).foregroundStyle(.tertiary)
     }
 }

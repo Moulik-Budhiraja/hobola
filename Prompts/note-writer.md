@@ -74,7 +74,7 @@ Say who said something only when it matters: who proposed an idea, who disagreed
 
 The owner is written in the third person like everyone else, by their handle. Never "I" or "me" for the owner.
 
-Speaker labels are often wrong. Two people can share a label, and short lines can be given to the wrong person. When the content shows a label is wrong, for example a speaker seems to answer their own question, attribute by content if it is clear and leave the point unattributed if it is not. Report the problem with `./notes flag-speaker` so the owner can fix the labels.
+Speaker labels are often wrong. Two people can share a label, and short lines can be given to the wrong person. When the content shows a label is wrong, for example a speaker seems to answer their own question, attribute by content if it is clear and leave the point unattributed if it is not.
 
 ### Accuracy
 
@@ -115,9 +115,6 @@ Write the note to `note.md` in your working folder. Use `./notes` for everything
 
 ./notes search "<query>" [--limit N]
     Search earlier notes by text. Prints topic IDs, titles, dates and matching lines.
-
-./notes flag-speaker <line> "<reason>"
-    Report a speaker label that looks wrong.
 
 ./notes words
     Names and terms the transcriber gets wrong, with how it has written them.

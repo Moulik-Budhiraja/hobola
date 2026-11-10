@@ -416,9 +416,6 @@ struct TranscriptPane: View {
         let lastDay = Calendar.current.startOfDay(for: thread.conversations.last?.start ?? Date())
         let earlier = thread.conversations.filter { $0.start < lastDay }
         let recent = thread.conversations.filter { $0.start >= lastDay }
-        let reviews = Dictionary(
-            library.reviews.filter { $0.threadId == thread.id }.map { ($0.flag.segmentId, $0) },
-            uniquingKeysWith: { first, _ in first })
         let focus = navigation.focus
 
         VStack(alignment: .leading, spacing: 0) {
@@ -444,7 +441,7 @@ struct TranscriptPane: View {
                         collapsedRow(conversation)
                             .padding(.horizontal, 16)
                         if expanded.contains(conversation.id) {
-                            ConversationRows(model: model, conversation: conversation, reviews: reviews, focus: focus)
+                            ConversationRows(model: model, conversation: conversation, focus: focus)
                             Color.clear.frame(height: 16)
                         }
                     }
@@ -463,7 +460,7 @@ struct TranscriptPane: View {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
                         ConversationRows(
-                            model: model, conversation: conversation, reviews: reviews, focus: focus,
+                            model: model, conversation: conversation, focus: focus,
                             partialText: conversation.isLive ? model.partialText : nil)
                     }
                     Color.clear.frame(height: 24).id(Self.end)
@@ -483,9 +480,9 @@ struct TranscriptPane: View {
                     let conversation = thread.conversations.first(where: { conversation in
                         conversation.lines.contains { $0.segmentId == focus.segmentId }
                     }),
-                    let group = ConversationRows.groups(conversation, reviews: reviews).first(where: { group in
+                    let group = ConversationRows.groups(conversation).first(where: { group in
                         group.contains { $0.segmentId == focus.segmentId && $0.turnIndex == focus.turnIndex }
-                    }) ?? ConversationRows.groups(conversation, reviews: reviews).first(where: { group in
+                    }) ?? ConversationRows.groups(conversation).first(where: { group in
                         group.contains { $0.segmentId == focus.segmentId }
                     })
                 else { return }
@@ -550,7 +547,6 @@ private struct GapDivider: View {
 private struct ConversationRows: View {
     let model: AppModel
     let conversation: Library.Conversation
-    let reviews: [UUID: Library.Review]
     var focus: Navigation.LineFocus?
     var partialText: String?
 
@@ -573,12 +569,8 @@ private struct ConversationRows: View {
                         .disabled(true)
                 }
             }
-            ForEach(Self.groups(conversation, reviews: reviews), id: \.first!.id) { group in
-                if let review = reviews[group[0].segmentId] {
-                    ReviewCard(model: model, review: review, lines: group)
-                } else {
-                    UtteranceView(model: model, lines: group, focus: focus)
-                }
+            ForEach(Self.groups(conversation), id: \.first!.id) { group in
+                UtteranceView(model: model, lines: group, focus: focus)
             }
             if let partialText, !partialText.isEmpty {
                 Text(partialText)
@@ -592,13 +584,11 @@ private struct ConversationRows: View {
         .padding(.top, 12)
     }
 
-    /// Consecutive lines by the same speaker, split where a flagged utterance starts or ends.
-    static func groups(_ conversation: Library.Conversation, reviews: [UUID: Library.Review]) -> [[Library.Line]] {
+    /// Consecutive lines by the same speaker.
+    static func groups(_ conversation: Library.Conversation) -> [[Library.Line]] {
         var groups: [[Library.Line]] = []
         for line in conversation.lines {
             if let last = groups.last?.last, last.speaker?.id == line.speaker?.id,
-                (reviews[last.segmentId] == nil) == (reviews[line.segmentId] == nil),
-                reviews[line.segmentId] == nil || last.segmentId == line.segmentId,
                 // Long runs are split so a lazy row never holds a whole monologue.
                 groups[groups.count - 1].count < 12
             {
@@ -640,38 +630,6 @@ struct UtteranceView: View {
                     .contextMenu { LineMenu(model: model, line: line) }
             }
         }
-    }
-}
-
-/// A line the note writer thought had the wrong speaker.
-struct ReviewCard: View {
-    let model: AppModel
-    let review: Library.Review
-    var lines: [Library.Line]?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            UtteranceView(model: model, lines: lines ?? review.lines)
-            Text(review.flag.reason)
-                .font(Theme.subheadline)
-                .foregroundStyle(Theme.reviewText)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 16) {
-                LinkButton("Split voice", font: Theme.subheadline) {}
-                    .disabled(true)
-                LinkButton("Play clip", font: Theme.subheadline) {
-                    let line = review.lines[0]
-                    model.play(line.segmentId, turnIndex: line.turnIndex)
-                }
-                LinkButton("Dismiss", font: Theme.subheadline, role: .secondary) {
-                    model.dismiss(review)
-                }
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.reviewFill, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

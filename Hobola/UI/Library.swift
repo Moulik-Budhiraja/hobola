@@ -90,14 +90,6 @@ struct Library {
         }
     }
 
-    /// A speaker label the note writer thought was wrong.
-    struct Review: Identifiable, Hashable {
-        let flag: SpeakerFlag
-        let threadId: Int
-        let lines: [Line]
-        var id: String { Library.reviewKey(flag) }
-    }
-
     struct PersonStats: Hashable {
         var notes = 0
         var seconds: TimeInterval = 0
@@ -117,7 +109,6 @@ struct Library {
     /// Most recently talked first.
     var threads: [Thread] = []
     var threadIdByTopic: [Int: Int] = [:]
-    var reviews: [Review] = []
     var people: [UUID: PersonStats] = [:]
     /// Speech heard today, in seconds.
     var todaySeconds: TimeInterval = 0
@@ -129,15 +120,11 @@ struct Library {
 
     func thread(_ id: Int) -> Thread? { positions[id].map { threads[$0] } }
 
-    static func reviewKey(_ flag: SpeakerFlag) -> String {
-        "\(flag.topicId)-\(flag.segmentId.uuidString)"
-    }
-
     init() {}
 
     init(
         segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
-        assignments: [UUID: TopicAssignment], flags: [SpeakerFlag], dismissed: Set<String>,
+        assignments: [UUID: TopicAssignment],
         isListening: Bool, now: Date, speaker: (UUID?) -> SpeakerProfile?
     ) {
         for topic in topics { threadIdByTopic[topic.id] = topic.id }
@@ -262,14 +249,6 @@ struct Library {
                     .filter { Calendar.current.isDate($0.start, inSameDayAs: now) }
                     .reduce(0) { $0 + $1.duration }
             }
-        }
-
-        // Reviews.
-        for flag in flags where !dismissed.contains(Self.reviewKey(flag)) {
-            guard let threadId = threadIdByTopic[flag.topicId], let thread = thread(threadId) else { continue }
-            let flagged = thread.lines.filter { $0.segmentId == flag.segmentId }
-            guard !flagged.isEmpty else { continue }
-            reviews.append(Review(flag: flag, threadId: threadId, lines: flagged))
         }
     }
 }

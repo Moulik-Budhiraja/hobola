@@ -328,47 +328,6 @@ private struct PlayButton: View {
     }
 }
 
-struct ReviewView: View {
-    let model: AppModel
-    let library: Library
-
-    @Environment(Navigation.self) private var navigation
-
-    var body: some View {
-        Page {
-            Text("To review")
-                .font(Theme.pageTitle)
-                .tracking(-0.68)
-                .padding(.top, 12)
-
-            if library.reviews.isEmpty {
-                Text("Nothing to review")
-                    .font(Theme.body)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 32)
-            } else {
-                VStack(alignment: .leading, spacing: 32) {
-                    ForEach(library.reviews) { review in
-                        VStack(alignment: .leading, spacing: 12) {
-                            if let thread = library.thread(review.threadId) {
-                                Button {
-                                    navigation.push(.note(thread.id))
-                                } label: {
-                                    Text(thread.title).font(Theme.headline)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            ReviewCard(model: model, review: review)
-                        }
-                        .frame(maxWidth: 600, alignment: .leading)
-                    }
-                }
-                .padding(.top, 32)
-            }
-        }
-    }
-}
-
 private extension String {
     /// "Yesterday" → "yesterday", for use mid-sentence.
     var lowercasedFirstWord: String { self == "Yesterday" ? "yesterday" : self }

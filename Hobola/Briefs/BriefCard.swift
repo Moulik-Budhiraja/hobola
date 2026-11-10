@@ -21,7 +21,7 @@ struct BriefCard: View {
                     Text(speaker.displayName)
                         .font(Theme.headline)
                     if let last = recent.first {
-                        Text("Last talked \(Format.lastTalked(last.lastTalked).lowercased())")
+                        Text("Last talked \(Format.since(last.lastTalked))")
                             .font(Theme.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
