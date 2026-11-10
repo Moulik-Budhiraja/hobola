@@ -82,7 +82,7 @@ final class AppModel {
 
     func updateBeacon() {
         let listening = status == .listening || status == .hearingSpeech
-        beacon.update(listening: listening, accountId: sharing.me?.user.id)
+        beacon.update(listening: listening, key: sharing.beaconKey)
     }
     private var captureTask: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []

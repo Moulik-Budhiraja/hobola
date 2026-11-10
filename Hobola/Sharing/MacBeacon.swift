@@ -1,31 +1,42 @@
 import CoreBluetooth
 import Foundation
 
-/// Says over Bluetooth that this Mac is listening, so the owner's iPhone and
-/// Apple Watch nearby stop keeping audio this Mac already hears. Only while
-/// listening and signed in; nothing is advertised otherwise.
+/// Says over Bluetooth that this Mac is listening, so the owner's iPhone
+/// nearby stops keeping audio this Mac already hears. Only while listening
+/// and signed in; nothing is advertised otherwise. What it says changes
+/// every `Beacon.step`, so a copy of it soon stops working.
 @MainActor
 final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
     private var manager: CBPeripheralManager?
-    private var service: CBUUID?
+    private var key: Data?
+    /// Advertises the next UUID each time the last one runs out.
+    private var rotation: Task<Void, Never>?
 
-    func update(listening: Bool, accountId: String?) {
-        let wanted = listening ? accountId.map(Beacon.serviceUUID(forAccount:)) : nil
-        guard wanted != service else { return }
-        service = wanted
-        if wanted != nil, manager == nil {
+    func update(listening: Bool, key: Data?) {
+        let wanted = listening ? key : nil
+        guard wanted != self.key else { return }
+        self.key = wanted
+        rotation?.cancel()
+        rotation = nil
+        guard wanted != nil else { return apply() }
+        if manager == nil {
             // Advertising starts once Bluetooth reports it's on.
             manager = CBPeripheralManager(delegate: self, queue: nil)
-            return
         }
-        apply()
+        rotation = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.apply()
+                let wait = Beacon.nextChange(after: Date()).timeIntervalSinceNow
+                try? await Task.sleep(for: .seconds(max(wait, 0.05)))
+            }
+        }
     }
 
     private func apply() {
         guard let manager, manager.state == .poweredOn else { return }
         manager.stopAdvertising()
-        if let service {
-            manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [service]])
+        if let key {
+            manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Beacon.serviceUUID(key: key, at: Date())]])
         }
     }
 

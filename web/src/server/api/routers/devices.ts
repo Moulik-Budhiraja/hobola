@@ -2,6 +2,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
+import { resetBeaconKey } from "~/server/beacon";
 import { devices } from "~/server/db/schema";
 import { setHomeMac } from "~/server/recordings";
 
@@ -41,5 +42,6 @@ export const devicesRouter = createTRPCRouter({
             eq(devices.userId, ctx.session.user.id),
           ),
         );
+      await resetBeaconKey(ctx.session.user.id);
     }),
 });

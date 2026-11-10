@@ -20,6 +20,11 @@ export const users = createTable("user", (d) => ({
   email: d.text({ length: 255 }).notNull(),
   emailVerified: d.integer({ mode: "timestamp" }).default(sql`(unixepoch())`),
   image: d.text({ length: 255 }),
+  /**
+   * The secret this person's Mac and iPhone make the Mac's Bluetooth beacon
+   * from. Made the first time a device asks, and again after one signs out.
+   */
+  beaconKey: d.text({ length: 64 }),
 }));
 
 export const usersRelations = relations(users, ({ many }) => ({

@@ -51,11 +51,8 @@ final class Library {
     private(set) var toast: String?
 
     @ObservationIgnored let account: Account
-    /// Called with the signed-in account's ID when it's known, and nil after signing out.
-    @ObservationIgnored var onAccount: ((String?) -> Void)?
-
-    /// The last signed-in account, for when the app starts in the background.
-    static var storedAccountId: String? { UserDefaults.standard.string(forKey: "accountId") }
+    /// Called with the account's beacon key when it's known, and nil after signing out.
+    @ObservationIgnored var onBeaconKey: ((Data?) -> Void)?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     init(account: Account) {
@@ -95,8 +92,8 @@ final class Library {
     }
 
     func clear() {
-        UserDefaults.standard.removeObject(forKey: "accountId")
-        onAccount?(nil)
+        BeaconKey.delete()
+        onBeaconKey?(nil)
         me = nil
         lists = [:]
         notes = [:]
@@ -118,10 +115,10 @@ final class Library {
     func loadMe() async {
         guard let fresh: ServerMe = await run({ try await $0.get("/api/mac/me") }) else { return }
         me = fresh
-        if fresh.user.id != Self.storedAccountId {
-            UserDefaults.standard.set(fresh.user.id, forKey: "accountId")
+        // Kept in the keychain, for when the app starts in the background.
+        if let server = account.server {
+            onBeaconKey?(await BeaconKey.refresh(from: server))
         }
-        onAccount?(fresh.user.id)
     }
 
     private func loadCount() async {

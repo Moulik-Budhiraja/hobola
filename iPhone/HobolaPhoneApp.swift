@@ -27,7 +27,7 @@ struct HobolaPhoneApp: App {
         let live = LiveRecording()
         live.endStale()
         let watch = WatchLink(recordings: recordings)
-        recorder.accountId = Library.storedAccountId
+        recorder.beaconKey = BeaconKey.load()
         recorder.onChange = { [weak recorder, weak recordings] in
             guard let recorder, let recordings else { return }
             live.update(recorder: recorder, recordings: recordings)
@@ -41,9 +41,8 @@ struct HobolaPhoneApp: App {
         recordings.staysAwake = { [weak recorder] in recorder?.state == .recording }
         recordings.beforeSleep = { await live.settle() }
         live.update(recorder: recorder, recordings: recordings)
-        library.onAccount = { [weak recorder] id in
-            guard let recorder else { return }
-            recorder.accountId = id
+        library.onBeaconKey = { [weak recorder] key in
+            recorder?.beaconKey = key
         }
         RecordingControl.toggle = { [weak recorder] in await recorder?.toggle() }
         RecordingControl.stop = { [weak recorder] in recorder?.stop() }

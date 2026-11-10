@@ -28,9 +28,9 @@ final class Recorder {
     /// This account's Mac is listening nearby, so nothing is kept.
     private(set) var isMacNearby = false
 
-    /// The signed-in account, which picks the Mac beacon to look for.
-    var accountId: String? {
-        didSet { if accountId != oldValue, isRecording { nearby.watch(account: accountId) } }
+    /// The account's beacon key, which is what its Mac's beacon is made from.
+    @ObservationIgnored var beaconKey: Data? {
+        didSet { if beaconKey != oldValue, isRecording { nearby.watch(key: beaconKey) } }
     }
     /// Whether the app is on screen, so the level meter is worth updating.
     var isVisible = false {
@@ -122,13 +122,13 @@ final class Recorder {
             startedAt = nil
             return
         }
-        nearby.watch(account: accountId)
+        nearby.watch(key: beaconKey)
         onChange?()
     }
 
     func stop() {
         guard isRecording else { return }
-        nearby.watch(account: nil)
+        nearby.watch(key: nil)
         isMacNearby = false
         speech.isHolding = false
         speech.stop()

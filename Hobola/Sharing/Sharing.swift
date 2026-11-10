@@ -30,8 +30,10 @@ final class Sharing {
     }
 
     /// Kept on disk with the notes, so spaces show before the first sync and offline.
-    private(set) var me: ServerMe? {
-        didSet { if me?.user.id != oldValue?.user.id { model?.updateBeacon() } }
+    private(set) var me: ServerMe?
+    /// What the Bluetooth beacon is made from, kept in the keychain.
+    @ObservationIgnored private(set) var beaconKey: Data? {
+        didSet { if beaconKey != oldValue { model?.updateBeacon() } }
     }
     /// Every note this account can see on the server, by server ID, as kept
     /// in `WorkspaceCopy`.
@@ -72,6 +74,7 @@ final class Sharing {
         if isSignedIn {
             me = WorkspaceCopy.loadMe()
             copies = WorkspaceCopy.loadNotes()
+            beaconKey = BeaconKey.load()
         }
     }
 
@@ -143,6 +146,8 @@ final class Sharing {
         me = nil
         copies = [:]
         WorkspaceCopy.remove()
+        BeaconKey.delete()
+        beaconKey = nil
     }
 
     /// Reloads spaces, folders and members, and the notes that changed, after
@@ -169,6 +174,7 @@ final class Sharing {
         defer { isSyncing = false }
         do {
             me = try await WorkspaceCopy.fetchMe(server)
+            beaconKey = await BeaconKey.refresh(from: server)
             try await reconcile(server)
             try await applyClaims(server)
             await syncNotes(server)

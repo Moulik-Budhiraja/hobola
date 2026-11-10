@@ -29,6 +29,13 @@
       "when": 1791862237659,
       "tag": "0003_phone_recordings",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1794304680379,
+      "tag": "0004_beacon_key",
+      "breakpoints": true
     }
   ]
 }
