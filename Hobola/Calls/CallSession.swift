@@ -48,7 +48,9 @@ final class CallSession {
         self.remoteTranscriber = remoteTranscriber
         self.save = save
         self.onMicEvent = onMicEvent
-        remoteThrough = record.startedAt
+        // Now, not when the call began: a session that resumes a call has
+        // heard nothing of what came before it.
+        remoteThrough = Date()
         func writer(_ url: URL) -> CallTrackWriter? {
             do {
                 return try CallTrackWriter(url: url, start: record.startedAt)
@@ -70,7 +72,11 @@ final class CallSession {
     /// Starts tapping the call's audio. The microphone starts separately, so
     /// a microphone that won't start doesn't lose the other side.
     func startRemote(processes: [AudioObjectID]) {
-        let start = record.startedAt
+        // The stream's clock starts now. Starting it when the call began made
+        // a session that resumes an hour-old call feed an hour of silence
+        // through the transcriber first. The track's file is still lined up
+        // with the call's start by its writer.
+        let start = Date()
         let stream = tap.start(processes: processes, clockStart: start)
         let transcriber = remoteTranscriber
         let writer = remoteWriter

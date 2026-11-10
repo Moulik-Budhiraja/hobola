@@ -230,8 +230,11 @@ final class Sharing {
         guard let model, !model.speakers.isEmpty else { return }
         let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
         var stamped = false
-        for thread in model.library.threads
-        where !thread.isUnsorted && (thread.parts.last?.note != nil || published[thread.id] != nil) {
+        for candidate in model.library.threads
+        where !candidate.isUnsorted && (candidate.parts.last?.note != nil || published[candidate.id] != nil) {
+            // The note as it is now. Forget can run between two of these,
+            // and a note it removed must not be sent from the earlier list.
+            guard let thread = model.library.thread(candidate.id) else { continue }
             let entry = published[thread.id]
             let stamp = stamps.stamp(thread)
             if let entry, entry.stamp == stamp { continue }
@@ -240,6 +243,11 @@ final class Sharing {
                 published[thread.id]?.stamp = stamp
                 stamped = true
             } else if (try? await send(payload, threadId: thread.id, server: server)) != nil {
+                if model.library.thread(thread.id) == nil {
+                    // Forgotten while it was being sent, so it comes down again.
+                    await unpublish([thread.id])
+                    continue
+                }
                 published[thread.id]?.stamp = stamp
                 stamped = true
             }
