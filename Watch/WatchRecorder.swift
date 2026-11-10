@@ -62,7 +62,14 @@ final class WatchRecorder {
         tuning.bitRate = 24_000
         speech = SpeechRecorder(folder: PhoneLink.folderURL, tuning: tuning)
         speech.onClip = { [weak self] clip in
-            Task { @MainActor in self?.finished(clip) }
+            // Stopping finishes the last clip on the main thread. It's queued
+            // before stop goes on to send what's waiting, or it would miss
+            // that and wait for the next batch.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.finished(clip) }
+            } else {
+                Task { @MainActor in self?.finished(clip) }
+            }
         }
         speech.onLevel = { [weak self] level in
             Task { @MainActor in self?.level = level }
