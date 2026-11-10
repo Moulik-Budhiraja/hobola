@@ -4,7 +4,7 @@
 
     /// Switches for test runs of a debug build.
     ///
-    /// `HOBOLA_OFFLINE=1` shows the saved data in `HOBOLA_DATA_DIR` without
+    /// `HOBOLA_OFFLINE=1` (or `HOBOLA_NO_CAPTURE=1`) shows the saved data in `HOBOLA_DATA_DIR` without
     /// listening, loading models, running the agents, talking to the notes
     /// server or touching the `hobola` command, so a test run can sit beside
     /// the installed app. `HOBOLA_HANGS=1` prints every time the main thread
@@ -13,7 +13,7 @@
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
-        static let isOffline = environment["HOBOLA_OFFLINE"] == "1"
+        static let isOffline = environment["HOBOLA_OFFLINE"] == "1" || environment["HOBOLA_NO_CAPTURE"] == "1"
         static let isTour = environment["HOBOLA_TOUR"] == "1"
 
         static func log(_ message: String) {

@@ -105,7 +105,7 @@ struct MenuContentView: View {
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            PillButton("Open Hobola") {
+            PillButton("Open Ebola") {
                 dismiss()
                 MainWindowController.shared.show(model)
             }

@@ -50,7 +50,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 1360, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
-        window.title = "Hobola"
+        window.title = "Ebola"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -182,6 +182,10 @@ struct MainView: View {
         .environment(model)
         .environment(search)
         .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
+        // Notes that arrive while searching are searched too.
+        .onChange(of: library.threads.count) {
+            if !navigation.query.isEmpty { search.update(navigation.query, model: model) }
+        }
         #if DEBUG
             // HOBOLA_ROUTE=people, settings:<section>, note:<id>, person:<uuid>, shared-space:<id> or
             // shared-note:<id> opens that page, for screenshots.
@@ -584,7 +588,7 @@ private struct Sidebar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Update Hobola")
+                .help("Update Ebola")
                 .padding(.leading, 6)
             }
         }

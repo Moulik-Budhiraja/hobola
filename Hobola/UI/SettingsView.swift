@@ -151,7 +151,7 @@ private struct GeneralSettings: View {
                     title: "Launch at login",
                     isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
                 SettingsToggle(title: "Live transcript in menu bar", isOn: $showsLiveTranscript)
-                SettingsRow(title: "Open Hobola") {
+                SettingsRow(title: "Open Ebola") {
                     Text("⌃⌥H")
                         .font(Theme.subheadline)
                         .foregroundStyle(.secondary)
@@ -372,14 +372,14 @@ private struct AdvancedSettings: View {
                     PillButton("Check now") { model.checkForNotesNow() }
                 }
             }
-            SettingsGroup(title: "Hobola") {
+            SettingsGroup(title: "Ebola") {
                 SettingsRow(title: "Version \(AppUpdater.version)") {
                     PillButton(AppUpdater.shared.isUpdateAvailable ? "Update now" : "Check for updates") {
                         AppUpdater.shared.checkForUpdates()
                     }
                     .disabled(!AppUpdater.shared.canCheckForUpdates)
                 }
-                SettingsRow(title: "Quit Hobola") {
+                SettingsRow(title: "Quit Ebola") {
                     PillButton("Quit") { NSApplication.shared.terminate(nil) }
                 }
             }

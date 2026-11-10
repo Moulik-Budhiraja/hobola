@@ -42,7 +42,13 @@ targets:
     info:
       path: Hobola/Info.plist
       properties:
+        # The app is called Ebola. The file stays Hobola.app so installed
+        # copies update in place, and macOS shows the name in
+        # en.lproj/InfoPlist.strings instead. It only does that while this
+        # name matches the file's.
         CFBundleDisplayName: Hobola
+        LSHasLocalizedDisplayName: true
+        CFBundleDevelopmentRegion: en
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
@@ -59,7 +65,7 @@ targets:
         # An exception AppKit swallows leaves Swift's runtime corrupt and the
         # app crashes later somewhere unrelated, so crash where it's raised.
         NSApplicationCrashOnExceptions: true
-        NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
+        NSMicrophoneUsageDescription: Ebola records your microphone to transcribe in-person conversations.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
@@ -82,7 +88,7 @@ targets:
     info:
       path: iPhone/Info.plist
       properties:
-        CFBundleDisplayName: Hobola
+        CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
@@ -92,7 +98,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # Keeps recording with the screen locked or another app open.
         UIBackgroundModes: [audio]
-        NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
+        NSMicrophoneUsageDescription: Ebola records conversations so your Mac can turn them into notes.
         # Lets debug builds talk to a notes server on this Mac (HOBOLA_SERVER).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

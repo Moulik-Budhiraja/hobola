@@ -395,6 +395,10 @@ final class AppModel {
                     arrivals = [person.id]
                 }
                 status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
+                // HOBOLA_FORGET=<seconds> forgets that much of the test data.
+                if let seconds = ProcessInfo.processInfo.environment["HOBOLA_FORGET"].flatMap(Double.init) {
+                    forget(last: seconds)
+                }
                 return
             }
         #endif

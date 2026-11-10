@@ -57,7 +57,7 @@ struct AccountView: View {
         } message: {
             Text("It stops syncing until you sign in on it again.")
         }
-        .confirmationDialog("Sign out of Hobola?", isPresented: $signingOut, titleVisibility: .visible) {
+        .confirmationDialog("Sign out of Ebola?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { account.signOut() }
         } message: {
             let unsent = recordings.clips.filter { !$0.uploaded }.count
