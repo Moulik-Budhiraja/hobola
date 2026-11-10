@@ -4,8 +4,8 @@ import SwiftUI
 /// Colours, type and formats shared by the menu bar popover and the main window.
 ///
 /// Text styles are Apple's 13/16, 12/15 and 11/14. A serif is used only for
-/// page and note titles. Colours carry one meaning each: blue is live or an
-/// action, amber needs review, and every person keeps one hue.
+/// page and note titles. Colours carry one meaning each: blue is live or the
+/// one main action, and every person keeps one hue.
 enum Theme {
     static let pageTitle = Font.system(size: 34, design: .serif)
     static let headline = Font.system(size: 13, weight: .semibold)
@@ -17,8 +17,6 @@ enum Theme {
     static let noteBody = Font.system(size: 15)
 
     static let live = Color.accentColor
-    static let reviewFill = dynamic(light: 0xFFF6E6, dark: 0x3A2E1A)
-    static let reviewText = dynamic(light: 0x8A5300, dark: 0xFFC56B)
     static let separator = Color.primary.opacity(0.08)
     static let rowSeparator = Color.primary.opacity(0.06)
     static let selection = Color.primary.opacity(0.07)
@@ -31,8 +29,8 @@ enum Theme {
     /// Themed dropdowns, the same as the website's.
     static let menuBackground = dynamic(light: 0xFFFFFF, dark: 0x2A2A2A)
 
-    /// One hue per numbered speaker, as (light, dark). Orange is left out
-    /// because amber means "needs review", and blue because it means "live".
+    /// One hue per numbered speaker, as (light, dark). Blue is left out
+    /// because it means "live".
     private static let personHues: [(UInt32, UInt32)] = [
         (0x248A3D, 0x30D158),  // green
         (0x8944AB, 0xBF5AF2),  // purple

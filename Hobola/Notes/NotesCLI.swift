@@ -40,18 +40,11 @@ enum NotesCLI {
           show <topic>                   Another topic's note.
           transcript <topic>             Another topic's transcript lines.
           search "<query>" [--limit N]   Search earlier notes.
-          flag-speaker <line> "<reason>" Report a speaker label that looks wrong.
           check                          Check note.md.
         """
 
     static let contextFile = "context.json"
-    static let flagsFile = "flags.json"
     static let noteFile = "note.md"
-
-    struct Flag: Codable {
-        let label: String
-        let reason: String
-    }
 
     static func run(_ arguments: [String]) -> Int32 {
         guard let command = arguments.first else {
@@ -86,17 +79,6 @@ enum NotesCLI {
                 print(text)
             case "search":
                 print(search(context, query: try options.positional(0, name: "query"), limit: Int(options.value("limit") ?? "") ?? 10))
-            case "flag-speaker":
-                let label = try options.positional(0, name: "line").uppercased()
-                let reason = try options.positional(1, name: "reason")
-                guard context.lines.contains(where: { $0.label == label }) else {
-                    throw RunState.Failure("There is no line \(label) in topic.txt.")
-                }
-                let url = folder.appendingPathComponent(flagsFile)
-                var flags = (try? JSONDecoder().decode([Flag].self, from: Data(contentsOf: url))) ?? []
-                flags.append(Flag(label: label, reason: reason))
-                try JSONEncoder().encode(flags).write(to: url, options: .atomic)
-                print("Flagged \(label).")
             case "check":
                 let problems = check(folder: folder, context: context)
                 print(problems.isEmpty ? "note.md looks good." : problems.map { "- \($0)" }.joined(separator: "\n"))

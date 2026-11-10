@@ -69,14 +69,15 @@ struct HobolaApp: App {
             Image(systemName: delegate.model.menuBarSymbol)
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            SettingsView(model: delegate.model)
-        }
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { delegate.updater.checkForUpdates() }
                     .disabled(!delegate.updater.canCheckForUpdates)
+            }
+            // Settings is a page in the main window.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { MainWindowController.shared.show(delegate.model, route: .settings(.general)) }
+                    .keyboardShortcut(",", modifiers: .command)
             }
         }
     }

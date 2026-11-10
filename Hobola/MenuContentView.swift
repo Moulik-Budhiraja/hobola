@@ -1,12 +1,12 @@
 import SwiftUI
 
-/// The menu bar popover: what Hobola is doing, the note being picked up, and
-/// today's live transcript.
+/// The menu bar panel: what Hobola is doing, today's live transcript, and the
+/// way into the main window. It is drawn like the window: the same surfaces,
+/// icon buttons and pill.
 struct MenuContentView: View {
     let model: AppModel
 
     @AppStorage(AppModel.showLiveTranscriptKey) private var showsTranscript = true
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -14,7 +14,7 @@ struct MenuContentView: View {
             header
             let lines = model.todayLines
             if showsTranscript && (!lines.isEmpty || model.partialText != nil) {
-                Divider().opacity(0.6)
+                Theme.separator.frame(height: 1)
                 TranscriptTextView(
                     lines: lines,
                     partialText: model.partialText,
@@ -22,17 +22,13 @@ struct MenuContentView: View {
                     editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) }
                 )
                 .frame(height: 320)
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.3), location: 0),
-                            .init(color: .black, location: 0.3),
-                        ],
-                        startPoint: .top, endPoint: .bottom)
-                }
+                .background(Theme.paneBackground)
             }
+            Theme.separator.frame(height: 1)
+            footer
         }
         .frame(width: 410)
+        .background(Theme.windowBackground)
     }
 
     private var header: some View {
@@ -53,7 +49,7 @@ struct MenuContentView: View {
                 }
             }
             Spacer(minLength: 8)
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 switch model.status {
                 case .needsMicrophoneAccess:
                     IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }
@@ -66,19 +62,39 @@ struct MenuContentView: View {
                         help: model.isUserPaused ? "Resume" : "Pause"
                     ) { model.togglePause() }
                 }
-                MicrophoneMenu(model: model)
-                IconButton(symbol: "sidebar.left", help: "Open Hobola") {
-                    dismiss()
-                    MainWindowController.shared.show(model)
+                MicrophoneMenu(model: model, debugName: "mic") { isOpen in
+                    IconButtonLabel(symbol: "mic", isActive: isOpen)
                 }
+                .help("Microphone")
                 IconButton(symbol: "gearshape", help: "Settings") {
                     dismiss()
-                    NSApp.activate(ignoringOtherApps: true)
-                    openSettings()
+                    MainWindowController.shared.show(model, route: .settings(.general))
                 }
             }
         }
-        .padding(EdgeInsets(top: 14, leading: 16, bottom: 12, trailing: 14))
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(height: 52)
+    }
+
+    /// How much was heard today, and the way into the main window.
+    private var footer: some View {
+        HStack {
+            let seconds = model.library.todaySeconds
+            if seconds > 0 {
+                Text("\(Format.duration(seconds)) today")
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            PillButton("Open Hobola") {
+                dismiss()
+                MainWindowController.shared.show(model)
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(height: 44)
     }
 
     private var headerState: (dot: Color, title: String, subtitle: String?) {
@@ -104,27 +120,23 @@ struct MenuContentView: View {
                 return (Theme.live, "Listening", "Since \(Format.time(conversation.start))")
             }
             let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
-            return (Theme.live, live.title, "Listening · picked up from \(Format.time(today.start))")
+            return (Theme.live, live.title, "Listening since \(Format.time(today.start))")
         }
     }
 }
 
-/// Which microphone Hobola listens with, as a themed menu on a grey square button.
-private struct MicrophoneMenu: View {
+/// Which microphone Hobola listens with, as a themed menu under any button.
+struct MicrophoneMenu<Label: View>: View {
     let model: AppModel
+    var debugName: String?
+    @ViewBuilder let label: (_ isOpen: Bool) -> Label
 
     var body: some View {
-        ThemedMenu(width: 280, debugName: "mic") { close in
+        ThemedMenu(width: 280, debugName: debugName) { close in
             MicrophoneItems(model: model, close: close)
         } label: { isOpen in
-            Image(systemName: "mic")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.88))
-                .frame(width: 30, height: 28)
-                .background(.primary.opacity(isOpen ? 0.18 : 0.1), in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
+            label(isOpen)
         }
-        .help("Microphone")
     }
 }
 
@@ -157,50 +169,6 @@ private struct MicrophoneItems: View {
     private func choose(_ uid: String?) {
         close()
         model.chooseInputDevice(uid)
-    }
-}
-
-/// The system default, then every connected microphone. A chosen one that
-/// isn't connected stays chosen, and Hobola uses the default until it's back.
-struct MicrophonePicker: View {
-    let model: AppModel
-    var title = "Microphone"
-
-    var body: some View {
-        @Bindable var model = model
-        Picker(title, selection: $model.inputDeviceUID) {
-            Text(model.defaultInput.map { "System Default (\($0.name))" } ?? "System Default")
-                .tag(String?.none)
-            Divider()
-            ForEach(model.inputDevices) { device in
-                Text(device.name).tag(Optional(device.uid))
-            }
-            if let uid = model.inputDeviceUID, !model.inputDevices.contains(where: { $0.uid == uid }) {
-                Text("Not Connected").tag(Optional(uid))
-            }
-        }
-    }
-}
-
-/// A grey square button with a symbol, like the ones in Control Center.
-private struct IconButton: View {
-    let symbol: String
-    let help: String
-    let action: () -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary.opacity(isEnabled ? 0.88 : 0.35))
-                .frame(width: 30, height: 28)
-                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 }
 
@@ -269,6 +237,8 @@ struct SpeakerEditor: View {
             Toggle(
                 "This is me",
                 isOn: Binding(get: { speaker.isMe }, set: { model.setMe(speaker.id, $0) }))
+            .toggleStyle(.hobola)
+            .font(Theme.body)
 
             if !speaker.isMe, !speaker.isProvisional, let members = model.sharing.me?.members {
                 let linked = members.first { $0.id == speaker.memberId }

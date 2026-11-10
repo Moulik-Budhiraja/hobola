@@ -415,9 +415,6 @@ struct TranscriptPane: View {
         let lastDay = Calendar.current.startOfDay(for: thread.conversations.last?.start ?? Date())
         let earlier = thread.conversations.filter { $0.start < lastDay }
         let recent = thread.conversations.filter { $0.start >= lastDay }
-        let reviews = Dictionary(
-            library.reviews.filter { $0.threadId == thread.id }.map { ($0.flag.segmentId, $0) },
-            uniquingKeysWith: { first, _ in first })
 
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -441,7 +438,7 @@ struct TranscriptPane: View {
                             ForEach(earlier) { conversation in
                                 collapsedRow(conversation)
                                 if expanded.contains(conversation.id) {
-                                    ConversationBlock(model: model, conversation: conversation, reviews: reviews)
+                                    ConversationBlock(model: model, conversation: conversation)
                                         .padding(.horizontal, 8)
                                         .padding(.bottom, 16)
                                 }
@@ -464,7 +461,7 @@ struct TranscriptPane: View {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
                         ConversationBlock(
-                            model: model, conversation: conversation, reviews: reviews,
+                            model: model, conversation: conversation,
                             partialText: conversation.isLive ? model.partialText : nil
                         )
                         .padding(.horizontal, 24)
@@ -534,7 +531,6 @@ private struct GapDivider: View {
 private struct ConversationBlock: View {
     let model: AppModel
     let conversation: Library.Conversation
-    let reviews: [UUID: Library.Review]
     var partialText: String?
 
     var body: some View {
@@ -557,11 +553,7 @@ private struct ConversationBlock: View {
                 }
             }
             ForEach(groups, id: \.first!.id) { group in
-                if let review = reviews[group[0].segmentId] {
-                    ReviewCard(model: model, review: review, lines: group)
-                } else {
-                    UtteranceView(model: model, lines: group)
-                }
+                UtteranceView(model: model, lines: group)
             }
             if let partialText, !partialText.isEmpty {
                 Text(partialText)
@@ -572,14 +564,11 @@ private struct ConversationBlock: View {
         }
     }
 
-    /// Consecutive lines by the same speaker, split where a flagged utterance starts or ends.
+    /// Consecutive lines by the same speaker.
     private var groups: [[Library.Line]] {
         var groups: [[Library.Line]] = []
         for line in conversation.lines {
-            if let last = groups.last?.last, last.speaker?.id == line.speaker?.id,
-                (reviews[last.segmentId] == nil) == (reviews[line.segmentId] == nil),
-                reviews[line.segmentId] == nil || last.segmentId == line.segmentId
-            {
+            if let last = groups.last?.last, last.speaker?.id == line.speaker?.id {
                 groups[groups.count - 1].append(line)
             } else {
                 groups.append([line])
@@ -610,38 +599,6 @@ struct UtteranceView: View {
                     .contextMenu { LineMenu(model: model, line: line) }
             }
         }
-    }
-}
-
-/// A line the note writer thought had the wrong speaker.
-struct ReviewCard: View {
-    let model: AppModel
-    let review: Library.Review
-    var lines: [Library.Line]?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            UtteranceView(model: model, lines: lines ?? review.lines)
-            Text(review.flag.reason)
-                .font(Theme.subheadline)
-                .foregroundStyle(Theme.reviewText)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 16) {
-                LinkButton("Split voice", font: Theme.subheadline) {}
-                    .disabled(true)
-                LinkButton("Play clip", font: Theme.subheadline) {
-                    let line = review.lines[0]
-                    model.play(line.segmentId, turnIndex: line.turnIndex)
-                }
-                LinkButton("Dismiss", font: Theme.subheadline, role: .secondary) {
-                    model.dismiss(review)
-                }
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.reviewFill, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
