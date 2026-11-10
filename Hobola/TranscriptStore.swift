@@ -16,6 +16,12 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     /// Every word with its time, so speakers can be decided again later.
     /// Missing on segments saved before words were kept.
     var words: [TimedWord]? = nil
+    /// Set once `LanguagePass` has looked at a line that didn't read as
+    /// English: "hi" or "zh" when it was transcribed again in that language,
+    /// "en" when it was left as it was.
+    var language: String? = nil
+    /// What the English transcriber wrote, kept when the text was replaced.
+    var heardAs: String? = nil
 }
 
 /// One transcribed word. Times are seconds from the utterance start.
@@ -125,6 +131,25 @@ actor TranscriptStore {
     /// Rewrites one day's transcript with new speaker turns for the given segments.
     func updateTurns(_ turns: [UUID: [SpeakerTurn]], on day: Date) throws {
         try updateSpeakers(turns, words: [:], on: day)
+    }
+
+    /// Rewrites one day's transcript with these segments in place of the ones
+    /// with the same IDs.
+    func replace(_ segments: [TranscriptSegment], on day: Date) throws {
+        guard !segments.isEmpty else { return }
+        let byId = Dictionary(segments.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var output = Data()
+        for line in text.split(separator: "\n") {
+            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), let new = byId[segment.id] {
+                output.append(try encoder.encode(new))
+            } else {
+                output.append(Data(line.utf8))
+            }
+            output.append(0x0A)
+        }
+        try output.write(to: url, options: .atomic)
     }
 
     /// Rewrites one day's transcript with new speaker turns, and word timings

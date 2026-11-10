@@ -359,6 +359,7 @@ final class AppModel {
         await reloadNotes()
         startSegmenting()
         startSpeakerPasses()
+        startLanguagePasses()
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -581,6 +582,69 @@ final class AppModel {
             while !Task.isCancelled {
                 await self?.runSpeakerPasses()
                 try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    // MARK: - Hindi and Chinese
+
+    private let languagePass = LanguagePass()
+    private var languagePassTask: Task<Void, Never>?
+
+    /// Every minute, transcribes again the lines that didn't come out as
+    /// English, a few at a time, oldest first. Lines from before this existed
+    /// are caught up the same way.
+    private func startLanguagePasses() {
+        guard languagePassTask == nil else { return }
+        languagePassTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.runLanguagePass()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private func runLanguagePass(limit: Int = 20) async {
+        // A line is left for a moment so the pass never races its saving.
+        let settled = Date().addingTimeInterval(-20)
+        let due = segments.filter { $0.language == nil && $0.end < settled && LanguagePass.isSuspect($0) }.prefix(limit)
+        guard !due.isEmpty else { return }
+        // Speaker passes rewrite the same lines, so the two take turns.
+        while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+        isSpeakerPassRunning = true
+        defer { isSpeakerPassRunning = false }
+
+        var changed: [TranscriptSegment] = []
+        for segment in due {
+            var updated = segment
+            switch await languagePass.check(store.audioURL(for: segment)) {
+            case .unavailable:
+                break
+            case .keep:
+                updated.language = "en"
+            case .rewrite(let rewrite):
+                updated.language = rewrite.language
+                updated.heardAs = segment.text
+                updated.words = rewrite.words
+                updated.turns = LanguagePass.turns(segment.turns, words: rewrite.words)
+                updated = TranscriptSegment(
+                    id: segment.id, start: segment.start, end: segment.end, text: rewrite.text,
+                    confidence: segment.confidence, audioFile: segment.audioFile, turns: updated.turns,
+                    recordingId: segment.recordingId, words: updated.words, language: updated.language,
+                    heardAs: updated.heardAs)
+            }
+            if updated != segment { changed.append(updated) }
+        }
+        for (day, daySegments) in Dictionary(grouping: changed, by: { Calendar.current.startOfDay(for: $0.start) }) {
+            do {
+                try await store.replace(daySegments, on: day)
+            } catch {
+                print("Failed to save rewritten lines: \(error)")
+                continue
+            }
+            let positions = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            for segment in daySegments {
+                if let position = positions[segment.id] { segments[position] = segment }
             }
         }
     }

@@ -39,6 +39,21 @@ enum Entry {
             }
         case "segment-now":
             runBlocking { for outcome in await Segmenter().runUntilCaughtUp() { print(outcome) } }
+        #if DEBUG
+            case "language-check":
+                // Hobola language-check <audio file>...  what LanguagePass makes of each.
+                let files = Array(arguments.dropFirst())
+                runBlocking {
+                    let pass = LanguagePass()
+                    for file in files {
+                        switch await pass.check(URL(fileURLWithPath: file)) {
+                        case .rewrite(let rewrite): print("\(rewrite.language): \(rewrite.text)")
+                        case .keep: print("keep")
+                        case .unavailable: print("unavailable")
+                        }
+                    }
+                }
+        #endif
         case "write-notes-now":
             runBlocking { for outcome in await NoteWriter().writeDueNotes() { print(outcome) } }
         default:
