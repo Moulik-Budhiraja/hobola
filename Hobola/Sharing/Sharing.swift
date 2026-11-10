@@ -170,6 +170,7 @@ final class Sharing {
         defer { isSyncing = false }
         do {
             me = try await WorkspaceCopy.fetchMe(server)
+            await deleteForgotten(server)
             try await reconcile(server)
             try await applyClaims(server)
             await syncNotes(server)
@@ -244,6 +245,43 @@ final class Sharing {
             await Task.yield()
         }
         if stamped { save() }
+    }
+
+    // MARK: - Forgetting
+
+    /// Notes Forget removed entirely, whose copies on the server still have
+    /// to go. Kept until the server confirms, so it survives being offline.
+    private static let forgottenKey = "forgottenPublishedNotes"
+
+    /// Takes down the published copies of notes that Forget left with no
+    /// lines. Nothing here builds them any more, so sync would never update them.
+    func unpublish(_ threadIds: Set<Int>) async {
+        let ids = threadIds.filter { published[$0] != nil }
+        guard !ids.isEmpty else { return }
+        let pending = Set(UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? [])
+        UserDefaults.standard.set(Array(pending.union(ids.map(sourceKey))), forKey: Self.forgottenKey)
+        for id in ids {
+            if let entry = published[id] {
+                copies[entry.id] = nil
+                WorkspaceCopy.removeNote(entry.id)
+            }
+            published[id] = nil
+        }
+        save()
+        if let server { await deleteForgotten(server) }
+    }
+
+    /// Tries again for copies that couldn't be taken down, such as while offline.
+    private func deleteForgotten(_ server: NotesServer) async {
+        var pending = UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? []
+        guard !pending.isEmpty else { return }
+        for key in pending {
+            let query = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
+            guard (try? await server.data("DELETE", "/api/mac/notes?sourceKey=\(query)", body: nil as NotesServer.Empty?)) != nil
+            else { continue }
+            pending.removeAll { $0 == key }
+        }
+        UserDefaults.standard.set(pending, forKey: Self.forgottenKey)
     }
 
     // MARK: - Publishing

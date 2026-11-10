@@ -54,6 +54,9 @@ struct NoteView: View {
                     .frame(width: 380)
             }
         }
+        // A line opened from search shows the transcript even if it was hidden.
+        .onAppear { if navigation.focus != nil { showsTranscript = true } }
+        .onChange(of: navigation.focus) { _, focus in if focus != nil { showsTranscript = true } }
     }
 
     /// "Today · 44m", or "Thu 8 Oct – Today · 1h 52m" across days.

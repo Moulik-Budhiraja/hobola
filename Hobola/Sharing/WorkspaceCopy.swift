@@ -73,6 +73,11 @@ enum WorkspaceCopy {
     }
 
     /// Everything the copy holds, for signing out.
+    /// Deletes one kept note, for a note that Forget removed.
+    static func removeNote(_ id: String) {
+        try? FileManager.default.removeItem(at: fileURL(id))
+    }
+
     static func remove() {
         try? FileManager.default.removeItem(at: folderURL)
     }

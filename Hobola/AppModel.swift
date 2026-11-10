@@ -326,7 +326,8 @@ final class AppModel {
         let gone = segments.filter { $0.end > cutoff }
         let ids = Set(gone.map(\.id))
         // Notes already written from these lines are written again without them.
-        let written = Set(ids.compactMap { topicAssignments[$0]?.topic }.filter { notes[$0] != nil })
+        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
+        let written = filed.filter { notes[$0] != nil }
         segments.removeAll { ids.contains($0.id) }
         forgotten = (seconds, now)
         Task {
@@ -337,8 +338,13 @@ final class AppModel {
             } catch {
                 print("Failed to forget: \(error)")
             }
-            await Task.detached { Self.removeRuns(mentioning: ids) }.value
+            await briefWriter.forget(noteIds: written)
+            await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: !filed.isEmpty) }.value
             await reloadNotes()
+            // A note with no lines left isn't built here any more, so its
+            // published copy has to be taken down by name.
+            let library = library
+            await sharing.unpublish(filed.filter { library.thread($0) == nil })
             try? await Task.sleep(for: .seconds(4))
             if forgotten?.at == now { forgotten = nil }
         }
@@ -347,10 +353,17 @@ final class AppModel {
     /// Deletes the working folders of agent runs that were shown any of these
     /// utterances, since each holds a copy of the transcript it read. A run
     /// still going fails without its folder, and its lines are sorted again.
-    private nonisolated static func removeRuns(mentioning ids: Set<UUID>) {
+    ///
+    /// A segmenter run names every utterance it holds. A note writer run
+    /// names only its own topic's, and also holds the transcripts of recent
+    /// topics and every note written so far, without naming their
+    /// utterances. So once any forgotten line had been filed in a topic,
+    /// every note writer run goes.
+    private nonisolated static func removeRuns(mentioning ids: Set<UUID>, anyFiled: Bool) {
         guard !ids.isEmpty else { return }
         let fm = FileManager.default
         let names = ids.map(\.uuidString)
+        if anyFiled { try? fm.removeItem(at: NoteWriter.runsURL) }
         for (root, file) in [(Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile)] {
             for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8),

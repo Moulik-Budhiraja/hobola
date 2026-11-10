@@ -56,6 +56,23 @@ actor BriefWriter {
     private var isRunning = false
     private var failures: [UUID: Date] = [:]
 
+    /// Goes up with every Forget, so a brief being written meanwhile isn't kept.
+    private var forgets = 0
+
+    /// Deletes the briefs written from these notes, and every run's working
+    /// folder, since each holds copies of the notes it read. The briefs are
+    /// written again from what's left.
+    func forget(noteIds: Set<Int>) {
+        guard !noteIds.isEmpty else { return }
+        forgets += 1
+        let briefs = Self.load()
+        let kept = briefs.filter { noteIds.isDisjoint(with: $0.noteIds) }
+        if kept.count != briefs.count {
+            try? TopicStore.encoder.encode(kept).write(to: Self.fileURL, options: .atomic)
+        }
+        try? FileManager.default.removeItem(at: Self.runsURL)
+    }
+
     static func load() -> [Brief] {
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
         return (try? TopicStore.decoder.decode([Brief].self, from: data)) ?? []
@@ -115,8 +132,15 @@ actor BriefWriter {
                 outcomes.append(.failed(name: name, folder: nil, reason: "\(error)"))
                 continue
             }
+            let forgetsBefore = forgets
             let result = await codex.run(
                 prompt: prompt(name: name, now: now), in: folder, timeout: Self.runTimeout, effort: "medium")
+            // Something was forgotten while this ran, so it may have read it.
+            if forgets != forgetsBefore {
+                try? FileManager.default.removeItem(at: folder)
+                break
+            }
+            briefs = Self.load()
             guard let written = try? String(contentsOf: folder.appendingPathComponent("brief.md"), encoding: .utf8),
                 let body = Self.clean(written)
             else {
