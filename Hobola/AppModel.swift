@@ -389,6 +389,7 @@ final class AppModel {
                 print("Failed to forget: \(error)")
             }
             await briefWriter.forget(noteIds: written)
+            Vocabulary.forget(topics: written)
             await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: !filed.isEmpty) }.value
             await reloadNotes()
             // A note with no lines left isn't built here any more, so its
@@ -870,6 +871,10 @@ final class AppModel {
                 }
             }
         }
+        // A note being written now read the lines as they were before.
+        if changed.contains(where: { $0.heardAs != nil && topicAssignments[$0.id]?.topic != nil }) {
+            await noteWriter.forgot()
+        }
         if !rewrittenTopics.isEmpty {
             try? await noteWriter.notes.remove(rewrittenTopics)
             await reloadNotes()
@@ -928,13 +933,15 @@ final class AppModel {
     /// by hand keep it.
     func recheckSpeakers() {
         guard let speakerPass, let registry, speakerRecheckProgress == nil, backfillRemaining == 0 else { return }
-        let chunks = SpeakerPass.chunks(segments.filter { $0.track != .mic })
-        speakerRecheckProgress = (0, chunks.count)
+        speakerRecheckProgress = (0, SpeakerPass.chunks(segments.filter { $0.track != .mic }).count)
         speakerRecheckSummary = nil
         Task {
             while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
             isSpeakerPassRunning = true
             defer { isSpeakerPassRunning = false }
+            // Read after the wait: the pass that just finished may have changed the lines.
+            let chunks = SpeakerPass.chunks(segments.filter { $0.track != .mic })
+            speakerRecheckProgress = (0, chunks.count)
 
             var heard: [(found: SpeakerPass.Heard, offset: Int)] = []
             var voices: [HeardVoice] = []

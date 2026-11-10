@@ -154,7 +154,11 @@ actor NoteWriter {
         if let words = try? TopicStore.decoder.decode(
             [VocabularyTerm].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.wordsFile)))
         {
-            Vocabulary.add(words)
+            Vocabulary.add(words.map { word in
+                var word = word
+                word.sources = [topic.id]
+                return word
+            })
         }
         return .saved(topic: topic.id, folder: folder)
     }

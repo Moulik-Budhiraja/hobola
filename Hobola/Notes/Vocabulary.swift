@@ -6,6 +6,9 @@ struct VocabularyTerm: Codable, Identifiable, Hashable {
     /// Misheard spellings seen so far, like "Grenal" for "Granola".
     var heard: [String] = []
     var addedAt = Date()
+    /// The topics whose notes taught it. Nil for a word the owner added.
+    /// Forget removes a word learned only from conversations it deleted.
+    var sources: [Int]? = nil
 
     var id: String { term.lowercased() }
 }
@@ -45,12 +48,34 @@ enum Vocabulary {
                 where !terms[index].heard.contains(where: { $0.caseInsensitiveCompare(spelling) == .orderedSame }) {
                     terms[index].heard.append(spelling)
                 }
+                // Added by hand as well as learned, it's the owner's to keep.
+                if let sources = cleaned.sources, let known = terms[index].sources {
+                    terms[index].sources = Array(Set(known + sources)).sorted()
+                } else {
+                    terms[index].sources = nil
+                }
             } else {
                 terms.append(cleaned)
             }
         }
         save(terms)
         return terms
+    }
+
+    /// Drops what was learned from these topics' notes: a word learned only
+    /// from them goes, with its spellings.
+    static func forget(topics: Set<Int>) {
+        guard !topics.isEmpty else { return }
+        let terms = load()
+        let kept = terms.compactMap { term -> VocabularyTerm? in
+            guard let sources = term.sources, !topics.isDisjoint(with: sources) else { return term }
+            let left = sources.filter { !topics.contains($0) }
+            guard !left.isEmpty else { return nil }
+            var term = term
+            term.sources = left
+            return term
+        }
+        if kept != terms { save(kept) }
     }
 
     static func remove(_ id: String) -> [VocabularyTerm] {
@@ -71,7 +96,7 @@ enum Vocabulary {
         {
             heard.append(spelling)
         }
-        return VocabularyTerm(term: term, heard: heard, addedAt: item.addedAt)
+        return VocabularyTerm(term: term, heard: heard, addedAt: item.addedAt, sources: item.sources)
     }
 
     /// The list as the agents read it: one term per line with its misheard spellings.
