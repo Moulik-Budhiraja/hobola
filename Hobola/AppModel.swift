@@ -351,7 +351,27 @@ final class AppModel {
     /// The stretches of time Forget covered. Speech from them that turns up
     /// afterwards is dropped: the utterance being said, or one from an
     /// iPhone recording still being transcribed.
-    @ObservationIgnored private var forgottenRanges: [ClosedRange<Date>] = []
+    ///
+    /// Kept for a month across restarts, since an iPhone recording of the
+    /// same stretch can arrive and be transcribed days later.
+    @ObservationIgnored private var forgottenRanges: [ClosedRange<Date>] = AppModel.loadForgottenRanges() {
+        didSet {
+            UserDefaults.standard.set(
+                forgottenRanges.map { [$0.lowerBound.timeIntervalSince1970, $0.upperBound.timeIntervalSince1970] },
+                forKey: Self.forgottenRangesKey)
+        }
+    }
+    private static let forgottenRangesKey = "forgottenRanges"
+
+    private static func loadForgottenRanges() -> [ClosedRange<Date>] {
+        let saved = UserDefaults.standard.array(forKey: forgottenRangesKey) as? [[Double]] ?? []
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
+        return saved.compactMap { pair in
+            guard pair.count == 2, pair[0] <= pair[1] else { return nil }
+            let range = Date(timeIntervalSince1970: pair[0])...Date(timeIntervalSince1970: pair[1])
+            return range.upperBound > cutoff ? range : nil
+        }
+    }
     /// Set while the utterance that was being said at Forget is still going,
     /// so its words don't come back on screen as it's heard.
     @ObservationIgnored private var hidesPartials = false

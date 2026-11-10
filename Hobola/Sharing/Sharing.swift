@@ -283,15 +283,15 @@ final class Sharing {
 
     /// Tries again for copies that couldn't be taken down, such as while offline.
     private func deleteForgotten(_ server: NotesServer) async {
-        var pending = UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? []
-        guard !pending.isEmpty else { return }
-        for key in pending {
+        for key in UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? [] {
             let query = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
             guard (try? await server.data("DELETE", "/api/mac/notes?sourceKey=\(query)", body: nil as NotesServer.Empty?)) != nil
             else { continue }
-            pending.removeAll { $0 == key }
+            // Read again before saving: another Forget may have added to the
+            // list while this request was out.
+            let pending = (UserDefaults.standard.stringArray(forKey: Self.forgottenKey) ?? []).filter { $0 != key }
+            UserDefaults.standard.set(pending, forKey: Self.forgottenKey)
         }
-        UserDefaults.standard.set(pending, forKey: Self.forgottenKey)
     }
 
     // MARK: - Publishing
