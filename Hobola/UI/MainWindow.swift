@@ -157,6 +157,8 @@ struct MainView: View {
     let model: AppModel
     let navigation: Navigation
 
+    @State private var search = SearchModel()
+
     var body: some View {
         let library = model.library
         HStack(spacing: 0) {
@@ -169,6 +171,8 @@ struct MainView: View {
         .ignoresSafeArea()
         .environment(navigation)
         .environment(model)
+        .environment(search)
+        .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
         #if DEBUG
             // HOBOLA_ROUTE=people, review, note:<id>, person:<uuid>, shared-space:<id> or
             // shared-note:<id> opens that page, for screenshots.
@@ -187,6 +191,13 @@ struct MainView: View {
                 case "shared-note": route?.last.map { navigation.select(.sharedNote($0)) }
                 case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
+                }
+                // HOBOLA_QUERY=<words> shows the search results for them.
+                if let query = ProcessInfo.processInfo.environment["HOBOLA_QUERY"] {
+                    Task {
+                        while model.segments.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                        navigation.query = query
+                    }
                 }
             }
             .task {
@@ -247,10 +258,7 @@ struct MainView: View {
     @ViewBuilder
     private func detail(_ library: Library) -> some View {
         if !navigation.query.isEmpty {
-            Page(centered: true) {
-                NoteList(threads: search(library, navigation.query))
-                    .padding(.top, 48)
-            }
+            SearchView(model: model, search: search)
         } else {
             switch navigation.current {
             case .home, .people:
@@ -286,19 +294,6 @@ struct MainView: View {
             }
         }
     }
-
-    private func search(_ library: Library, _ query: String) -> [Library.Thread] {
-        let words = query.lowercased().split(separator: " ")
-        return library.threads.filter { thread in
-            var text = thread.title
-            for part in thread.parts {
-                text += " \(part.topic.title) \(part.topic.description) \(part.note?.title ?? "") \(part.note?.body ?? "")"
-            }
-            text += thread.talk.map { $0.speaker?.displayName ?? "" }.joined(separator: " ")
-            text = text.lowercased()
-            return words.allSatisfy { text.contains($0) }
-        }
-    }
 }
 
 // MARK: - Sidebar
@@ -308,6 +303,7 @@ private struct Sidebar: View {
     let library: Library
 
     @Environment(Navigation.self) private var navigation
+    @Environment(SearchModel.self) private var search
     @FocusState private var isSearching: Bool
     @State private var isEditingOwner = false
     @State private var isAddingSpace = false
@@ -479,6 +475,21 @@ private struct Sidebar: View {
                 .onExitCommand {
                     navigation.query = ""
                     isSearching = false
+                }
+                // The arrow keys move through the results, and Return opens one.
+                .onKeyPress(.downArrow) {
+                    search.move(1)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    search.move(-1)
+                    return .handled
+                }
+                .onSubmit {
+                    let rows = search.rows
+                    guard rows.indices.contains(search.selection) else { return }
+                    let row = rows[search.selection]
+                    navigation.open(row.target, focus: row.focus)
                 }
             if navigation.query.isEmpty {
                 Text("⌘K")

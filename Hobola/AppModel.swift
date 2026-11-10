@@ -52,6 +52,8 @@ final class AppModel {
     /// Ticks every minute so "live" and "now" stay current.
     private var minute = Date() { didSet { libraryCache = nil } }
     @ObservationIgnored private var libraryCache: Library?
+    /// Goes up each time the library is rebuilt, so search knows when to index again.
+    @ObservationIgnored private(set) var libraryVersion = 0
     @ObservationIgnored private var todayCache: (day: Date, lines: [TranscriptLine])?
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
@@ -161,6 +163,7 @@ final class AppModel {
             flags: speakerFlags, dismissed: dismissedReviews, isListening: isListening, now: Date(),
             speaker: { [self] in speaker(for: $0) })
         libraryCache = library
+        libraryVersion += 1
         return library
     }
 
