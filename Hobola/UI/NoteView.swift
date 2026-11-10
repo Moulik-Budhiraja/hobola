@@ -702,6 +702,9 @@ struct LineMenu: View {
                     }
                 }
                 Button(speaker.isMe ? "This isn't me" : "This is me") { model.setMe(speaker.id, !speaker.isMe) }
+                if !speaker.isMe {
+                    Button("Discard Voice") { model.setDiscarded(speaker.id, true) }
+                }
             }
         }
         Divider()

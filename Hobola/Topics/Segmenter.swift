@@ -319,7 +319,8 @@ struct SpeakerDirectory {
             current = profiles[next]
             hops += 1
         }
-        return current
+        // A discarded voice, such as music or a film, is nobody.
+        return current?.discarded == true ? nil : current
     }
 
     struct Speaker: Codable, Hashable {

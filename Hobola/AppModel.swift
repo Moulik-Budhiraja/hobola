@@ -509,20 +509,32 @@ final class AppModel {
 
     // MARK: - Speakers
 
-    /// Follows merges so old transcript lines show the speaker they now belong to.
+    /// Follows merges so old transcript lines show the speaker they now
+    /// belong to. A discarded voice is nobody.
     func speaker(for id: UUID?) -> SpeakerProfile? {
         var current = id.flatMap { speakers[$0] }
         while let next = current?.mergedInto {
             current = speakers[next]
         }
-        return current
+        return current?.discarded == true ? nil : current
     }
 
     /// Speakers that can be picked or merged into, numbered ones first.
     var activeSpeakers: [SpeakerProfile] {
         speakers.values
-            .filter { $0.mergedInto == nil }
+            .filter { $0.mergedInto == nil && !$0.discarded }
             .sorted { ($0.number ?? .max, $0.firstSeen) < ($1.number ?? .max, $1.firstSeen) }
+    }
+
+    /// Voices the owner discarded, most recently heard first.
+    var discardedSpeakers: [SpeakerProfile] {
+        speakers.values.filter { $0.mergedInto == nil && $0.discarded }.sorted { $0.lastSeen > $1.lastSeen }
+    }
+
+    /// Hides a voice that isn't a person worth knowing, such as music or a
+    /// film, or brings one back. Its lines stay in the transcript with no speaker.
+    func setDiscarded(_ id: UUID, _ discarded: Bool) {
+        Task { await registry?.setDiscarded(id, discarded) }
     }
 
     /// The speaker marked as the owner.

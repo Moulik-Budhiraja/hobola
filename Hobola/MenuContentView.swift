@@ -279,6 +279,9 @@ func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -
             ClosureMenuItem(speaker.isMe ? "This isn't me" : "This is me") {
                 model.setMe(speaker.id, !speaker.isMe)
             })
+        if !speaker.isMe {
+            menu.addItem(ClosureMenuItem("Discard Voice") { model.setDiscarded(speaker.id, true) })
+        }
     }
 
     menu.addItem(.separator())

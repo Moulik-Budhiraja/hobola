@@ -181,7 +181,7 @@ struct SyncStamp {
         people = model.speakers.values
             .sorted { $0.id.uuidString < $1.id.uuidString }
             .map {
-                "\($0.id.uuidString)|\($0.number ?? 0)|\($0.name ?? "")|\($0.isMe)|\($0.memberId ?? "")|\($0.mergedInto?.uuidString ?? "")"
+                "\($0.id.uuidString)|\($0.number ?? 0)|\($0.name ?? "")|\($0.isMe)|\($0.memberId ?? "")|\($0.mergedInto?.uuidString ?? "")|\($0.discarded)"
             }
             .joined(separator: ",") + "#" + (ownerMemberId ?? "")
     }

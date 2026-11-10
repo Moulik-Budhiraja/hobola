@@ -18,6 +18,12 @@ struct SpeakerProfile: Codable, Identifiable, Hashable {
     var mergedInto: UUID?
     /// The notes server account this voice belongs to, once linked.
     var memberId: String?
+    /// Set when the owner discarded this voice: music, a film, a stranger.
+    /// The profile stays, so the voice keeps matching it instead of coming
+    /// back as someone new, but it's shown nowhere and its lines have no speaker.
+    var isDiscarded: Bool? = nil
+
+    var discarded: Bool { isDiscarded == true }
 
     var isProvisional: Bool { number == nil }
 
@@ -115,7 +121,7 @@ actor SpeakerRegistry {
         }
         // Drop provisional voices nobody has heard in a while, e.g. strangers in a café.
         let cutoff = Date().addingTimeInterval(-Self.provisionalLifetime)
-        profiles = profiles.filter { !($1.isProvisional && $1.mergedInto == nil && $1.lastSeen < cutoff) }
+        profiles = profiles.filter { !($1.isProvisional && $1.mergedInto == nil && $1.lastSeen < cutoff && !$1.discarded) }
     }
 
     func setOnChange(_ handler: @escaping @Sendable ([SpeakerProfile]) -> Void) {
@@ -194,7 +200,7 @@ actor SpeakerRegistry {
             .filter { $0.mergedInto == nil && !$0.centroid.isEmpty }
             .map { (profile: $0, distance: SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
             .filter { $0.distance < Self.matchThreshold }
-        let known = candidates.filter { !$0.profile.isProvisional }
+        let known = candidates.filter { !$0.profile.isProvisional && !$0.profile.discarded }
         return (known.isEmpty ? candidates : known)
             .min { $0.distance < $1.distance }
             .map { ($0.profile.id, $0.distance) }
@@ -307,7 +313,7 @@ actor SpeakerRegistry {
             let redirected = Set(profiles.values.compactMap(\.mergedInto))
             let unused = profiles.values.filter {
                 $0.mergedInto == nil && stats[$0.id] == nil && $0.name == nil && !$0.isMe && $0.memberId == nil
-                    && !redirected.contains($0.id)
+                    && !redirected.contains($0.id) && !$0.discarded
             }
             for profile in unused {
                 if profile.isProvisional {
@@ -367,7 +373,7 @@ actor SpeakerRegistry {
     }
 
     private func promoteIfReady(_ id: UUID) {
-        guard let profile = profiles[id], profile.isProvisional,
+        guard let profile = profiles[id], profile.isProvisional, !profile.discarded,
             profile.speechSeconds >= Self.promotionSeconds || profile.name != nil || profile.isMe
         else { return }
         profiles[id]?.number = nextNumber
@@ -434,6 +440,14 @@ actor SpeakerRegistry {
             for key in profiles.keys { profiles[key]?.isMe = false }
         }
         profiles[id]?.isMe = isMe
+        promoteIfReady(id)
+        save()
+    }
+
+    /// Hides a voice that isn't someone worth knowing, or brings it back.
+    func setDiscarded(_ id: UUID, _ discarded: Bool) {
+        profiles[id]?.isDiscarded = discarded ? true : nil
+        if discarded { profiles[id]?.isMe = false }
         promoteIfReady(id)
         save()
     }
