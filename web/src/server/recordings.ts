@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -116,7 +117,9 @@ export async function saveUpload(
   if (existing?.claimedAt) return { id: input.id };
 
   await mkdir(holdingDir(), { recursive: true });
-  const partial = `${fileOf(input.id)}.part`;
+  // A phone that gave up on an upload starts it again, and the two can
+  // overlap here, so each writes its own file.
+  const partial = `${fileOf(input.id)}.${randomUUID()}.part`;
   let bytes = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, done) {

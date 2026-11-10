@@ -1,10 +1,15 @@
 import Foundation
+import Network
 import Observation
+import UIKit
+import os
 
-/// What the iPhone recorded, on its way to the home Mac. Each file uploads to
-/// the server's holding zone in the background, even after the app is closed.
-/// The phone deletes each file as soon as the server has it, and the server
-/// deletes its copy once the Mac has transcribed it.
+/// What the iPhone recorded, on its way to the home Mac. Each file goes to
+/// the server's holding zone as soon as it's finished, without the app being
+/// opened: the app sends it while it's still running, which it is while
+/// recording and for half a minute after. The phone deletes each file as soon
+/// as the server has it, and the server deletes its copy once the Mac has
+/// transcribed it.
 @MainActor
 @Observable
 final class Recordings {
@@ -48,16 +53,35 @@ final class Recordings {
     }
 
     private(set) var clips: [Clip] = []
-    /// Clips uploading right now.
+    /// Clips going up right now.
     private(set) var uploading: Set<UUID> = []
     /// The Mac that transcribes them, as of the last check. Nil when there's none.
     private(set) var homeMac: HomeMac?
     private(set) var hasChecked = false
 
     @ObservationIgnored weak var account: Account?
-    @ObservationIgnored private lazy var uploads = Uploads { [weak self] id, status in
-        Task { @MainActor in self?.finished(id, status: status) }
-    }
+    /// Whether something else keeps the app running, such as recording.
+    @ObservationIgnored var staysAwake: () -> Bool = { false }
+    /// Called when a clip is added or sent, or sending starts or stops.
+    @ObservationIgnored var onChange: (() -> Void)?
+    /// Waited for before iOS is told the app can be suspended.
+    @ObservationIgnored var beforeSleep: (() async -> Void)?
+
+    @ObservationIgnored private let uploads = Uploads()
+    /// The uploads under way, by clip.
+    @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Tried and failed since there was last a reason to try, so they
+    /// aren't tried over and over.
+    @ObservationIgnored private var failed: Set<UUID> = []
+    /// Whether the app is sending clips itself right now.
+    @ObservationIgnored private(set) var isSending = false
+    private static let atOnce = 3
+    /// Keeps the app running while clips go up.
+    @ObservationIgnored private var awake = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private let network = NWPathMonitor()
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    private static let log = Logger(subsystem: "dev.moulik.hobola.ios", category: "uploads")
 
     nonisolated static let folderURL: URL = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -83,7 +107,30 @@ final class Recordings {
         {
             clips = saved
         }
+        // Connected at launch, so iOS can hand over uploads it finished
+        // while the app wasn't running.
+        uploads.connect(
+            onFinish: { [weak self] id, status in
+                Task { @MainActor in self?.finished(id, status: status, sentHere: false) }
+            },
+            beforeSleep: { [weak self] in await self?.beforeSleep?() })
+        // Reports the network once at launch and whenever it changes, which
+        // sends what's left from last time and what failed without one.
+        network.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.uploadWaiting() }
+        }
+        network.start(queue: .global(qos: .utility))
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                // One more try, and what fails is left with iOS.
+                MainActor.assumeIsolated { self?.uploadWaiting() }
+            })
     }
+
+    var hasUnsent: Bool { clips.contains { !$0.uploaded } }
 
     /// Sessions newest first.
     var sessions: [Session] {
@@ -109,6 +156,7 @@ final class Recordings {
         clips.append(Clip(id: id, sessionId: sessionId, startedAt: startedAt, duration: duration, source: source))
         save()
         uploadWaiting()
+        onChange?()
     }
 
     /// Deletes a recording here and on the server, before the Mac has it or after.
@@ -117,49 +165,168 @@ final class Recordings {
         clips.removeAll { ids.contains($0.id) }
         save()
         for clip in session.clips {
+            stop(clip.id)
             uploads.cancel(clip.id)
             try? FileManager.default.removeItem(at: Self.fileURL(for: clip.id))
         }
-        guard let server = account?.server else { return }
-        Task {
-            for clip in session.clips where clip.server != .done {
-                _ = try? await server.send(
-                    "DELETE", "/api/recordings/\(clip.serverId)", body: nil as NotesServer.Empty?,
-                    as: NotesServer.Empty.self)
-            }
-        }
+        if isSending { advance() }
+        forget(session.clips.filter { $0.server != .done }.map(\.serverId))
+        onChange?()
     }
 
     // MARK: Uploading
 
-    /// Starts uploads for every clip that hasn't gone up and isn't going now.
+    /// Sends every clip that hasn't gone up, from the app itself, which
+    /// starts at once. Called whenever the app is running and there may be
+    /// something to send: a clip finishing, recording stopping, the network
+    /// coming back, the app opening.
     func uploadWaiting() {
-        guard let token = ServerToken.load() else { return }
-        uploads.inFlight { [weak self] ids in
-            Task { @MainActor in
-                guard let self else { return }
-                self.uploading = ids
-                for clip in self.clips where !clip.uploaded && !ids.contains(clip.id) {
-                    self.uploads.start(clip, file: Self.fileURL(for: clip.id), token: token)
-                    self.uploading.insert(clip.id)
-                }
+        failed = []
+        advance()
+    }
+
+    /// Starts as many uploads as there's room for, oldest first, and notices
+    /// when the last one ends.
+    private func advance() {
+        if let token = ServerToken.load() {
+            for clip in clips where !clip.uploaded && tasks[clip.id] == nil && !failed.contains(clip.id) {
+                guard tasks.count < Self.atOnce else { break }
+                start(clip, token: token)
             }
+        }
+        if !tasks.isEmpty {
+            stayAwake()
+            if !isSending {
+                isSending = true
+                onChange?()
+            }
+        } else if isSending {
+            isSending = false
+            settled()
         }
     }
 
-    private func finished(_ id: UUID, status: Int?) {
+    private func start(_ clip: Clip, token: String) {
+        let id = clip.id
+        uploading.insert(id)
+        tasks[id] = Task { [weak self, uploads] in
+            // One left with iOS last time starts when iOS likes, so it comes back.
+            await uploads.takeBack(id)
+            let status = await uploads.send(clip, file: Self.fileURL(for: id), token: token)
+            guard let self else { return }
+            let succeeded = status.map { (200..<300).contains($0) } == true
+            // Stopped part way, to be left with iOS or because it was deleted.
+            // One that got there all the same still counts.
+            if Task.isCancelled {
+                if succeeded { self.finished(id, status: status, sentHere: true) }
+                return
+            }
+            self.tasks[id] = nil
+            self.uploading.remove(id)
+            self.finished(id, status: status, sentHere: true)
+            self.advance()
+        }
+    }
+
+    private func stop(_ id: UUID) {
+        tasks.removeValue(forKey: id)?.cancel()
         uploading.remove(id)
-        guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
-        if status.map({ (200..<300).contains($0) }) == true {
+    }
+
+    private func finished(_ id: UUID, status: Int?, sentHere: Bool) {
+        let succeeded = status.map { (200..<300).contains($0) } == true
+        guard let index = clips.firstIndex(where: { $0.id == id }) else {
+            // Deleted while it was going up, so it goes from the server too.
+            if succeeded { forget([id.uuidString.lowercased()]) }
+            return
+        }
+        if succeeded {
             clips[index].uploaded = true
             clips[index].server = clips[index].server ?? .waiting
             save()
             // The server only answers once the file is saved there.
             try? FileManager.default.removeItem(at: Self.fileURL(for: id))
-        } else if status == 401 {
-            account?.signedOut()
+            Self.log.info("Uploaded \(id, privacy: .public)\(sentHere ? "" : " by iOS", privacy: .public)")
+            if !sentHere {
+                // The app may be sending it too, which needn't carry on.
+                stop(id)
+                if isSending { advance() } else { onChange?() }
+            }
+            return
         }
-        // Anything else is tried again on the next check.
+        if sentHere {
+            // Not again until there's a reason to think it would work.
+            failed.insert(id)
+            Self.log.error("Upload of \(id, privacy: .public) failed: \(status ?? 0)")
+        }
+        if status == 401 { account?.signedOut() }
+    }
+
+    /// The uploads ended. What's left failed, mostly for want of a network.
+    private func settled() {
+        // Out of sight and not recording, the app is about to be suspended,
+        // so iOS keeps trying the rest without it.
+        if hasUnsent, !staysAwake(), UIApplication.shared.applicationState == .background {
+            leaveWithSystem()
+        }
+        onChange?()
+        letSleep()
+    }
+
+    // MARK: Staying awake
+
+    /// iOS suspends the app a few seconds after recording stops or the app
+    /// leaves the screen. This asks for the half minute it allows instead,
+    /// which is enough for the last clip.
+    private func stayAwake() {
+        guard awake == .invalid else { return }
+        awake = UIApplication.shared.beginBackgroundTask(withName: "Uploading recordings") { [weak self] in
+            MainActor.assumeIsolated { self?.outOfTime() }
+        }
+    }
+
+    private func outOfTime() {
+        // While recording the app keeps running anyway, and so do the uploads.
+        if !staysAwake(), isSending {
+            Self.log.info("Out of time, leaving uploads with iOS")
+            tasks.values.forEach { $0.cancel() }
+            tasks = [:]
+            uploading = []
+            isSending = false
+            leaveWithSystem()
+            onChange?()
+        }
+        letSleep()
+    }
+
+    private func letSleep() {
+        guard awake != .invalid else { return }
+        let task = awake
+        awake = .invalid
+        Task {
+            await beforeSleep?()
+            UIApplication.shared.endBackgroundTask(task)
+        }
+    }
+
+    /// Hands what hasn't gone up to iOS, which sends it without the app,
+    /// though only when it chooses to.
+    private func leaveWithSystem() {
+        guard let token = ServerToken.load() else { return }
+        for clip in clips where !clip.uploaded {
+            uploads.leave(clip, file: Self.fileURL(for: clip.id), token: token)
+        }
+    }
+
+    /// Deletes recordings from the server.
+    private func forget(_ serverIds: [String]) {
+        guard let server = account?.server, !serverIds.isEmpty else { return }
+        Task {
+            for id in serverIds {
+                _ = try? await server.send(
+                    "DELETE", "/api/recordings/\(id)", body: nil as NotesServer.Empty?, as: NotesServer.Empty.self)
+            }
+        }
     }
 
     // MARK: Checking
@@ -202,27 +369,33 @@ final class Recordings {
         clips.removeAll { $0.server == .done && $0.startedAt < weekAgo }
         save()
     }
-
-    func removeAll() {
-        for clip in clips {
-            uploads.cancel(clip.id)
-            try? FileManager.default.removeItem(at: Self.fileURL(for: clip.id))
-        }
-        clips = []
-        save()
-    }
 }
 
-/// A background URLSession, so uploads carry on after the app is suspended.
-/// The clip ID rides along as the task's description.
+/// The two ways a clip goes up. While the app is running it sends the clip
+/// itself, which starts at once. When iOS is about to suspend the app, what's
+/// left goes to a background URLSession, which carries on without the app but
+/// starts when iOS chooses: it treats every transfer begun out of sight as
+/// one that can wait, often until the app is next opened.
 final class Uploads: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let identifier = "dev.moulik.hobola.ios.uploads"
 
-    private let onFinish: @Sendable (UUID, Int?) -> Void
     /// Set by the app delegate when iOS wakes the app for finished uploads.
     nonisolated(unsafe) static var backgroundCompletion: (() -> Void)?
 
-    private lazy var session: URLSession = {
+    /// Called for the uploads left with iOS: the clip, and the status the server gave.
+    private var onFinish: (@Sendable (UUID, Int?) -> Void)?
+    /// Waited for before iOS is told its finished uploads have been dealt with.
+    private var beforeSleep: (@MainActor @Sendable () async -> Void)?
+
+    private let direct: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        // A stalled upload gives up, so it's tried again rather than waited on.
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 10 * 60
+        return URLSession(configuration: configuration)
+    }()
+
+    private lazy var system: URLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: Self.identifier)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
@@ -230,13 +403,17 @@ final class Uploads: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
 
-    init(onFinish: @escaping @Sendable (UUID, Int?) -> Void) {
+    /// Joins the uploads iOS has, which is when it reports the ones that finished.
+    func connect(
+        onFinish: @escaping @Sendable (UUID, Int?) -> Void,
+        beforeSleep: @escaping @MainActor @Sendable () async -> Void
+    ) {
         self.onFinish = onFinish
-        super.init()
-        _ = session
+        self.beforeSleep = beforeSleep
+        _ = system
     }
 
-    func start(_ clip: Recordings.Clip, file: URL, token: String) {
+    private func request(for clip: Recordings.Clip, token: String) -> URLRequest {
         var components = URLComponents(
             url: NotesServer.url("/api/recordings/\(clip.serverId)"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
@@ -247,34 +424,47 @@ final class Uploads: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         request.httpMethod = "PUT"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        let task = session.uploadTask(with: request, fromFile: file)
+        return request
+    }
+
+    /// Sends a clip now. Returns the server's status, or nil if it didn't get there.
+    func send(_ clip: Recordings.Clip, file: URL, token: String) async -> Int? {
+        do {
+            let (_, response) = try await direct.upload(for: request(for: clip, token: token), fromFile: file)
+            return (response as? HTTPURLResponse)?.statusCode
+        } catch {
+            return nil
+        }
+    }
+
+    /// Leaves a clip for iOS to send.
+    func leave(_ clip: Recordings.Clip, file: URL, token: String) {
+        let task = system.uploadTask(with: request(for: clip, token: token), fromFile: file)
         task.taskDescription = clip.id.uuidString
         task.resume()
     }
 
-    func cancel(_ id: UUID) {
-        session.getAllTasks { tasks in
-            tasks.filter { $0.taskDescription == id.uuidString }.forEach { $0.cancel() }
-        }
+    /// Stops the upload of a clip left with iOS, for the app to send itself.
+    func takeBack(_ id: UUID) async {
+        await system.allTasks.filter { $0.taskDescription == id.uuidString }.forEach { $0.cancel() }
     }
 
-    /// The clips uploading now.
-    func inFlight(_ handler: @escaping @Sendable (Set<UUID>) -> Void) {
-        session.getAllTasks { tasks in
-            handler(Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap {
-                $0.taskDescription.flatMap(UUID.init(uuidString:))
-            }))
+    func cancel(_ id: UUID) {
+        system.getAllTasks { tasks in
+            tasks.filter { $0.taskDescription == id.uuidString }.forEach { $0.cancel() }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
         let status = error == nil ? (task.response as? HTTPURLResponse)?.statusCode : nil
-        onFinish(id, status)
+        onFinish?(id, status)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async {
+        // After the main actor has dealt with the uploads reported just before this.
+        Task { @MainActor in
+            await beforeSleep?()
             Self.backgroundCompletion?()
             Self.backgroundCompletion = nil
         }

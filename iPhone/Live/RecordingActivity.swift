@@ -9,6 +9,17 @@ struct RecordingActivity: ActivityAttributes {
         var startedAt: Date
         /// Why nothing is being kept right now, such as "Mac nearby". Nil while recording.
         var paused: String?
+        /// When recording stopped. From then the activity shows the upload,
+        /// and goes once everything is up.
+        var stoppedAt: Date?
+        /// After stopping: the app ran out of time, and iOS sends the rest
+        /// when it chooses, or when the app is opened.
+        var isWaiting = false
+
+        var title: String {
+            if stoppedAt != nil { return isWaiting ? "Waiting to upload" : "Uploading" }
+            return paused ?? "Recording"
+        }
     }
 }
 

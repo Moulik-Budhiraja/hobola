@@ -53,9 +53,25 @@ final class Recorder {
 
     init(recordings: Recordings) {
         self.recordings = recordings
-        speech = SpeechRecorder(folder: Recordings.folderURL)
+        var tuning = SpeechRecorder.Tuning()
+        #if DEBUG
+            // `HOBOLA_KEEP_QUIET` keeps silence too, so a recording in the
+            // simulator makes a clip without anyone talking.
+            if ProcessInfo.processInfo.environment["HOBOLA_KEEP_QUIET"] != nil {
+                tuning.margin = -100
+                tuning.minimumLevel = -200
+            }
+        #endif
+        speech = SpeechRecorder(folder: Recordings.folderURL, tuning: tuning)
         speech.onClip = { [weak self] clip in
-            Task { @MainActor in self?.finished(clip) }
+            // Stopping finishes the last clip on the main thread. It's handed
+            // over before stop returns, because iOS can suspend the app
+            // straight after, and then it wouldn't go up until the app opened.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.finished(clip) }
+            } else {
+                Task { @MainActor in self?.finished(clip) }
+            }
         }
         speech.onLevel = { [weak self] level in
             Task { @MainActor in self?.level = level }
@@ -121,6 +137,9 @@ final class Recorder {
         startedAt = nil
         sessionId = nil
         level = 0
+        // Sends the last clip and any that failed earlier, and keeps the app
+        // running until they're up.
+        recordings.uploadWaiting()
         onChange?()
     }
 
