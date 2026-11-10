@@ -1,5 +1,6 @@
 import AVFoundation
 import Accelerate
+import os
 
 /// Listens to the microphone all the time but keeps only the stretches where
 /// someone is talking, as 16 kHz AAC files. Most of a day is quiet, so most of
@@ -73,6 +74,9 @@ final class SpeechRecorder: @unchecked Sendable {
     private var lastEnd: Date?
     private var missedTotal: TimeInterval = 0
 
+    private static let log = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "dev.moulik.hobola", category: "speech")
+
     private final class Writer {
         let id: UUID
         let url: URL
@@ -80,6 +84,14 @@ final class SpeechRecorder: @unchecked Sendable {
         let file: AVAudioFile
         var converter: AVAudioConverter?
         var frames: AVAudioFramePosition = 0
+        /// Audio that couldn't be kept is logged once a clip, not once a buffer.
+        private var hasFailed = false
+
+        private func failed(_ reason: String) {
+            guard !hasFailed else { return }
+            hasFailed = true
+            SpeechRecorder.log.error("Losing audio in \(self.id, privacy: .public): \(reason, privacy: .public)")
+        }
 
         init(id: UUID, url: URL, startedAt: Date, bitRate: Int) throws {
             self.id = id
@@ -103,10 +115,12 @@ final class SpeechRecorder: @unchecked Sendable {
             if converter?.inputFormat != buffer.format {
                 converter = AVAudioConverter(from: buffer.format, to: target)
             }
-            guard let converter else { return }
+            guard let converter else { return failed("no converter from \(buffer.format)") }
             let ratio = target.sampleRate / buffer.format.sampleRate
             let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
-            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
+                return failed("no buffer")
+            }
             var consumed = false
             var error: NSError?
             let status = converter.convert(to: output, error: &error) { _, outStatus in
@@ -118,11 +132,15 @@ final class SpeechRecorder: @unchecked Sendable {
                 outStatus.pointee = .haveData
                 return buffer
             }
-            guard status != .error, output.frameLength > 0 else { return }
+            if status == .error { return failed("converting: \(error?.localizedDescription ?? "unknown")") }
+            guard output.frameLength > 0 else { return }
             do {
                 try file.write(from: output)
                 frames += AVAudioFramePosition(output.frameLength)
-            } catch {}
+            } catch {
+                // A full disk, mostly.
+                failed("writing: \(error.localizedDescription)")
+            }
         }
     }
 

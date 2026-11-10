@@ -33,8 +33,14 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     /// One wake-up, when the oldest waiting clip is due, rather than checking often.
     @ObservationIgnored private var deadline: Task<Void, Never>?
 
+    /// Tries again after a transfer fails: the wait doubles each time up to
+    /// the batch age, and starts over once one gets through.
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var retryWait = PhoneLink.firstRetry
+
     private static let batchTalking: TimeInterval = 30 * 60
     private static let batchAge: TimeInterval = 40 * 60
+    private static let firstRetry: TimeInterval = 5 * 60
 
     static let folderURL: URL = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -127,6 +133,21 @@ final class PhoneLink: NSObject, WCSessionDelegate {
         pending.removeAll { $0.id == id }
         save()
         try? FileManager.default.removeItem(at: Self.fileURL(for: id))
+        retryWait = Self.firstRetry
+    }
+
+    /// A transfer failed. The clip is still waiting, but its batch has gone
+    /// and nothing else would send it until another clip came along.
+    private func failed() {
+        guard retry == nil else { return }
+        let wait = retryWait
+        retryWait = min(retryWait * 2, Self.batchAge)
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            self?.retry = nil
+            self?.sendIfDue(force: true)
+        }
     }
 
     private func apply(_ context: [String: Any]) {
@@ -150,8 +171,11 @@ final class PhoneLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        guard error == nil,
-            let id = (fileTransfer.file.metadata?[WatchProtocol.clipId] as? String).flatMap(UUID.init(uuidString:))
+        guard error == nil else {
+            Task { @MainActor in self.failed() }
+            return
+        }
+        guard let id = (fileTransfer.file.metadata?[WatchProtocol.clipId] as? String).flatMap(UUID.init(uuidString:))
         else { return }
         Task { @MainActor in self.sent(id) }
     }
