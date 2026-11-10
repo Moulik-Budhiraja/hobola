@@ -164,3 +164,59 @@ extension NotePayload {
             durationSeconds: Int(thread.duration.rounded()), transcript: transcript, people: people)
     }
 }
+
+/// A fingerprint of everything a note's payload is built from, which costs
+/// far less than building the payload: no dates are formatted and no JSON is
+/// written. Two equal stamps mean the payload would come out the same.
+@MainActor
+struct SyncStamp {
+    /// What every note depends on: who each speaker is now, and the owner.
+    private let people: String
+    private let model: AppModel
+    private let publishedIds: [Int: String]
+
+    init(model: AppModel, publishedIds: [Int: String], ownerMemberId: String?) {
+        self.model = model
+        self.publishedIds = publishedIds
+        people = model.speakers.values
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+            .map {
+                "\($0.id.uuidString)|\($0.number ?? 0)|\($0.name ?? "")|\($0.isMe)|\($0.memberId ?? "")|\($0.mergedInto?.uuidString ?? "")"
+            }
+            .joined(separator: ",") + "#" + (ownerMemberId ?? "")
+    }
+
+    func stamp(_ thread: Library.Thread) -> String {
+        var hasher = SHA256()
+        func add(_ text: String) {
+            hasher.update(data: Data(text.utf8))
+            hasher.update(data: Data([0]))
+        }
+        add(people)
+        add(thread.title)
+        let body = thread.parts.last?.note?.body ?? ""
+        add(body)
+        // Notes it links to are written out by title and published ID.
+        for id in Self.linkedTopics(in: body) {
+            let threadId = model.library.threadIdByTopic[id] ?? id
+            add("\(id)|\(model.notes[id]?.title ?? "")|\(publishedIds[threadId] ?? "")")
+        }
+        for conversation in thread.conversations {
+            add("\(conversation.start.timeIntervalSinceReferenceDate)|\(conversation.end.timeIntervalSinceReferenceDate)")
+            for line in conversation.lines {
+                add(line.speaker?.id.uuidString ?? "")
+                add(line.text)
+                add("\(line.start.timeIntervalSinceReferenceDate)\(line.isAside ? "a" : "")")
+            }
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The topic IDs in a body's `[[T42]]` links.
+    static func linkedTopics(in body: String) -> [Int] {
+        guard body.contains("[[T") else { return [] }
+        return body.components(separatedBy: "[[T").dropFirst().compactMap { rest in
+            Int(rest.prefix { $0.isNumber })
+        }
+    }
+}

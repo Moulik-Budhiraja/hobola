@@ -23,7 +23,15 @@ final class AppModel {
         case screenLocked
     }
 
-    private(set) var status: Status = .loadingModels(progress: nil) { didSet { libraryCache = nil } }
+    private(set) var status: Status = .loadingModels(progress: nil) {
+        didSet {
+            // Speech starting and stopping changes the status many times a
+            // minute. The library only cares whether Hobola is listening.
+            let listening = status == .listening || status == .hearingSpeech
+            if listening != isListening { isListening = listening }
+        }
+    }
+    private(set) var isListening = false { didSet { libraryCache = nil } }
     /// Every saved utterance, oldest first.
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
@@ -146,9 +154,8 @@ final class AppModel {
     /// something it depends on changes.
     var library: Library {
         // Reading these makes views that use the library update when they change.
-        _ = (status, segments, speakers, topics, notes, speakerFlags, topicAssignments, dismissedReviews, minute)
+        _ = (isListening, segments, speakers, topics, notes, speakerFlags, topicAssignments, dismissedReviews, minute)
         if let libraryCache { return libraryCache }
-        let isListening = status == .listening || status == .hearingSpeech
         let library = Library(
             segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
             flags: speakerFlags, dismissed: dismissedReviews, isListening: isListening, now: Date(),
@@ -252,6 +259,13 @@ final class AppModel {
         }
         segments = all.sorted { $0.start < $1.start }
         await reloadNotes()
+        speakers = SpeakerDirectory.load().profiles
+        #if DEBUG
+            if DebugRun.isOffline {
+                status = .paused
+                return
+            }
+        #endif
         sharing.start()
 
         guard await AVCaptureDevice.requestAccess(for: .audio) else {

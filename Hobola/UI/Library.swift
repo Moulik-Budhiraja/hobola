@@ -122,9 +122,12 @@ struct Library {
     /// Speech heard today, in seconds.
     var todaySeconds: TimeInterval = 0
 
+    /// Where each thread is in `threads`.
+    private var positions: [Int: Int] = [:]
+
     var live: Thread? { threads.first(where: \.isLive) }
 
-    func thread(_ id: Int) -> Thread? { threads.first { $0.id == id } }
+    func thread(_ id: Int) -> Thread? { positions[id].map { threads[$0] } }
 
     static func reviewKey(_ flag: SpeakerFlag) -> String {
         "\(flag.topicId)-\(flag.segmentId.uuidString)"
@@ -233,6 +236,7 @@ struct Library {
                     isLive: isLive))
         }
         threads.sort { $0.lastTalked > $1.lastTalked }
+        for (position, thread) in threads.enumerated() { positions[thread.id] = position }
 
         // People.
         for thread in threads {
@@ -262,9 +266,7 @@ struct Library {
 
         // Reviews.
         for flag in flags where !dismissed.contains(Self.reviewKey(flag)) {
-            guard let threadId = threadIdByTopic[flag.topicId], let thread = threads.first(where: { $0.id == threadId }) else {
-                continue
-            }
+            guard let threadId = threadIdByTopic[flag.topicId], let thread = thread(threadId) else { continue }
             let flagged = thread.lines.filter { $0.segmentId == flag.segmentId }
             guard !flagged.isEmpty else { continue }
             reviews.append(Review(flag: flag, threadId: threadId, lines: flagged))

@@ -21,6 +21,12 @@ struct SpeakerProfile: Codable, Identifiable, Hashable {
 
     var isProvisional: Bool { number == nil }
 
+    /// Only the ID is hashed. Hashing the 256 numbers of the voice signature
+    /// for every transcript line a speaker has made the app slow.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+
     var displayName: String {
         if let name, !name.isEmpty { return name }
         if isMe { return "Me" }

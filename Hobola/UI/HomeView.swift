@@ -91,21 +91,24 @@ struct NoteList: View {
 
     var body: some View {
         let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastStarted) }
-        VStack(alignment: .leading, spacing: 24) {
+        let newest = days.keys.max()
+        // Lazy, and one flat list, so only the rows on screen are built.
+        // Building a row for every note took a third of a second each time
+        // a page with this list opened or closed.
+        LazyVStack(alignment: .leading, spacing: 4) {
             if threads.isEmpty {
                 Text("No notes yet")
                     .font(Theme.body)
                     .foregroundStyle(.secondary)
             }
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Format.day(day))
-                        .font(Theme.headline)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 4)
-                    ForEach((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted }) { thread in
-                        NoteRow(thread: thread, excluding: excluding)
-                    }
+                Text(Format.day(day))
+                    .font(Theme.headline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, day == newest ? 0 : 20)
+                    .padding(.bottom, 4)
+                ForEach((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted }) { thread in
+                    NoteRow(thread: thread, excluding: excluding)
                 }
             }
         }

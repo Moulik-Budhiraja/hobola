@@ -88,6 +88,8 @@ enum Route: Hashable {
     case sharedNote(String)
     /// Who is in a space.
     case spaceMembers(String)
+    /// The search a result was opened from. Only ever under another page.
+    case search
 
     /// Where a back link goes when there's nothing to go back to.
     var parent: Route {
@@ -101,8 +103,19 @@ enum Route: Hashable {
 @MainActor
 @Observable
 final class Navigation {
+    /// One line of a transcript, for opening a note at what a search found.
+    struct LineFocus: Hashable {
+        let segmentId: UUID
+        let turnIndex: Int
+    }
+
     private(set) var path: [Route] = [.home]
     var query = ""
+    /// The transcript line the note on screen was opened at.
+    private(set) var focus: LineFocus?
+
+    /// The search to go back to after opening one of its results.
+    private var savedQuery = ""
 
     var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
@@ -111,18 +124,31 @@ final class Navigation {
     func select(_ route: Route) {
         path = [route]
         query = ""
+        focus = nil
     }
 
-    func push(_ route: Route) {
+    /// Opens a page. From search results, Back returns to the search.
+    func push(_ route: Route, focus: LineFocus? = nil) {
+        if !query.isEmpty {
+            savedQuery = query
+            if path.last != .search { path.append(.search) }
+        }
         if path.last != route { path.append(route) }
+        self.focus = focus
         query = ""
     }
 
     func back() {
+        focus = nil
         if path.count > 1 {
             path.removeLast()
         } else {
             path = [current.parent]
+        }
+        if path.last == .search {
+            path.removeLast()
+            if path.isEmpty { path = [.home] }
+            query = savedQuery
         }
     }
 }
@@ -162,6 +188,45 @@ struct MainView: View {
                 case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
                 }
+            }
+            .task {
+                guard DebugRun.isTour else { return }
+                // Waits for the saved data to load.
+                while model.segments.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .seconds(2))
+                let threads = model.library.threads
+                let started = Date()
+                let stamps = SyncStamp(model: model, publishedIds: [:], ownerMemberId: nil)
+                for thread in threads { _ = stamps.stamp(thread) }
+                DebugRun.log("sync stamps: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                let longest = threads.max { $0.lines.count < $1.lines.count }
+                var stops: [(String, Route)] = [("home", .home), ("my notes", .space), ("people", .people)]
+                if let first = threads.first { stops.append(("note \(first.lines.count) lines", .note(first.id))) }
+                stops.append(("home again", .home))
+                if let longest { stops.append(("note \(longest.lines.count) lines", .note(longest.id))) }
+                if let person = model.activeSpeakers.first { stops.append(("person", .person(person.id))) }
+                stops.append(("review", .review))
+                if let space = model.sharing.me?.spaces.first { stops.append(("space", .sharedSpace(space.id, folder: nil))) }
+                stops.append(("home last", .home))
+                for (name, route) in stops {
+                    DebugRun.step = name
+                    let started = Date()
+                    navigation.select(route)
+                    // The next turn of the run loop comes after the page has been drawn.
+                    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    DebugRun.log("\(name): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                DebugRun.step = "search"
+                for query in ["d", "de", "dec", "deck"] {
+                    let started = Date()
+                    navigation.query = query
+                    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    DebugRun.log("search \(query): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
+                }
+                NSApp.terminate(nil)
             }
         #endif
         .environment(\.openURL, OpenURLAction { url in
@@ -216,6 +281,8 @@ struct MainView: View {
             case .spaceMembers(let id):
                 MembersView(model: model, spaceId: id)
                     .id(id)
+            case .search:
+                HomeView(model: model, library: library)
             }
         }
     }
@@ -630,6 +697,7 @@ extension Navigation {
                 ?? "Space"
         case .sharedNote: "Note"
         case .spaceMembers: "Members"
+        case .search: "Search"
         }
     }
 }

@@ -15,6 +15,9 @@ final class Sharing {
         var spaceId: String?
         var folderId: String?
         var contentHash: String
+        /// `SyncStamp` of the note as it was sent. While it matches, the note
+        /// hasn't changed and isn't built again to check.
+        var stamp: String? = nil
     }
 
     enum LinkAccess: String, CaseIterable {
@@ -192,7 +195,8 @@ final class Sharing {
             }
             if ref.spaceId != entry.spaceId || ref.folderId != entry.folderId || ref.id != entry.id {
                 published[threadId] = Published(
-                    id: ref.id, spaceId: ref.spaceId, folderId: ref.folderId, contentHash: entry.contentHash)
+                    id: ref.id, spaceId: ref.spaceId, folderId: ref.folderId, contentHash: entry.contentHash,
+                    stamp: entry.stamp)
             }
         }
         save()
@@ -215,15 +219,31 @@ final class Sharing {
 
     /// Sends notes the server doesn't have yet and notes that changed here.
     /// Waits until speakers have loaded, or every line would go out as "Unknown".
+    ///
+    /// Building what's sent for every note took two seconds on the main
+    /// thread, every two minutes. So each note is first compared by a cheap
+    /// stamp of what it's built from, and only built when that changed.
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
+        let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+        var stamped = false
         for thread in model.library.threads
         where !thread.isUnsorted && (thread.parts.last?.note != nil || published[thread.id] != nil) {
             let entry = published[thread.id]
+            let stamp = stamps.stamp(thread)
+            if let entry, entry.stamp == stamp { continue }
             let payload = payload(thread, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
-            guard payload.contentHash != entry?.contentHash else { continue }
-            if (try? await send(payload, threadId: thread.id, server: server)) == nil { continue }
+            if payload.contentHash == entry?.contentHash {
+                published[thread.id]?.stamp = stamp
+                stamped = true
+            } else if (try? await send(payload, threadId: thread.id, server: server)) != nil {
+                published[thread.id]?.stamp = stamp
+                stamped = true
+            }
+            // Lets the app answer clicks between notes when many changed at once.
+            await Task.yield()
         }
+        if stamped { save() }
     }
 
     // MARK: - Publishing

@@ -23,6 +23,8 @@ enum Theme {
     static let rowSeparator = Color.primary.opacity(0.06)
     static let selection = Color.primary.opacity(0.07)
     static let fill = Color.primary.opacity(0.05)
+    /// Behind the words a search matched, and the line it opened.
+    static let highlight = Color.accentColor.opacity(0.18)
 
     static let windowBackground = dynamic(light: 0xFFFFFF, dark: 0x1E1E1E)
     static let sidebarBackground = dynamic(light: 0xF2F2F2, dark: 0x262626)
