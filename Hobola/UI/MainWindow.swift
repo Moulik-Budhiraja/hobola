@@ -184,7 +184,9 @@ struct MainView: View {
         .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
         // A search on screen follows what it searches: new and forgotten
         // lines, new notes, and notes shared or taken away.
-        .onChange(of: [model.segments.count, library.threads.count, model.notes.count, model.sharing.copiesVersion]) {
+        // The library's version goes up whenever it's rebuilt, which covers
+        // lines corrected or relabelled without any count changing.
+        .onChange(of: [model.libraryVersion, model.sharing.copiesVersion]) {
             if !navigation.query.isEmpty { search.update(navigation.query, model: model) }
         }
         #if DEBUG

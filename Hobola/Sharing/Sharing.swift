@@ -243,11 +243,6 @@ final class Sharing {
                 published[thread.id]?.stamp = stamp
                 stamped = true
             } else if (try? await send(payload, threadId: thread.id, server: server)) != nil {
-                if model.library.thread(thread.id) == nil {
-                    // Forgotten while it was being sent, so it comes down again.
-                    await unpublish([thread.id])
-                    continue
-                }
                 published[thread.id]?.stamp = stamp
                 stamped = true
             }
@@ -310,6 +305,12 @@ final class Sharing {
             id: created.id, spaceId: payload.spaceId, folderId: payload.folderId, contentHash: payload.contentHash)
         published[threadId] = entry
         save()
+        // Forgotten while it was being sent, such as a first Copy Link still
+        // on its way: it comes straight down again.
+        if let model, model.library.thread(threadId) == nil {
+            await unpublish([threadId])
+            throw CancellationError()
+        }
         return entry
     }
 
@@ -329,6 +330,8 @@ final class Sharing {
             try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
             lastError = nil
             await refreshCopies()
+        } catch is CancellationError {
+            // The note was forgotten while it moved, and is already taken down.
         } catch {
             published[thread.id] = previous
             if let previous { copies[previous.id] = previousCopy }

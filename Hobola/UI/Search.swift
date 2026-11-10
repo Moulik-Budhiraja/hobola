@@ -328,8 +328,10 @@ final class SearchModel {
             if let source { await engine.index(source) }
             let found = await engine.search(query)
             guard !Task.isCancelled else { return }
+            // The same search run again keeps the arrow keys where they were.
+            let isSame = found.query == self.results.query
             self.results = found
-            self.selection = 0
+            self.selection = isSame ? min(self.selection, max(self.rows.count - 1, 0)) : 0
         }
     }
 
