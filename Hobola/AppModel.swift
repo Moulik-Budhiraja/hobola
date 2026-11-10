@@ -401,6 +401,7 @@ final class AppModel {
             // Notes and briefs being written now read the lines before they went.
             await noteWriter.forgot()
             await forgetCallAudio(since: cutoff, at: now)
+            sharing.inbox.removeLeftovers()
             do {
                 try await store.removeSegments(ids, on: gone.map(\.start))
                 try await segmenter.topics.forget(ids)

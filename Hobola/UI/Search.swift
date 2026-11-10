@@ -60,7 +60,8 @@ struct SearchSource {
         }
         for topic in model.topics { titles[topic.id] = model.notes[topic.id]?.title ?? topic.title }
 
-        for thread in library.threads where !thread.isUnsorted {
+        // Speech not sorted into a note yet is searched too, as its own entry.
+        for thread in library.threads {
             let people = thread.people.compactMap { $0 }
             notes.append(
                 Note(
