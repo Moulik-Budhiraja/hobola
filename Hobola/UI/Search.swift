@@ -84,8 +84,10 @@ struct SearchSource {
         let mine = Set(model.sharing.published.values.map(\.id))
         for note in model.sharing.copies.values where !mine.contains(note.id) {
             let people = note.people.filter { $0.handle.hasPrefix("S") }
-            var body = note.body
-            for person in note.people { body = body.replacingOccurrences(of: "@\(person.handle)", with: person.name) }
+            // Whole handles in one pass, so @S1 never eats the start of @S10.
+            let body = note.body.replacing(#/@(S\d+|U-[0-9a-f]{4})/#) { match in
+                note.person(String(match.1))?.name ?? "someone"
+            }
             notes.append(
                 Note(
                     target: .shared(note.id), title: note.title, body: body, description: "",
@@ -290,7 +292,8 @@ final class SearchModel {
 
     @ObservationIgnored private let engine = SearchEngine()
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var indexedVersion = -1
+    /// What the index was built from: the library, the workspace's notes and the learned words.
+    @ObservationIgnored private var indexedKey = ""
 
     /// Everything Return and the arrow keys can reach, in the order shown.
     var rows: [(target: SearchTarget, focus: Navigation.LineFocus?)] {
@@ -317,9 +320,10 @@ final class SearchModel {
 
         // The index is rebuilt only after the library changed.
         let library = model.library
-        let version = model.libraryVersion
-        let source = version == indexedVersion ? nil : SearchSource(model: model, library: library)
-        indexedVersion = version
+        let learned = (try? Vocabulary.fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let key = "\(model.libraryVersion)|\(model.sharing.copiesVersion)|\(learned?.timeIntervalSince1970 ?? 0)"
+        let source = key == indexedKey ? nil : SearchSource(model: model, library: library)
+        indexedKey = key
         task = Task { [engine] in
             if let source { await engine.index(source) }
             let found = await engine.search(query)

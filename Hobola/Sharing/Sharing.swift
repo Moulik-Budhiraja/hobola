@@ -36,7 +36,9 @@ final class Sharing {
     private(set) var me: ServerMe?
     /// Every note this account can see on the server, by server ID, as kept
     /// in `WorkspaceCopy`.
-    private(set) var copies: [String: SharedNote] = [:]
+    private(set) var copies: [String: SharedNote] = [:] { didSet { copiesVersion += 1 } }
+    /// Goes up whenever the kept notes change, so search knows to index again.
+    private(set) var copiesVersion = 0
     private(set) var isSignedIn = ServerToken.load() != nil
     private(set) var isSigningIn = false
     /// Thread IDs to their published copies.

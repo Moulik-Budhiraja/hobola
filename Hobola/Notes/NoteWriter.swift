@@ -31,6 +31,13 @@ actor NoteWriter {
     private let codex = CodexRunner()
     private var isRunning = false
     private var failures: [Int: Date] = [:]
+    /// Goes up with every Forget, so a batch that began before it stops:
+    /// it read the transcript before the lines were deleted.
+    private var forgets = 0
+
+    func forgot() {
+        forgets += 1
+    }
 
     func writeDueNotes(now: Date = Date(), limit: Int = 20) async -> [Outcome] {
         guard !isRunning else { return [] }
@@ -49,9 +56,11 @@ actor NoteWriter {
 
         let segments = await loadSegments()
         var outcomes: [Outcome] = []
+        let forgetsBefore = forgets
         for topic in due.prefix(limit) {
+            guard forgets == forgetsBefore else { break }
             let outcome = await write(topic, topics: topics, segments: segments)
-            if case .failed = outcome { failures[topic.id] = now }
+            if case .failed = outcome, forgets == forgetsBefore { failures[topic.id] = now }
             outcomes.append(outcome)
         }
         pruneOldRuns()
@@ -119,7 +128,14 @@ actor NoteWriter {
             return .failed(topic: topic.id, folder: nil, reason: "\(error)")
         }
 
+        let forgetsBefore = forgets
         let result = await codex.run(prompt: prompt(topic: topic, lines: rows.count), in: folder, timeout: Self.runTimeout)
+        // Something was forgotten while this ran, and it may have read it.
+        // The topic is still due, so the next batch writes it from what's left.
+        guard forgets == forgetsBefore else {
+            try? FileManager.default.removeItem(at: folder)
+            return .failed(topic: topic.id, folder: nil, reason: "Forget ran while the note was being written.")
+        }
 
         let problems = NotesCLI.check(folder: folder, context: context)
         guard problems.isEmpty,

@@ -76,6 +76,10 @@ struct SwitchToggleStyle: ToggleStyle {
         HStack(spacing: 8) {
             configuration.label
             Spacer(minLength: 8)
+            // A button, so it takes keyboard focus and Space flips it.
+            Button {
+                configuration.isOn.toggle()
+            } label: {
             Capsule()
                 .fill(configuration.isOn ? AnyShapeStyle(Color.primary.opacity(0.85)) : AnyShapeStyle(Color.primary.opacity(0.15)))
                 .frame(width: 32, height: 18)
@@ -87,9 +91,9 @@ struct SwitchToggleStyle: ToggleStyle {
                 }
                 .animation(.easeOut(duration: 0.12), value: configuration.isOn)
                 .contentShape(Capsule())
-                .onTapGesture { if isEnabled { configuration.isOn.toggle() } }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityValue(configuration.isOn ? "On" : "Off")
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isOn ? "On" : "Off")
         }
     }
 }

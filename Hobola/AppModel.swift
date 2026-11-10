@@ -311,8 +311,17 @@ final class AppModel {
 
     /// What Forget last removed, shown in the menu bar for a few seconds.
     private(set) var forgotten: (seconds: TimeInterval, at: Date)?
-    /// Speech that began before this is dropped when its utterance finishes.
-    @ObservationIgnored private var forgetSpeechBefore = Date.distantPast
+    /// The stretches of time Forget covered. Speech from them that turns up
+    /// afterwards is dropped: the utterance being said, or one from an
+    /// iPhone recording still being transcribed.
+    @ObservationIgnored private var forgottenRanges: [ClosedRange<Date>] = []
+    /// Set while the utterance that was being said at Forget is still going,
+    /// so its words don't come back on screen as it's heard.
+    @ObservationIgnored private var hidesPartials = false
+
+    private func wasForgotten(_ utterance: Utterance) -> Bool {
+        forgottenRanges.contains { $0.overlaps(utterance.start...max(utterance.end, utterance.start)) }
+    }
 
     /// Deletes everything heard in the last `seconds`, for when someone asks
     /// to go off the record: the audio, the transcript lines, where they were
@@ -321,7 +330,8 @@ final class AppModel {
     func forget(last seconds: TimeInterval) {
         let now = Date()
         let cutoff = now.addingTimeInterval(-seconds)
-        forgetSpeechBefore = now
+        forgottenRanges.append(cutoff...now)
+        hidesPartials = status == .hearingSpeech
         partialText = nil
         let gone = segments.filter { $0.end > cutoff }
         let ids = Set(gone.map(\.id))
@@ -331,6 +341,8 @@ final class AppModel {
         segments.removeAll { ids.contains($0.id) }
         forgotten = (seconds, now)
         Task {
+            // Notes and briefs being written now read the lines before they went.
+            await noteWriter.forgot()
             do {
                 try await store.removeSegments(ids, on: gone.map(\.start))
                 try await segmenter.topics.forget(ids)
@@ -562,7 +574,7 @@ final class AppModel {
 
         var added = 0
         func keep(_ events: [TranscriberEvent]) async throws {
-            for case .utterance(let utterance) in events where !heardHere(utterance) {
+            for case .utterance(let utterance) in events where !heardHere(utterance) && !wasForgotten(utterance) {
                 let segment = try await store.save(utterance, recordingId: id)
                 let index = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
                 segments.insert(segment, at: index)
@@ -714,37 +726,53 @@ final class AppModel {
         }
     }
 
+    /// A note is written again when lines this recent turn out to be Hindi or
+    /// Chinese, such as when the models were still downloading as it was
+    /// written. Catching up on older recordings leaves their notes alone,
+    /// rather than rewriting weeks of notes at once.
+    private static let languageRewriteWindow: TimeInterval = 3 * 24 * 3600
+
     private func runLanguagePass(limit: Int = 20) async {
         // A line is left for a moment so the pass never races its saving.
         let settled = Date().addingTimeInterval(-20)
-        let due = segments.filter { $0.language == nil && $0.end < settled && LanguagePass.isSuspect($0) }.prefix(limit)
-        guard !due.isEmpty else { return }
-        // Speaker passes rewrite the same lines, so the two take turns.
+        func isDue(_ segment: TranscriptSegment) -> Bool {
+            segment.language == nil && segment.end < settled && LanguagePass.isSuspect(segment)
+        }
+        guard segments.contains(where: isDue) else { return }
+        // Speaker passes rewrite the same lines, so the two take turns. The
+        // lines are picked after the wait, as a speaker pass may change them.
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
 
+        var outcomes: [UUID: LanguagePass.Outcome] = [:]
+        for segment in segments.filter(isDue).prefix(limit) {
+            outcomes[segment.id] = await languagePass.check(store.audioURL(for: segment))
+        }
+
+        // Applied to each line as it is now: a speaker given by hand while
+        // the audio was being checked is kept.
         var changed: [TranscriptSegment] = []
-        for segment in due {
-            var updated = segment
-            switch await languagePass.check(store.audioURL(for: segment)) {
+        for segment in segments {
+            guard let outcome = outcomes[segment.id], segment.language == nil else { continue }
+            switch outcome {
             case .unavailable:
                 break
             case .keep:
+                var updated = segment
                 updated.language = "en"
+                changed.append(updated)
             case .rewrite(let rewrite):
-                updated.language = rewrite.language
-                updated.heardAs = segment.text
-                updated.words = rewrite.words
-                updated.turns = LanguagePass.turns(segment.turns, words: rewrite.words)
-                updated = TranscriptSegment(
-                    id: segment.id, start: segment.start, end: segment.end, text: rewrite.text,
-                    confidence: segment.confidence, audioFile: segment.audioFile, turns: updated.turns,
-                    recordingId: segment.recordingId, words: updated.words, language: updated.language,
-                    heardAs: updated.heardAs)
+                changed.append(
+                    TranscriptSegment(
+                        id: segment.id, start: segment.start, end: segment.end, text: rewrite.text,
+                        confidence: segment.confidence, audioFile: segment.audioFile,
+                        turns: LanguagePass.turns(segment.turns, words: rewrite.words),
+                        recordingId: segment.recordingId, words: rewrite.words, language: rewrite.language,
+                        heardAs: segment.text))
             }
-            if updated != segment { changed.append(updated) }
         }
+        var rewrittenTopics: Set<Int> = []
         for (day, daySegments) in Dictionary(grouping: changed, by: { Calendar.current.startOfDay(for: $0.start) }) {
             do {
                 try await store.replace(daySegments, on: day)
@@ -754,8 +782,25 @@ final class AppModel {
             }
             let positions = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
             for segment in daySegments {
-                if let position = positions[segment.id] { segments[position] = segment }
+                guard let position = positions[segment.id] else { continue }
+                // Saved while the day's file was being written: keep a speaker given by hand meanwhile.
+                var segment = segment
+                if segments[position].turns?.contains(where: { $0.isManual == true }) == true,
+                    segment.heardAs == nil
+                {
+                    segment.turns = segments[position].turns
+                }
+                segments[position] = segment
+                if segment.heardAs != nil, Date().timeIntervalSince(segment.end) < Self.languageRewriteWindow,
+                    let topic = topicAssignments[segment.id]?.topic, notes[topic] != nil
+                {
+                    rewrittenTopics.insert(topic)
+                }
             }
+        }
+        if !rewrittenTopics.isEmpty {
+            try? await noteWriter.notes.remove(rewrittenTopics)
+            await reloadNotes()
         }
     }
 
@@ -1145,12 +1190,13 @@ final class AppModel {
             case .speechEnded:
                 if status == .hearingSpeech { status = .listening }
                 partialText = nil
+                hidesPartials = false
             case .partial(let text):
-                partialText = text
+                if !hidesPartials { partialText = text }
             case .utterance(let utterance):
                 partialText = nil
                 // Being said when Forget was chosen.
-                if utterance.start < forgetSpeechBefore { continue }
+                if wasForgotten(utterance) { continue }
                 do {
                     let segment = try await store.save(utterance)
                     segments.append(segment)

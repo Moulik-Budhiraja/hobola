@@ -182,8 +182,9 @@ struct MainView: View {
         .environment(model)
         .environment(search)
         .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
-        // Notes that arrive while searching are searched too.
-        .onChange(of: library.threads.count) {
+        // A search on screen follows what it searches: new and forgotten
+        // lines, new notes, and notes shared or taken away.
+        .onChange(of: [model.segments.count, library.threads.count, model.notes.count, model.sharing.copiesVersion]) {
             if !navigation.query.isEmpty { search.update(navigation.query, model: model) }
         }
         #if DEBUG
