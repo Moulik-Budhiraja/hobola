@@ -76,11 +76,29 @@ actor TopicStore {
         try save()
     }
 
-    /// Drops where forgotten utterances were filed.
+    /// Drops where forgotten utterances were filed, and what the topics
+    /// they were in say about them. A topic left with no lines is removed. One
+    /// that keeps some loses its title and description, which were written
+    /// from the lines that are gone and are shown to later agent runs.
     func forget(_ segmentIds: Set<UUID>) throws {
-        let before = data.assignments.count
-        for id in segmentIds { data.assignments.removeValue(forKey: id.uuidString) }
-        if data.assignments.count != before { try save() }
+        var touched: Set<Int> = []
+        for id in segmentIds {
+            if let topic = data.assignments.removeValue(forKey: id.uuidString)?.topic { touched.insert(topic) }
+        }
+        guard !touched.isEmpty else { return }
+        let remaining = Set(data.assignments.values.compactMap(\.topic))
+        let emptied = touched.subtracting(remaining)
+        data.topics.removeAll { emptied.contains($0.id) }
+        for index in data.topics.indices {
+            if let earlier = data.topics[index].continues, emptied.contains(earlier) {
+                data.topics[index].continues = nil
+            }
+            guard touched.contains(data.topics[index].id) else { continue }
+            data.topics[index].title = "Conversation"
+            data.topics[index].description = "Part of this conversation was forgotten."
+            data.topics[index].updatedAt = Date()
+        }
+        try save()
     }
 
     private func refreshLineTimes(for ids: Set<Int>, segmentTimes: [UUID: Date]) {
