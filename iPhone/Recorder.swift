@@ -2,11 +2,11 @@ import AVFoundation
 import Observation
 import os
 
-/// Records the microphone to AAC files of a few minutes each, so each can
-/// upload as soon as it's done and nothing much is lost if the app is killed.
-/// A file ends at a quiet moment after 5 minutes, or at 10 minutes regardless,
-/// so words are rarely cut in two. Keeps going with the screen locked, and
-/// picks up again after a call.
+/// Records on the iPhone until stopped, keeping only the stretches where
+/// someone is talking (see `SpeechRecorder`). The audio session is set up once
+/// and stays active the whole time, which keeps the app running with the
+/// screen locked; files start and end inside it. Picks up again after a call,
+/// and keeps nothing while this account's Mac is listening nearby.
 @MainActor
 @Observable
 final class Recorder {
@@ -18,37 +18,70 @@ final class Recorder {
     }
 
     private(set) var state: State = .idle
-    /// When this recording started, across all its files.
+    /// When this recording started.
     private(set) var startedAt: Date?
     /// The recording files are going into now.
     private(set) var sessionId: UUID?
     /// 0 to 1, for the level meter.
     private(set) var level: Float = 0
     private(set) var error: String?
+    /// This account's Mac is listening nearby, so nothing is kept.
+    private(set) var isMacNearby = false
+
+    /// The account's beacon key, which is what its Mac's beacon is made from.
+    @ObservationIgnored var beaconKey: Data? {
+        didSet { if beaconKey != oldValue, isRecording { nearby.watch(key: beaconKey) } }
+    }
+    /// Whether the app is on screen, so the level meter is worth updating.
+    var isVisible = false {
+        didSet {
+            speech.reportsLevel = isVisible
+            if !isVisible { level = 0 }
+        }
+    }
+    /// Called when recording starts, stops or pauses, for the Live Activity and the watch.
+    @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private let recordings: Recordings
-    @ObservationIgnored private var recorder: AVAudioRecorder?
-    @ObservationIgnored private var clip: (id: UUID, startedAt: Date)?
-    @ObservationIgnored private var meterTask: Task<Void, Never>?
-    @ObservationIgnored private var quietSince: Date?
+    @ObservationIgnored private let speech: SpeechRecorder
+    @ObservationIgnored private let nearby = MacNearby(every: 30)
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-
-    private static let minClip: TimeInterval = 5 * 60
-    private static let maxClip: TimeInterval = 10 * 60
-    /// Quieter than this (dBFS) counts as a pause in talking.
-    private static let quietLevel: Float = -42
+    /// Clips finish a moment after stop, and still belong to the recording.
+    @ObservationIgnored private var lastSessionId: UUID?
 
     private static let log = Logger(subsystem: "dev.moulik.hobola.ios", category: "recorder")
 
-    static let settings: [String: Any] = [
-        AVFormatIDKey: kAudioFormatMPEG4AAC,
-        AVSampleRateKey: 16_000,
-        AVNumberOfChannelsKey: 1,
-        AVEncoderBitRateKey: 32_000,
-    ]
-
     init(recordings: Recordings) {
         self.recordings = recordings
+        var tuning = SpeechRecorder.Tuning()
+        #if DEBUG
+            // `HOBOLA_KEEP_QUIET` keeps silence too, so a recording in the
+            // simulator makes a clip without anyone talking.
+            if ProcessInfo.processInfo.environment["HOBOLA_KEEP_QUIET"] != nil {
+                tuning.margin = -100
+                tuning.minimumLevel = -200
+            }
+        #endif
+        speech = SpeechRecorder(folder: Recordings.folderURL, tuning: tuning)
+        speech.onClip = { [weak self] clip in
+            // Stopping finishes the last clip on the main thread. It's handed
+            // over before stop returns, because iOS can suspend the app
+            // straight after, and then it wouldn't go up until the app opened.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.finished(clip) }
+            } else {
+                Task { @MainActor in self?.finished(clip) }
+            }
+        }
+        speech.onLevel = { [weak self] level in
+            Task { @MainActor in self?.level = level }
+        }
+        speech.onStopped = { [weak self] in
+            Task { @MainActor in self?.restartAfterChange() }
+        }
+        nearby.onChange = { [weak self] isNearby in
+            self?.macNearbyChanged(isNearby)
+        }
         let center = NotificationCenter.default
         observers.append(
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) {
@@ -60,11 +93,13 @@ final class Recorder {
         observers.append(
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) {
                 [weak self] _ in
-                MainActor.assumeIsolated { self?.servicesReset() }
+                MainActor.assumeIsolated { self?.restartAfterChange() }
             })
     }
 
     var isRecording: Bool { state != .idle }
+    /// Recording and keeping what it hears.
+    var isKeeping: Bool { state == .recording && !isMacNearby }
 
     func toggle() async {
         if isRecording { stop() } else { await start() }
@@ -78,78 +113,67 @@ final class Recorder {
             error = "Microphone access is off in Settings"
             return
         }
-        sessionId = UUID()
+        let session = UUID()
+        sessionId = session
+        lastSessionId = session
         startedAt = Date()
-        state = .recording
-        beginClip()
-        meterTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
-                self?.tick()
-            }
+        guard listen() else {
+            sessionId = nil
+            startedAt = nil
+            return
         }
+        nearby.watch(key: beaconKey)
+        onChange?()
     }
 
     func stop() {
-        meterTask?.cancel()
-        meterTask = nil
-        endClip()
+        guard isRecording else { return }
+        nearby.watch(key: nil)
+        isMacNearby = false
+        speech.isHolding = false
+        speech.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         state = .idle
         startedAt = nil
         sessionId = nil
         level = 0
+        // Sends the last clip and any that failed earlier, and keeps the app
+        // running until they're up.
+        recordings.uploadWaiting()
+        onChange?()
     }
 
-    // MARK: Files
+    // MARK: Listening
 
-    private func beginClip() {
+    /// Activates the session and the microphone. Returns false when they won't start.
+    @discardableResult
+    private func listen() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
             try session.setActive(true)
-            let id = UUID()
-            let recorder = try AVAudioRecorder(url: Recordings.fileURL(for: id), settings: Self.settings)
-            recorder.isMeteringEnabled = true
-            guard recorder.record() else { throw RecorderError.wontStart }
-            self.recorder = recorder
-            clip = (id, Date())
-            Self.log.info("Recording \(id, privacy: .public)")
-            quietSince = nil
+            try speech.start()
             state = .recording
+            Self.log.info("Listening")
+            return true
         } catch {
             Self.log.error("Couldn't start recording: \(error, privacy: .public)")
             self.error = error.localizedDescription
-            stop()
+            return false
         }
     }
 
-    /// Closes the current file and hands it to the upload queue.
-    private func endClip() {
-        guard let recorder, let clip, let sessionId else { return }
-        let duration = recorder.currentTime
-        recorder.stop()
-        self.recorder = nil
-        self.clip = nil
-        recordings.add(id: clip.id, sessionId: sessionId, startedAt: clip.startedAt, duration: duration)
+    private func finished(_ clip: SpeechRecorder.Clip) {
+        guard let session = sessionId ?? lastSessionId else { return }
+        recordings.add(id: clip.id, sessionId: session, startedAt: clip.startedAt, duration: clip.duration)
     }
 
-    private func tick() {
-        guard let recorder, let clip else { return }
-        recorder.updateMeters()
-        let power = recorder.averagePower(forChannel: 0)
-        level = max(0, min(1, (power + 60) / 60))
-        if power < Self.quietLevel {
-            quietSince = quietSince ?? Date()
-        } else {
-            quietSince = nil
-        }
-        let length = Date().timeIntervalSince(clip.startedAt)
-        let pausedTalking = quietSince.map { Date().timeIntervalSince($0) > 0.6 } ?? false
-        if length >= Self.maxClip || (length >= Self.minClip && pausedTalking) {
-            endClip()
-            beginClip()
-        }
+    private func macNearbyChanged(_ isNearby: Bool) {
+        guard isRecording else { return }
+        isMacNearby = isNearby
+        speech.isHolding = isNearby
+        Self.log.info("Mac nearby: \(isNearby)")
+        onChange?()
     }
 
     // MARK: Interruptions
@@ -158,26 +182,45 @@ final class Recorder {
         guard isRecording else { return }
         switch type {
         case .began:
-            // The system has already paused the recorder, so keep what it got.
-            endClip()
+            // The system has stopped the microphone; keep what was heard.
+            speech.stop()
             state = .interrupted
+            onChange?()
         case .ended:
             // Keep recording after a call even when the system doesn't
             // suggest it: the person never stopped it.
-            if state == .interrupted { beginClip() }
+            if state == .interrupted { resume() }
         default:
             break
         }
     }
 
-    private func servicesReset() {
-        guard isRecording else { return }
-        endClip()
-        beginClip()
+    /// After a call. The session can refuse to start again for a moment, so
+    /// it's tried a few times before giving up.
+    private func resume(attempt: Int = 0) {
+        guard state == .interrupted else { return }
+        if listen() {
+            error = nil
+            onChange?()
+        } else if attempt < 5 {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                resume(attempt: attempt + 1)
+            }
+        } else {
+            stop()
+        }
     }
 
-    enum RecorderError: LocalizedError {
-        case wontStart
-        var errorDescription: String? { "The microphone didn't start" }
+    /// The microphone changed, such as AirPods connecting, or audio restarted.
+    private func restartAfterChange() {
+        guard state == .recording else { return }
+        speech.stop()
+        do {
+            try speech.start()
+        } catch {
+            state = .interrupted
+            resume()
+        }
     }
 }

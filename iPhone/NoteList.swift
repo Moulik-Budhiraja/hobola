@@ -134,9 +134,10 @@ struct NoteSections: View {
     }
 }
 
-/// The Mac app's 52 pt row: who was there, the title, their names, and the
-/// time, with where it's filed under the time when that isn't this list.
-/// The owner can move it or copy a link from its menu.
+/// The Mac app's 52 pt row: who was there, then the title across the whole
+/// width, and under it the time and first names, with a folder icon when it's
+/// filed somewhere other than this list. The owner can move it or copy a
+/// link from its menu.
 struct NoteRow: View {
     let note: SharedNoteSummary
     var here: Place?
@@ -150,26 +151,16 @@ struct NoteRow: View {
             HStack(spacing: 12) {
                 FaceStack(faces: note.faces ?? [])
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(note.title)
-                            .font(Theme.headline)
+                    Text(note.title)
+                        .font(Theme.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(detail(mine: mine))
                             .lineLimit(1)
                         Spacer(minLength: 0)
-                        Text(Format.time(note.startedAt))
-                            .font(Theme.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: 8) {
-                        Text(subtitle(mine: mine))
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if let place = placeName {
-                            HStack(spacing: 4) {
-                                Image(systemName: place.icon).imageScale(.small)
-                                Text(place.name)
-                            }
-                            .lineLimit(1)
-                            .layoutPriority(-1)
+                        if let icon = placeIcon {
+                            Image(systemName: icon)
+                                .imageScale(.small)
                         }
                     }
                     .font(Theme.subheadline)
@@ -194,19 +185,22 @@ struct NoteRow: View {
         }
     }
 
-    private func subtitle(mine: Bool) -> String {
-        if !note.people.isEmpty { return note.people.joined(separator: ", ") }
-        return mine ? "Me" : note.ownerName ?? ""
+    /// "6:11 PM · Jeffrey, Moulik".
+    private func detail(mine: Bool) -> String {
+        let names = note.people.isEmpty ? [mine ? "Me" : note.ownerName ?? ""] : note.people
+        let first = names.compactMap { $0.split(separator: " ").first.map(String.init) }
+        let time = Format.time(note.startedAt)
+        return first.isEmpty ? time : "\(time) · \(first.joined(separator: ", "))"
     }
 
-    /// Where the note is filed, when that isn't the list it's in.
-    private var placeName: (name: String, icon: String)? {
+    /// A folder or space icon when the note is filed somewhere other than this list.
+    private var placeIcon: String? {
         guard let spaceId = note.spaceId, let space = library.space(spaceId) else { return nil }
         if here?.spaceId == note.spaceId && here?.folderId == note.folderId { return nil }
         if let folderId = note.folderId, let folder = space.folders.first(where: { $0.id == folderId }) {
-            return (folder.name, folder.restricted == true ? "lock" : "folder")
+            return folder.restricted == true ? "lock" : "folder"
         }
-        return (space.name, "person.2")
+        return "person.2"
     }
 }
 

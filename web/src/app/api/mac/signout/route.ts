@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 
+import { resetBeaconKey } from "~/server/beacon";
 import { db } from "~/server/db";
 import { devices } from "~/server/db/schema";
 import { macRoute, tokenHash } from "~/server/mac";
@@ -17,4 +18,5 @@ export const POST = macRoute(async (user, request) => {
         isNull(devices.revokedAt),
       ),
     );
+  await resetBeaconKey(user.id);
 });

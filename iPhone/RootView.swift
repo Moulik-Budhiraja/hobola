@@ -35,6 +35,9 @@ struct RootView: View {
                 sheet = nil
             }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            recorder.isVisible = phase == .active
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active, account.isSignedIn else { return }
             await library.refresh()

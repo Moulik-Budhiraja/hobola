@@ -1,0 +1,1 @@
+ALTER TABLE `hobola_user` ADD `beaconKey` text(64);

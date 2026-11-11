@@ -51,6 +51,8 @@ final class Library {
     private(set) var toast: String?
 
     @ObservationIgnored let account: Account
+    /// Called with the account's beacon key when it's known, and nil after signing out.
+    @ObservationIgnored var onBeaconKey: ((Data?) -> Void)?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     init(account: Account) {
@@ -90,6 +92,8 @@ final class Library {
     }
 
     func clear() {
+        BeaconKey.delete()
+        onBeaconKey?(nil)
         me = nil
         lists = [:]
         notes = [:]
@@ -109,7 +113,12 @@ final class Library {
     }
 
     func loadMe() async {
-        if let fresh: ServerMe = await run({ try await $0.get("/api/mac/me") }) { me = fresh }
+        guard let fresh: ServerMe = await run({ try await $0.get("/api/mac/me") }) else { return }
+        me = fresh
+        // Kept in the keychain, for when the app starts in the background.
+        if let server = account.server {
+            onBeaconKey?(await BeaconKey.refresh(from: server))
+        }
     }
 
     private func loadCount() async {

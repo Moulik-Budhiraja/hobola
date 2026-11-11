@@ -14,7 +14,7 @@ whichever container holds the `hobola-web` alias serves it.
 │   └── backups/          daily-*.db for 30 days, before-<version>-*.db per deploy
 ├── deploy/               copies of these files
 ├── history/              one JSON file per release
-├── updates/public/       appcast.xml and releases/*.dmg, mounted at /releases
+├── updates/public/       appcast.xml, ios.json and releases/ (*.dmg, *.ipa), mounted at /releases
 ├── incoming/             staging for releases in progress
 └── current.* previous.*  the live and previous container and version
 ```
@@ -27,6 +27,11 @@ Releases are tagged on main and run by `.github/workflows/`:
   `/api/health` answers. The old container is stopped and kept.
 - `app/vX.Y.Z` builds, signs and notarizes the Mac app, then `publish-app.py`
   adds the DMG and its appcast item to `updates/public`.
+
+The iPhone app has no tag. `scripts/releases/release-ios-locally.sh X.Y.Z`
+builds it on a Mac whose Xcode is signed in to the team, and publishes it to
+`updates/public` for https://notes.proletic.co/download/ios. It installs only
+on devices registered to the team.
 
 To roll the server back to the previous container (it doesn't undo migrations):
 
