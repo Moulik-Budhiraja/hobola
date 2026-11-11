@@ -31,6 +31,13 @@ actor NoteWriter {
     private let codex = CodexRunner()
     private var isRunning = false
     private var failures: [Int: Date] = [:]
+    /// Goes up with every Forget, so a batch that began before it stops:
+    /// it read the transcript before the lines were deleted.
+    private var forgets = 0
+
+    func forgot() {
+        forgets += 1
+    }
 
     func writeDueNotes(now: Date = Date(), limit: Int = 20) async -> [Outcome] {
         guard !isRunning else { return [] }
@@ -49,9 +56,11 @@ actor NoteWriter {
 
         let segments = await loadSegments()
         var outcomes: [Outcome] = []
+        let forgetsBefore = forgets
         for topic in due.prefix(limit) {
+            guard forgets == forgetsBefore else { break }
             let outcome = await write(topic, topics: topics, segments: segments)
-            if case .failed = outcome { failures[topic.id] = now }
+            if case .failed = outcome, forgets == forgetsBefore { failures[topic.id] = now }
             outcomes.append(outcome)
         }
         pruneOldRuns()
@@ -109,7 +118,8 @@ actor NoteWriter {
             participants: participants,
             topics: topics.topics,
             notes: await notes.data.notes,
-            transcripts: transcriptsById)
+            transcripts: transcriptsById,
+            vocabulary: Vocabulary.load())
 
         let folder: URL
         do {
@@ -118,7 +128,14 @@ actor NoteWriter {
             return .failed(topic: topic.id, folder: nil, reason: "\(error)")
         }
 
+        let forgetsBefore = forgets
         let result = await codex.run(prompt: prompt(topic: topic, lines: rows.count), in: folder, timeout: Self.runTimeout)
+        // Something was forgotten while this ran, and it may have read it.
+        // The topic is still due, so the next batch writes it from what's left.
+        guard forgets == forgetsBefore else {
+            try? FileManager.default.removeItem(at: folder)
+            return .failed(topic: topic.id, folder: nil, reason: "Forget ran while the note was being written.")
+        }
 
         let problems = NotesCLI.check(folder: folder, context: context)
         guard problems.isEmpty,
@@ -128,16 +145,20 @@ actor NoteWriter {
             return .failed(topic: topic.id, folder: folder, reason: "\(problems.joined(separator: " ")) \(result.summary)")
         }
 
-        let rawFlags = (try? JSONDecoder().decode(
-            [NotesCLI.Flag].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.flagsFile)))) ?? []
-        let flags = rawFlags.compactMap { flag -> SpeakerFlag? in
-            guard let line = context.lines.first(where: { $0.label == flag.label }) else { return nil }
-            return SpeakerFlag(topicId: topic.id, segmentId: line.segmentId, reason: flag.reason, flaggedAt: Date())
-        }
         do {
-            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()), flags: flags)
+            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()))
         } catch {
             return .failed(topic: topic.id, folder: folder, reason: "\(error)")
+        }
+        // Names and terms the agent worked out, for every later run.
+        if let words = try? TopicStore.decoder.decode(
+            [VocabularyTerm].self, from: Data(contentsOf: folder.appendingPathComponent(NotesCLI.wordsFile)))
+        {
+            Vocabulary.add(words.map { word in
+                var word = word
+                word.sources = [topic.id]
+                return word
+            })
         }
         return .saved(topic: topic.id, folder: folder)
     }
@@ -184,14 +205,30 @@ actor NoteWriter {
     private func prompt(topic: Topic, lines: Int) -> String {
         let base = Bundle.main.url(forResource: "note-writer", withExtension: "md")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        return base + """
+        return base + Vocabulary.promptSection() + """
 
 
             ## This run
 
             You are writing the note for T\(topic.id) "\(topic.title)". Its transcript is `topic.txt`, lines L1–L\(lines). Your working folder also has `context.json`, which `./notes` reads. Never edit it directly.
-
+            \(callContext(topic))
             Start with `./notes topic`.
+            """
+    }
+
+    /// What the note writer needs to know about a call: see "Calls" in the prompt.
+    private func callContext(_ topic: Topic) -> String {
+        guard let callId = topic.callId else { return "" }
+        let call = CallStore.load().first { $0.id == callId }
+        let app = call?.title ?? "a call app"
+        var minutes = ""
+        if let call, let end = call.endedAt {
+            minutes = ", \(max(1, Int(end.timeIntervalSince(call.startedAt) / 60))) min"
+        }
+        return """
+
+            This topic is a whole call on \(app)\(minutes). Lines marked (me) came from the owner's microphone; everyone else was on the other end of the call. Title the note after what the call was about, not the app.
+
             """
     }
 

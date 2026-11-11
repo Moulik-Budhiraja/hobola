@@ -12,21 +12,12 @@ struct Note: Codable, Identifiable, Hashable {
     var writtenAt: Date
 }
 
-/// A speaker label the note writer thought was wrong.
-struct SpeakerFlag: Codable, Hashable {
-    let topicId: Int
-    let segmentId: UUID
-    let reason: String
-    let flaggedAt: Date
-}
-
-/// Notes and speaker flags, saved in `notes.json` next to the recordings.
+/// Notes, saved in `notes.json` next to the recordings.
 actor NoteStore {
     static let fileURL = TranscriptStore.dataURL.appendingPathComponent("notes.json")
 
     struct Stored: Codable {
         var notes: [Note] = []
-        var speakerFlags: [SpeakerFlag] = []
     }
 
     private(set) var data: Stored
@@ -54,12 +45,19 @@ actor NoteStore {
         data.notes.first { $0.topicId == topicId }
     }
 
-    func save(_ note: Note, flags: [SpeakerFlag]) throws {
+    /// Deletes these topics' notes, so they're written again from the
+    /// transcript as it is now.
+    func remove(_ topicIds: Set<Int>) throws {
+        let before = data.notes.count
+        data.notes.removeAll { topicIds.contains($0.topicId) }
+        guard data.notes.count != before else { return }
+        try TopicStore.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
+    }
+
+    func save(_ note: Note) throws {
         data.notes.removeAll { $0.topicId == note.topicId }
         data.notes.append(note)
         data.notes.sort { $0.topicId < $1.topicId }
-        data.speakerFlags.removeAll { $0.topicId == note.topicId }
-        data.speakerFlags += flags
         try FileManager.default.createDirectory(
             at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try TopicStore.encoder.encode(data).write(to: Self.fileURL, options: .atomic)

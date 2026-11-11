@@ -2,7 +2,8 @@ name: Hobola
 options:
   bundleIdPrefix: dev.moulik
   deploymentTarget:
-    macOS: "14.0"
+    # 14.4 for Core Audio process taps, which record the other side of calls.
+    macOS: "14.4"
     iOS: "26.0"
   createIntermediateGroups: true
 
@@ -43,7 +44,13 @@ targets:
     info:
       path: Hobola/Info.plist
       properties:
+        # The app is called Ebola. The file stays Hobola.app so installed
+        # copies update in place, and macOS shows the name in
+        # en.lproj/InfoPlist.strings instead. It only does that while this
+        # name matches the file's.
         CFBundleDisplayName: Hobola
+        LSHasLocalizedDisplayName: true
+        CFBundleDevelopmentRegion: en
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
@@ -60,17 +67,36 @@ targets:
         # An exception AppKit swallows leaves Swift's runtime corrupt and the
         # app crashes later somewhere unrelated, so crash where it's raised.
         NSApplicationCrashOnExceptions: true
-        NSMicrophoneUsageDescription: Hobola records your microphone to transcribe in-person conversations.
-        NSBluetoothAlwaysUsageDescription: Hobola tells your iPhone and Apple Watch when this Mac is listening, so they don't record the same conversation.
+        NSMicrophoneUsageDescription: Ebola records your microphone to transcribe in-person conversations and calls.
+        NSAudioCaptureUsageDescription: Ebola records what call apps play, so the other side of your calls ends up in their notes.
+        NSBluetoothAlwaysUsageDescription: Ebola tells your iPhone and Apple Watch when this Mac is listening, so they don't record the same conversation.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
+    scheme:
+      testTargets:
+        - HobolaTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
+
+  # Unit tests run inside the app, which starts nothing while tests run.
+  HobolaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - HobolaTests
+    dependencies:
+      - target: Hobola
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Hobola.app/Contents/MacOS/Hobola
+        BUNDLE_LOADER: $(TEST_HOST)
 
   # The iPhone app records, uploads to the server's holding zone for the home
   # Mac to transcribe, and reads and organises notes like the website.
@@ -88,7 +114,7 @@ targets:
     info:
       path: iPhone/Info.plist
       properties:
-        CFBundleDisplayName: Hobola
+        CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
@@ -99,8 +125,8 @@ targets:
         # Keeps recording with the screen locked or another app open, and
         # looks for a listening Mac nearby meanwhile.
         UIBackgroundModes: [audio, bluetooth-central]
-        NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
-        NSBluetoothAlwaysUsageDescription: Hobola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
+        NSMicrophoneUsageDescription: Ebola records conversations so your Mac can turn them into notes.
+        NSBluetoothAlwaysUsageDescription: Ebola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
         NSSupportsLiveActivities: true
         # Lets debug builds talk to a notes server on this Mac (HOBOLA_SERVER).
         NSAppTransportSecurity:
@@ -125,7 +151,7 @@ targets:
     info:
       path: LiveActivity/Info.plist
       properties:
-        CFBundleDisplayName: Hobola
+        CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
@@ -154,7 +180,7 @@ targets:
     info:
       path: Watch/Info.plist
       properties:
-        CFBundleDisplayName: Hobola
+        CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
@@ -165,7 +191,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola.ios.watchkitapp
             CFBundleURLSchemes: [hobola]
-        NSMicrophoneUsageDescription: Hobola records conversations so your Mac can turn them into notes.
+        NSMicrophoneUsageDescription: Ebola records conversations so your Mac can turn them into notes.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp
@@ -185,7 +211,7 @@ targets:
     info:
       path: WatchWidget/Info.plist
       properties:
-        CFBundleDisplayName: Hobola
+        CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

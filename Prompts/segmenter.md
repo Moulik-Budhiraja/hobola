@@ -75,7 +75,7 @@ Noise does not break a topic. If a TV interrupts topic 3 and the conversation co
 
 A stretch with no real conversation at all, only noise, is noise. It is not a topic.
 
-Be careful with non-English speech. The people recorded switch between English, Hindi and Chinese, often mid-sentence, and the transcriber only handles English. Hindi or Chinese speech comes out as odd text that looks like a random European language ("Tumkiakar tu kalabandarhe", "Du kalder vanda her"). When it sits inside a conversation, it is part of the conversation, not noise.
+Be careful with non-English speech. The people recorded switch between English, Hindi and Chinese, often mid-sentence. Hindi is written in Latin letters ("acha thik hai fir kal baat karenge") and Chinese as pinyin ("xiànzài nǐ qù nǎlǐ?"), so read those lines for what they say. Some Hindi or Chinese speech is missed and still comes out as odd text that looks like a random European language ("Tumkiakar tu kalabandarhe", "Du kalder vanda her"). Either way, when it sits inside a conversation, it is part of the conversation, not noise.
 
 ## Reading the transcript
 

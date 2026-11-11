@@ -138,7 +138,7 @@ private struct SignInView: View {
                 .resizable()
                 .frame(width: 96, height: 96)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            Text("Hobola")
+            Text("Ebola")
                 .font(Theme.pageTitle)
             Spacer()
             if let error = account.signInError {

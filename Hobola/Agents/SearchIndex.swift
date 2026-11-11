@@ -2,7 +2,8 @@ import Foundation
 import SQLite3
 
 /// An in-memory SQLite FTS5 table, built fresh each time the `hobola` command
-/// runs. Rows are keyed by the caller's own integer IDs.
+/// runs, and kept by the app's search while what it indexed hasn't changed.
+/// Rows are keyed by the caller's own integer IDs.
 final class SearchIndex {
     struct Hit {
         let id: Int64
@@ -50,6 +51,30 @@ final class SearchIndex {
             guard !words.isEmpty else { return [] }
             return try run(words.joined(separator: " "))
         }
+    }
+
+    /// Rows matching an FTS5 query, best first, with any FTS5 expressions for
+    /// each, such as `highlight(entries, 0, '<', '>')`. Throws when FTS5 can't
+    /// parse the query.
+    func rows(matching query: String, expressions: [String], limit: Int) throws -> [(id: Int64, values: [String])] {
+        if sqlite3_get_autocommit(db) == 0 { try execute("COMMIT") }
+        let ranking = weights.map { String($0) }.joined(separator: ", ")
+        let selected = (["rowid"] + expressions).joined(separator: ", ")
+        let statement = try prepare(
+            "SELECT \(selected) FROM entries WHERE entries MATCH ? ORDER BY bm25(entries, \(ranking)) LIMIT \(limit)")
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, query, -1, Self.transient)
+        var rows: [(id: Int64, values: [String])] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw failure("Couldn't search for \"\(query)\"") }
+            let values = expressions.indices.map { index in
+                sqlite3_column_text(statement, Int32(index + 1)).map { String(cString: $0) } ?? ""
+            }
+            rows.append((sqlite3_column_int64(statement, 0), values))
+        }
+        return rows
     }
 
     private func run(_ query: String) throws -> [Hit] {

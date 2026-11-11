@@ -33,7 +33,8 @@ actor CodexRunner {
 
     private var environment: (codex: String, path: String)?
 
-    func run(prompt: String, in folder: URL, timeout: TimeInterval) async -> Result {
+    /// `effort` overrides the reasoning effort for runs that need less thought.
+    func run(prompt: String, in folder: URL, timeout: TimeInterval, effort: String? = nil) async -> Result {
         guard let environment = await resolveEnvironment() else {
             return Result(exitCode: nil, timedOut: false, report: "Couldn't find the codex command. Install Codex and log in.")
         }
@@ -44,7 +45,7 @@ actor CodexRunner {
             "--sandbox", "workspace-write",
             "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
             "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-            "-c", "model_reasoning_effort=\"\(reasoningEffort)\"",
+            "-c", "model_reasoning_effort=\"\(effort ?? reasoningEffort)\"",
             "-m", model,
             "-C", folder.path,
             "--color", "never",

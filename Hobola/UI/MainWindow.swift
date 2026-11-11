@@ -14,13 +14,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func show(_ model: AppModel, route: Route? = nil) {
         let window = self.window ?? makeWindow(model)
         self.window = window
-        if let route { navigation?.push(route) }
+        if let route {
+            if case .settings(let section) = route { navigation?.openSettings(section) } else { navigation?.push(route) }
+        }
         #if DEBUG
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
                 window.orderBack(nil)
-                if route == "popover" || route == "settings" { showPreview(route, model) }
+                if route == "popover" { showPreview(model) }
                 return
             }
         #endif
@@ -34,11 +36,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     #if DEBUG
         private var preview: NSWindow?
 
-        /// The popover or Settings in a plain window, for screenshots.
-        private func showPreview(_ route: String, _ model: AppModel) {
-            let view = route == "popover" ? AnyView(MenuContentView(model: model)) : AnyView(SettingsView(model: model))
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = route
+        /// The popover in a plain window, for screenshots.
+        private func showPreview(_ model: AppModel) {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: MenuContentView(model: model)))
+            window.title = "popover"
             window.orderBack(nil)
             preview = window
         }
@@ -49,7 +50,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 1360, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
-        window.title = "Hobola"
+        window.title = "Ebola"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -79,7 +80,8 @@ enum Route: Hashable {
     case people
     /// The "My notes" space.
     case space
-    case review
+    /// A page of Settings, which takes over the sidebar.
+    case settings(SettingsSection)
     case note(Int)
     case person(UUID)
     /// A space on the notes server, or one of its folders.
@@ -88,6 +90,8 @@ enum Route: Hashable {
     case sharedNote(String)
     /// Who is in a space.
     case spaceMembers(String)
+    /// The search a result was opened from. Only ever under another page.
+    case search
 
     /// Where a back link goes when there's nothing to go back to.
     var parent: Route {
@@ -101,8 +105,19 @@ enum Route: Hashable {
 @MainActor
 @Observable
 final class Navigation {
+    /// One line of a transcript, for opening a note at what a search found.
+    struct LineFocus: Hashable {
+        let segmentId: UUID
+        let turnIndex: Int
+    }
+
     private(set) var path: [Route] = [.home]
     var query = ""
+    /// The transcript line the note on screen was opened at.
+    private(set) var focus: LineFocus?
+
+    /// The search to go back to after opening one of its results.
+    private var savedQuery = ""
 
     var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
@@ -111,18 +126,38 @@ final class Navigation {
     func select(_ route: Route) {
         path = [route]
         query = ""
+        focus = nil
     }
 
-    func push(_ route: Route) {
+    /// Opens a page. From search results, Back returns to the search.
+    func push(_ route: Route, focus: LineFocus? = nil) {
+        if !query.isEmpty {
+            savedQuery = query
+            if path.last != .search { path.append(.search) }
+        }
         if path.last != route { path.append(route) }
+        self.focus = focus
+        query = ""
+    }
+
+    /// Opens Settings on top of the page being shown, or changes its section.
+    func openSettings(_ section: SettingsSection = .general) {
+        if case .settings = current { path.removeLast() }
+        path.append(.settings(section))
         query = ""
     }
 
     func back() {
+        focus = nil
         if path.count > 1 {
             path.removeLast()
         } else {
             path = [current.parent]
+        }
+        if path.last == .search {
+            path.removeLast()
+            if path.isEmpty { path = [.home] }
+            query = savedQuery
         }
     }
 }
@@ -130,6 +165,8 @@ final class Navigation {
 struct MainView: View {
     let model: AppModel
     let navigation: Navigation
+
+    @State private var search = SearchModel()
 
     var body: some View {
         let library = model.library
@@ -143,15 +180,25 @@ struct MainView: View {
         .ignoresSafeArea()
         .environment(navigation)
         .environment(model)
+        .environment(search)
+        .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
+        // A search on screen follows what it searches: new and forgotten
+        // lines, new notes, and notes shared or taken away.
+        // The library's version goes up whenever it's rebuilt, which covers
+        // lines corrected or relabelled without any count changing.
+        .onChange(of: [model.libraryVersion, model.sharing.copiesVersion]) {
+            if !navigation.query.isEmpty { search.update(navigation.query, model: model) }
+        }
         #if DEBUG
-            // HOBOLA_ROUTE=people, review, note:<id>, person:<uuid>, shared-space:<id> or
+            // HOBOLA_ROUTE=people, settings:<section>, note:<id>, person:<uuid>, shared-space:<id> or
             // shared-note:<id> opens that page, for screenshots.
             .onAppear {
                 let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"]?.split(separator: ":").map(String.init)
                 switch route?.first {
                 case "people": navigation.select(.people)
                 case "space": navigation.select(.space)
-                case "review": navigation.select(.review)
+                case "settings":
+                    navigation.openSettings(route.flatMap { $0.count > 1 ? SettingsSection(rawValue: $0[1]) : nil } ?? .general)
                 case "note": route.flatMap { Int($0.last ?? "") }.map { navigation.select(.note($0)) }
                 case "person": route.flatMap { UUID(uuidString: $0.last ?? "") }.map { navigation.select(.person($0)) }
                 case "shared-space":
@@ -162,6 +209,51 @@ struct MainView: View {
                 case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
                 }
+                // HOBOLA_QUERY=<words> shows the search results for them.
+                if let query = ProcessInfo.processInfo.environment["HOBOLA_QUERY"] {
+                    Task {
+                        while model.segments.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                        navigation.query = query
+                    }
+                }
+            }
+            .task {
+                guard DebugRun.isTour else { return }
+                // Waits for the saved data to load.
+                while model.segments.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .seconds(2))
+                let threads = model.library.threads
+                let started = Date()
+                let stamps = SyncStamp(model: model, publishedIds: [:], ownerMemberId: nil)
+                for thread in threads { _ = stamps.stamp(thread) }
+                DebugRun.log("sync stamps: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                let longest = threads.max { $0.lines.count < $1.lines.count }
+                var stops: [(String, Route)] = [("home", .home), ("my notes", .space), ("people", .people)]
+                if let first = threads.first { stops.append(("note \(first.lines.count) lines", .note(first.id))) }
+                stops.append(("home again", .home))
+                if let longest { stops.append(("note \(longest.lines.count) lines", .note(longest.id))) }
+                if let person = model.activeSpeakers.first { stops.append(("person", .person(person.id))) }
+                if let space = model.sharing.me?.spaces.first { stops.append(("space", .sharedSpace(space.id, folder: nil))) }
+                stops.append(("home last", .home))
+                for (name, route) in stops {
+                    DebugRun.step = name
+                    let started = Date()
+                    navigation.select(route)
+                    // The next turn of the run loop comes after the page has been drawn.
+                    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    DebugRun.log("\(name): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                DebugRun.step = "search"
+                for query in ["d", "de", "dec", "deck"] {
+                    let started = Date()
+                    navigation.query = query
+                    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    DebugRun.log("search \(query): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
+                }
+                NSApp.terminate(nil)
             }
         #endif
         .environment(\.openURL, OpenURLAction { url in
@@ -182,18 +274,15 @@ struct MainView: View {
     @ViewBuilder
     private func detail(_ library: Library) -> some View {
         if !navigation.query.isEmpty {
-            Page(centered: true) {
-                NoteList(threads: search(library, navigation.query))
-                    .padding(.top, 48)
-            }
+            SearchView(model: model, search: search)
         } else {
             switch navigation.current {
             case .home, .people:
                 HomeView(model: model, library: library)
             case .space:
                 SpaceView(model: model, library: library)
-            case .review:
-                ReviewView(model: model, library: library)
+            case .settings(let section):
+                SettingsView(model: model, section: section)
             case .note(let id):
                 if let thread = library.thread(id) {
                     NoteView(model: model, library: library, thread: thread)
@@ -216,20 +305,9 @@ struct MainView: View {
             case .spaceMembers(let id):
                 MembersView(model: model, spaceId: id)
                     .id(id)
+            case .search:
+                HomeView(model: model, library: library)
             }
-        }
-    }
-
-    private func search(_ library: Library, _ query: String) -> [Library.Thread] {
-        let words = query.lowercased().split(separator: " ")
-        return library.threads.filter { thread in
-            var text = thread.title
-            for part in thread.parts {
-                text += " \(part.topic.title) \(part.topic.description) \(part.note?.title ?? "") \(part.note?.body ?? "")"
-            }
-            text += thread.talk.map { $0.speaker?.displayName ?? "" }.joined(separator: " ")
-            text = text.lowercased()
-            return words.allSatisfy { text.contains($0) }
         }
     }
 }
@@ -241,8 +319,8 @@ private struct Sidebar: View {
     let library: Library
 
     @Environment(Navigation.self) private var navigation
+    @Environment(SearchModel.self) private var search
     @FocusState private var isSearching: Bool
-    @State private var isEditingOwner = false
     @State private var isAddingSpace = false
     @State private var newSpaceName = ""
     @FocusState private var isNamingSpace: Bool
@@ -250,21 +328,70 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 52)
+            if case .settings(let section) = navigation.current, navigation.query.isEmpty {
+                settingsRows(section)
+                Spacer(minLength: 12)
+                status
+            } else {
+                notesRows
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 12)
+        .frame(maxHeight: .infinity)
+        .background(Theme.sidebarBackground)
+        .overlay(alignment: .trailing) {
+            Theme.separator.frame(width: 1)
+        }
+        .background {
+            // ⌘K jumps to search, and ⌘, opens Settings.
+            Group {
+                Button("") {
+                    if case .settings = navigation.current { navigation.back() }
+                    // After the search field is back in the sidebar.
+                    DispatchQueue.main.async { isSearching = true }
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                Button("") { navigation.openSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+            .hidden()
+        }
+    }
+
+    /// Settings in place of the notes sidebar: a way back, then its pages.
+    private func settingsRows(_ current: SettingsSection) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SidebarRow(title: "Back", selected: false, isQuiet: true) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } action: {
+                navigation.back()
+            }
+            Text("Settings")
+                .font(Theme.captionBold)
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 8)
+                .padding(.top, 18)
+                .padding(.bottom, 4)
+            ForEach(SettingsSection.allCases, id: \.self) { section in
+                SidebarRow(title: section.title, selected: section == current) {
+                    icon(section.symbol, selected: section == current)
+                } action: {
+                    navigation.openSettings(section)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var notesRows: some View {
             searchField
-            VStack(spacing: 2) {
-                SidebarRow(title: "Home", selected: isSelected(.home)) {
-                    icon("house", selected: isSelected(.home))
-                } action: {
-                    navigation.select(.home)
-                }
-                SidebarRow(
-                    title: "To review", trailing: library.reviews.isEmpty ? nil : "\(library.reviews.count)",
-                    selected: isSelected(.review)
-                ) {
-                    icon("exclamationmark.circle", selected: isSelected(.review))
-                } action: {
-                    navigation.select(.review)
-                }
+            SidebarRow(title: "Home", selected: isSelected(.home)) {
+                icon("house", selected: isSelected(.home))
+            } action: {
+                navigation.select(.home)
             }
             .padding(.top, 16)
 
@@ -325,20 +452,6 @@ private struct Sidebar: View {
             Theme.separator.frame(height: 1)
                 .padding(.vertical, 8)
             account
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 12)
-        .frame(maxHeight: .infinity)
-        .background(Theme.sidebarBackground)
-        .overlay(alignment: .trailing) {
-            Theme.separator.frame(width: 1)
-        }
-        .background {
-            // ⌘K jumps to search.
-            Button("") { isSearching = true }
-                .keyboardShortcut("k", modifiers: .command)
-                .hidden()
-        }
     }
 
     private func isSelected(_ route: Route) -> Bool {
@@ -413,6 +526,21 @@ private struct Sidebar: View {
                     navigation.query = ""
                     isSearching = false
                 }
+                // The arrow keys move through the results, and Return opens one.
+                .onKeyPress(.downArrow) {
+                    search.move(1)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    search.move(-1)
+                    return .handled
+                }
+                .onSubmit {
+                    let rows = search.rows
+                    guard rows.indices.contains(search.selection) else { return }
+                    let row = rows[search.selection]
+                    navigation.open(row.target, focus: row.focus)
+                }
             if navigation.query.isEmpty {
                 Text("⌘K")
                     .font(Theme.caption)
@@ -424,20 +552,32 @@ private struct Sidebar: View {
         .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
     }
 
-    /// Whose notes these are. Clicking it sets the owner's name. When a newer
-    /// release is out, a blue button in place of the chevron installs it.
+    /// Whose notes these are. Clicking it opens Settings. When a newer
+    /// release is out, a blue button beside the gear installs it.
     private var account: some View {
         HStack(spacing: 0) {
             Button {
-                isEditingOwner = true
+                navigation.openSettings()
             } label: {
-                accountLabel
+                HStack(spacing: 8) {
+                    Text(String(model.owner?.initial ?? "M"))
+                        .font(Theme.captionBold)
+                        .frame(width: 22, height: 22)
+                        .background(Theme.windowBackground, in: RoundedRectangle(cornerRadius: 6))
+                    Text(model.owner?.name ?? "Me")
+                        .font(Theme.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.owner == nil)
-            .popover(isPresented: $isEditingOwner, arrowEdge: .trailing) {
-                if let owner = model.owner { SpeakerEditor(speaker: owner, model: model) }
-            }
+            .help("Settings")
             if AppUpdater.shared.isUpdateAvailable {
                 Button {
                     AppUpdater.shared.checkForUpdates()
@@ -451,36 +591,17 @@ private struct Sidebar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Update Hobola")
-                .padding(.trailing, 6)
+                .help("Update Ebola")
+                .padding(.leading, 6)
             }
         }
-    }
-
-    private var accountLabel: some View {
-        HStack(spacing: 8) {
-            Text(String(model.owner?.initial ?? "M"))
-                .font(Theme.captionBold)
-                .frame(width: 22, height: 22)
-                .background(Theme.windowBackground, in: RoundedRectangle(cornerRadius: 6))
-            Text(model.owner?.name ?? "Me")
-                .font(Theme.headline)
-            Spacer()
-            if !AppUpdater.shared.isUpdateAvailable {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.quaternary)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 32)
-        .contentShape(Rectangle())
     }
 
     private var status: some View {
         let (text, isLive): (String, Bool) =
             switch model.status {
             case .listening, .hearingSpeech: ("Listening", true)
+            case .onCall(let title): ("Recording \(title) call", true)
             case .paused: ("Paused", false)
             case .loadingModels: ("Loading models", false)
             case .needsMicrophoneAccess: ("No microphone access", false)
@@ -509,6 +630,8 @@ private struct SidebarRow<Leading: View>: View {
     let title: String
     var trailing: String?
     let selected: Bool
+    /// Grey text, for a row that leaves rather than opens something.
+    var isQuiet = false
     @ViewBuilder let leading: () -> Leading
     let action: () -> Void
 
@@ -519,6 +642,7 @@ private struct SidebarRow<Leading: View>: View {
                     .frame(width: 18)
                 Text(title)
                     .font(Theme.body)
+                    .foregroundStyle(isQuiet ? .secondary : .primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let trailing {
@@ -622,7 +746,7 @@ extension Navigation {
         switch previous {
         case .home, .people: "Home"
         case .space: "My notes"
-        case .review: "To review"
+        case .settings: "Settings"
         case .note(let id): library.thread(id)?.title ?? "All notes"
         case .person(let id): model.speaker(for: id)?.displayName ?? "People"
         case .sharedSpace(let id, let folder):
@@ -630,6 +754,7 @@ extension Navigation {
                 ?? "Space"
         case .sharedNote: "Note"
         case .spaceMembers: "Members"
+        case .search: "Search"
         }
     }
 }

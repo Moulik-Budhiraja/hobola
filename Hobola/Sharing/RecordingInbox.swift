@@ -108,6 +108,16 @@ final class RecordingInbox {
         }
     }
 
+    /// Deletes recordings left here by a run that was cut off, for Forget.
+    /// The one being transcribed now deletes itself when it finishes.
+    func removeLeftovers() {
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(at: Self.folderURL, includingPropertiesForKeys: nil)) ?? []
+        where file.deletingPathExtension().lastPathComponent != current?.id {
+            try? fm.removeItem(at: file)
+        }
+    }
+
     private func transcribe(_ recording: Waiting, server: NotesServer) async throws {
         guard let model else { throw AppModel.RecordingError.modelsLoading }
         try FileManager.default.createDirectory(at: Self.folderURL, withIntermediateDirectories: true)
@@ -116,10 +126,12 @@ final class RecordingInbox {
             let downloaded = try await server.download("/api/mac/recordings/\(recording.id)/audio")
             try FileManager.default.moveItem(at: downloaded, to: local)
         }
+        // Each utterance keeps its own audio, like the ones heard here, so
+        // the whole recording goes whether or not this works. A failed one
+        // is fetched again.
+        defer { try? FileManager.default.removeItem(at: local) }
         let added = try await model.transcribeRecording(
             at: local, id: recording.id, startedAt: recording.startedAt, duration: recording.durationSeconds)
         print("iPhone recording \(recording.id): \(added) utterances")
-        // Each utterance keeps its own audio, like the ones heard here.
-        try? FileManager.default.removeItem(at: local)
     }
 }
