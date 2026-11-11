@@ -51,9 +51,10 @@ final class CallMonitor {
         refresh()
         // Core Audio doesn't always say when a process starts using the
         // microphone, such as a browser's audio service that was already
-        // playing. Reading the list is cheap (about 1 ms), so it's also
-        // checked four times a second, which keeps a missed change from
-        // delaying a call's start.
+        // playing. So the list is also read four times a second, which keeps
+        // a missed change from delaying a call's start. It's read off the
+        // main thread: with many audio processes a read takes long enough,
+        // this often, to make the app stutter.
         pollTask = Task { [weak self] in
             var lastTick = Date()
             while !Task.isCancelled {
@@ -64,7 +65,14 @@ final class CallMonitor {
                     print("Poll ran \(Int(started.timeIntervalSince(lastTick) * 1000)) ms after the last one")
                 }
                 lastTick = started
-                let current = Self.currentProcesses(identities: &self.identities)
+                let known = self.identities
+                let (current, identities) = await Task.detached(priority: .utility) {
+                    var identities = known
+                    let processes = Self.currentProcesses(identities: &identities)
+                    return (processes, identities)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.identities = identities
                 if current != self.processes {
                     if Self.debug {
                         print("Poll saw a change (read in \(Int(Date().timeIntervalSince(started) * 1000)) ms)")
@@ -234,7 +242,7 @@ final class CallMonitor {
     // MARK: - Reading Core Audio
 
     /// The processes now. `identities` caches who each process is between calls.
-    static func currentProcesses(identities: inout [pid_t: (bundleID: String, appBundleID: String?)]) -> [AudioProcess] {
+    nonisolated static func currentProcesses(identities: inout [pid_t: (bundleID: String, appBundleID: String?)]) -> [AudioProcess] {
         var address = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -264,19 +272,19 @@ final class CallMonitor {
     /// The app a helper process works for, such as Chrome for its audio
     /// service or Safari for WebKit's. macOS has no public call for this, so
     /// it's looked up at runtime and helpers count as themselves without it.
-    private static let responsibleFunction: ResponsibleFunction? = {
+    nonisolated private static let responsibleFunction: ResponsibleFunction? = {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
         else { return nil }
         return unsafeBitCast(symbol, to: ResponsibleFunction.self)
     }()
 
-    static func responsiblePID(for pid: pid_t) -> pid_t {
+    nonisolated static func responsiblePID(for pid: pid_t) -> pid_t {
         guard let responsibleFunction else { return pid }
         let owner = responsibleFunction(pid)
         return owner > 0 ? owner : pid
     }
 
-    private static func bundleIdentifier(of pid: pid_t) -> String? {
+    nonisolated private static func bundleIdentifier(of pid: pid_t) -> String? {
         if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { return id }
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
@@ -289,19 +297,19 @@ final class CallMonitor {
         return nil
     }
 
-    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    nonisolated private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
             mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
 
-    private static func value<T: FixedWidthInteger>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> T? {
+    nonisolated private static func value<T: FixedWidthInteger>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> T? {
         var address = address(selector)
         var result: T = 0
         var size = UInt32(MemoryLayout<T>.size)
         return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &result) == noErr ? result : nil
     }
 
-    private static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+    nonisolated private static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
         var address = address(selector)
         var result: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
