@@ -4,9 +4,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
- * The Mac app's releases. A release job copies each DMG and a Sparkle
- * appcast into the folder mounted at RELEASES_DIR: `appcast.xml` and
- * `releases/<name>.dmg`.
+ * The apps' releases. A release job copies each Mac DMG and a Sparkle appcast
+ * into the folder mounted at RELEASES_DIR: `appcast.xml` and
+ * `releases/<name>.dmg`. The iPhone app is `releases/<name>.ipa` with an
+ * install manifest beside it, and `ios.json` names the newest.
  */
 export const releasesDir =
   process.env.RELEASES_DIR ?? path.join(process.cwd(), ".releases");
@@ -53,4 +54,42 @@ export async function latestRelease(): Promise<Release | null> {
     });
   }
   return releases.sort((a, b) => b.build - a.build)[0] ?? null;
+}
+
+export type PhoneRelease = {
+  version: string;
+  date: Date | null;
+  /** Where iOS reads what to install. */
+  manifest: string;
+  bytes: number;
+};
+
+/** The iPhone app to install, as `release-ios-locally.sh` left it. */
+export async function latestPhoneRelease(): Promise<PhoneRelease | null> {
+  try {
+    const saved = JSON.parse(
+      await readFile(path.join(releasesDir, "ios.json"), "utf8"),
+    ) as Record<string, unknown>;
+    const { version, date, manifest, bytes } = saved;
+    if (typeof version !== "string" || typeof manifest !== "string") {
+      return null;
+    }
+    // iOS only installs from a manifest served over HTTPS.
+    if (
+      !/^https:\/\/[a-z0-9.-]+\/releases\/[A-Za-z0-9._-]+\.plist$/.test(
+        manifest,
+      )
+    ) {
+      return null;
+    }
+    const when = typeof date === "string" ? new Date(date) : null;
+    return {
+      version,
+      date: when && !Number.isNaN(when.getTime()) ? when : null,
+      manifest,
+      bytes: typeof bytes === "number" ? bytes : 0,
+    };
+  } catch {
+    return null;
+  }
 }

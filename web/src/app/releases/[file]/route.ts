@@ -9,6 +9,9 @@ const types: Record<string, string> = {
   ".dmg": "application/x-apple-diskimage",
   ".zip": "application/zip",
   ".delta": "application/octet-stream",
+  // The iPhone app, and the manifest iOS reads to install it.
+  ".ipa": "application/octet-stream",
+  ".plist": "text/xml",
 };
 
 /** A release file. Names include the build, so each one never changes. */
