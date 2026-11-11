@@ -50,6 +50,8 @@ final class AppModel {
     /// Ticks every minute so "live" and "now" stay current.
     private var minute = Date() { didSet { libraryCache = nil } }
     @ObservationIgnored private var libraryCache: Library?
+    /// The threads of the last library, so only changed ones are built again.
+    @ObservationIgnored private let libraryThreads = Library.Cache()
     /// Goes up each time the library is rebuilt, so search knows when to index again.
     @ObservationIgnored private(set) var libraryVersion = 0
     @ObservationIgnored private var todayCache: (day: Date, lines: [TranscriptLine])?
@@ -190,7 +192,7 @@ final class AppModel {
         if let libraryCache { return libraryCache }
         let library = Library(
             segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
-            isListening: isListening, now: Date(),
+            isListening: isListening, now: Date(), cache: libraryThreads,
             speaker: { [self] in speaker(for: $0) })
         libraryCache = library
         libraryVersion += 1
@@ -508,6 +510,7 @@ final class AppModel {
                 if let seconds = ProcessInfo.processInfo.environment["HOBOLA_FORGET"].flatMap(Double.init) {
                     forget(last: seconds)
                 }
+                if ProcessInfo.processInfo.environment["HOBOLA_FEED"] == "1" { feedTestSpeech() }
                 return
             }
         #endif
@@ -1595,6 +1598,34 @@ final class AppModel {
             }
         }
     }
+
+    #if DEBUG
+        /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the
+        /// way live capture changes the model, without saving anything.
+        private func feedTestSpeech() {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                while let self, let last = self.segments.last {
+                    DebugRun.step = "speech"
+                    self.status = .hearingSpeech
+                    for count in 1...6 {
+                        self.partialText = last.text.split(separator: " ").prefix(count * 2).joined(separator: " ")
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    self.partialText = nil
+                    DebugRun.step = "new line"
+                    self.segments.append(
+                        TranscriptSegment(
+                            id: UUID(), start: Date().addingTimeInterval(-2), end: Date(), text: last.text,
+                            confidence: last.confidence, audioFile: last.audioFile, turns: last.turns))
+                    self.status = .listening
+                    try? await Task.sleep(for: .milliseconds(300))
+                    DebugRun.step = "idle"
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+        }
+    #endif
 
     // MARK: - Sleep, wake and screen lock
 

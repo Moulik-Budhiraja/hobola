@@ -122,34 +122,65 @@ struct Library {
 
     init() {}
 
+    /// The threads of the last build with what each was built from. A thread
+    /// whose lines, topic and note haven't changed is kept as it is, so a new
+    /// line rebuilds one thread and not every thread there is, and views
+    /// showing the others see the very same values and have nothing to update.
+    final class Cache {
+        fileprivate struct Entry {
+            let stamp: Int
+            let topic: Topic?
+            let note: Note?
+            /// Without the live flags, which are set on a copy.
+            let thread: Thread
+            let people: [UUID: PersonStats]
+        }
+        fileprivate var entries: [Int: Entry] = [:]
+    }
+
     init(
         segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
         assignments: [UUID: TopicAssignment],
-        isListening: Bool, now: Date, speaker: (UUID?) -> SpeakerProfile?
+        isListening: Bool, now: Date, cache: Cache? = nil, speaker: (UUID?) -> SpeakerProfile?
     ) {
-        for topic in topics { threadIdByTopic[topic.id] = topic.id }
-
-        func lines(of segment: TranscriptSegment, isAside: Bool) -> [Line] {
-            guard let turns = segment.turns, !turns.isEmpty else {
-                return [
-                    Line(
-                        segmentId: segment.id, turnIndex: 0, start: segment.start, end: segment.end,
-                        speaker: nil, text: segment.text, isAside: isAside)
-                ]
-            }
-            return turns.enumerated().map { index, turn in
-                Line(
-                    segmentId: segment.id, turnIndex: index,
-                    start: segment.start.addingTimeInterval(turn.start),
-                    end: segment.start.addingTimeInterval(max(turn.end, turn.start)),
-                    speaker: speaker(turn.speakerId), text: turn.text, isAside: isAside)
-            }
+        var topicsById: [Int: Topic] = [:]
+        for topic in topics {
+            threadIdByTopic[topic.id] = topic.id
+            topicsById[topic.id] = topic
         }
 
-        var linesByThread: [Int: [Line]] = [:]
-        var linesByTopic: [Int: [Line]] = [:]
+        // Each voice is looked up once, with a number that changes when
+        // anything shown about that speaker does.
+        var resolved: [UUID: (profile: SpeakerProfile?, stamp: Int)] = [:]
+        func resolve(_ id: UUID?) -> (profile: SpeakerProfile?, stamp: Int) {
+            guard let id else { return (nil, 0) }
+            if let known = resolved[id] { return known }
+            let profile = speaker(id)
+            var hasher = Hasher()
+            hasher.combine(profile?.id)
+            hasher.combine(profile?.number)
+            hasher.combine(profile?.name)
+            hasher.combine(profile?.isMe)
+            hasher.combine(profile?.isDiscarded)
+            hasher.combine(profile?.memberId)
+            let entry = (profile, hasher.finalize())
+            resolved[id] = entry
+            return entry
+        }
+
+        // Which thread each utterance is in.
+        typealias Member = (segment: TranscriptSegment, isAside: Bool)
+        var membersByThread: [Int: [Member]] = [:]
+        var threadBySegment: [UUID: Int] = [:]
         var unassigned: [TranscriptSegment] = []
-        for segment in segments.sorted(by: { $0.start < $1.start }) {
+        // The model keeps them in order, so sorting is rarely needed, and
+        // sorting 13,000 of them takes longer than everything else here.
+        var isOrdered = true
+        for index in segments.indices.dropFirst() where segments[index].start < segments[index - 1].start {
+            isOrdered = false
+            break
+        }
+        for segment in isOrdered ? segments : segments.sorted(by: { $0.start < $1.start }) {
             guard let assignment = assignments[segment.id] else {
                 unassigned.append(segment)
                 continue
@@ -157,9 +188,7 @@ struct Library {
             guard assignment.kind != .noise, let topic = assignment.topic, let thread = threadIdByTopic[topic] else {
                 continue
             }
-            let topicLines = lines(of: segment, isAside: assignment.kind == .aside)
-            linesByThread[thread, default: []] += topicLines
-            linesByTopic[topic, default: []] += topicLines
+            membersByThread[thread, default: []].append((segment, assignment.kind == .aside))
         }
 
         // Speech the segmenter hasn't reached yet. When it follows straight on
@@ -167,81 +196,75 @@ struct Library {
         if let open = topics.last(where: { !$0.isClosed }), let thread = threadIdByTopic[open.id] {
             let after = unassigned.filter { $0.start > open.lastLineAt }
             if let first = after.first, first.start.timeIntervalSince(open.lastLineAt) < Self.attachGap {
-                let attached = after.flatMap { lines(of: $0, isAside: false) }
-                linesByThread[thread, default: []] += attached
-                linesByTopic[open.id, default: []] += attached
+                membersByThread[thread, default: []] += after.map { ($0, false) }
                 unassigned.removeAll { $0.start > open.lastLineAt }
             }
         }
         if !unassigned.isEmpty {
-            linesByThread[Self.unsortedId] = unassigned.flatMap { lines(of: $0, isAside: false) }
+            membersByThread[Self.unsortedId] = unassigned.map { ($0, false) }
         }
 
         let latest = segments.max { $0.end < $1.end }
         let liveSegment = isListening && latest.map { now.timeIntervalSince($0.end) < Self.liveWindow } == true
             ? latest?.id : nil
 
-        func talk(_ lines: [Line]) -> [Talk] {
-            var seconds: [String: (SpeakerProfile?, TimeInterval)] = [:]
-            for line in lines where !line.isAside {
-                let key = line.speaker?.id.uuidString ?? "unknown"
-                seconds[key, default: (line.speaker, 0)].1 += line.end.timeIntervalSince(line.start)
+        var entries: [Int: Cache.Entry] = [:]
+        for (id, members) in membersByThread {
+            if let liveSegment, members.contains(where: { $0.segment.id == liveSegment }) {
+                threadBySegment[liveSegment] = id
             }
-            return seconds.values.map { Talk(speaker: $0.0, seconds: $0.1) }.sorted { $0.seconds > $1.seconds }
-        }
-
-        var partsByThread: [Int: [Part]] = [:]
-        for topic in topics.sorted(by: { $0.id < $1.id }) {
-            let part = Part(topic: topic, note: notes[topic.id], people: talk(linesByTopic[topic.id] ?? []).map(\.speaker))
-            partsByThread[threadIdByTopic[topic.id] ?? topic.id, default: []].append(part)
-        }
-
-        for (id, threadLines) in linesByThread {
-            let sorted = threadLines.sorted { $0.start < $1.start }
-            var conversations: [Conversation] = []
-            var current: [Line] = []
-            for line in sorted {
-                if let last = current.last, line.start.timeIntervalSince(last.end) > Self.conversationGap {
-                    conversations.append(Conversation(lines: current))
-                    current = []
+            var hasher = Hasher()
+            for (segment, isAside) in members {
+                hasher.combine(segment.id)
+                hasher.combine(segment.start)
+                hasher.combine(segment.end)
+                hasher.combine(isAside)
+                if let turns = segment.turns, !turns.isEmpty {
+                    for turn in turns {
+                        hasher.combine(resolve(turn.speakerId).stamp)
+                        hasher.combine(turn.start)
+                        hasher.combine(turn.end)
+                        hasher.combine(turn.text)
+                    }
+                } else {
+                    hasher.combine(segment.text)
                 }
-                current.append(line)
             }
-            if !current.isEmpty { conversations.append(Conversation(lines: current)) }
-
-            var isLive = false
-            if let liveSegment, let last = conversations.indices.last,
-                conversations[last].lines.contains(where: { $0.segmentId == liveSegment })
-            {
-                conversations[last].isLive = true
-                isLive = true
+            let stamp = hasher.finalize()
+            let topic = topicsById[id]
+            let note = notes[id]
+            if let known = cache?.entries[id], known.stamp == stamp, known.topic == topic, known.note == note {
+                entries[id] = known
+            } else {
+                entries[id] = Self.entry(
+                    id: id, members: members, topic: topic, note: note, stamp: stamp, speaker: { resolve($0).profile })
             }
-
-            threads.append(
-                Thread(
-                    id: id, parts: partsByThread[id] ?? [], conversations: conversations, talk: talk(sorted),
-                    isLive: isLive))
         }
-        threads.sort { $0.lastTalked > $1.lastTalked }
+        cache?.entries = entries
+
+        threads = entries.values.map { entry in
+            var thread = entry.thread
+            if let liveSegment, threadBySegment[liveSegment] == thread.id, let last = thread.conversations.indices.last,
+                thread.conversations[last].lines.contains(where: { $0.segmentId == liveSegment })
+            {
+                var conversations = thread.conversations
+                conversations[last].isLive = true
+                thread = Thread(
+                    id: thread.id, parts: thread.parts, conversations: conversations, talk: thread.talk, isLive: true)
+            }
+            return thread
+        }
+        threads.sort { ($0.lastTalked, $0.id) > ($1.lastTalked, $1.id) }
         for (position, thread) in threads.enumerated() { positions[thread.id] = position }
 
         // People.
         for thread in threads {
-            for talk in thread.talk {
-                guard let id = talk.speaker?.id else { continue }
-                people[id, default: PersonStats()].notes += 1
-                people[id, default: PersonStats()].seconds += talk.seconds
-            }
-            for line in thread.lines {
-                guard let id = line.speaker?.id else { continue }
+            for (id, theirs) in entries[thread.id]?.people ?? [:] {
                 var stats = people[id] ?? PersonStats()
-                stats.lastHeard = max(stats.lastHeard, line.end)
-                // A recent line of 6 to 20 words.
-                if (6...20).contains(line.text.split(separator: " ").count),
-                    line.end >= stats.quote?.end ?? .distantPast
-                {
-                    stats.quote = line
-                }
+                stats.notes += theirs.notes
+                stats.seconds += theirs.seconds
+                stats.lastHeard = max(stats.lastHeard, theirs.lastHeard)
+                if let quote = theirs.quote, quote.end >= stats.quote?.end ?? .distantPast { stats.quote = quote }
                 people[id] = stats
             }
             if Calendar.current.isDate(thread.lastTalked, inSameDayAs: now) {
@@ -250,5 +273,72 @@ struct Library {
                     .reduce(0) { $0 + $1.duration }
             }
         }
+    }
+
+    /// One thread built from its utterances.
+    private static func entry(
+        id: Int, members: [(segment: TranscriptSegment, isAside: Bool)], topic: Topic?, note: Note?, stamp: Int,
+        speaker: (UUID?) -> SpeakerProfile?
+    ) -> Cache.Entry {
+        var lines: [Line] = []
+        for (segment, isAside) in members {
+            guard let turns = segment.turns, !turns.isEmpty else {
+                lines.append(
+                    Line(
+                        segmentId: segment.id, turnIndex: 0, start: segment.start, end: segment.end,
+                        speaker: nil, text: segment.text, isAside: isAside))
+                continue
+            }
+            for (index, turn) in turns.enumerated() {
+                lines.append(
+                    Line(
+                        segmentId: segment.id, turnIndex: index,
+                        start: segment.start.addingTimeInterval(turn.start),
+                        end: segment.start.addingTimeInterval(max(turn.end, turn.start)),
+                        speaker: speaker(turn.speakerId), text: turn.text, isAside: isAside))
+            }
+        }
+        lines.sort { $0.start < $1.start }
+
+        var seconds: [UUID?: (SpeakerProfile?, TimeInterval)] = [:]
+        for line in lines where !line.isAside {
+            seconds[line.speaker?.id, default: (line.speaker, 0)].1 += line.end.timeIntervalSince(line.start)
+        }
+        let talk = seconds.values.map { Talk(speaker: $0.0, seconds: $0.1) }.sorted {
+            ($0.seconds, $0.id) > ($1.seconds, $1.id)
+        }
+
+        var conversations: [Conversation] = []
+        var current: [Line] = []
+        for line in lines {
+            if let last = current.last, line.start.timeIntervalSince(last.end) > Self.conversationGap {
+                conversations.append(Conversation(lines: current))
+                current = []
+            }
+            current.append(line)
+        }
+        if !current.isEmpty { conversations.append(Conversation(lines: current)) }
+
+        var people: [UUID: PersonStats] = [:]
+        for talk in talk {
+            guard let id = talk.speaker?.id else { continue }
+            people[id, default: PersonStats()].notes += 1
+            people[id, default: PersonStats()].seconds += talk.seconds
+        }
+        for line in lines {
+            guard let id = line.speaker?.id else { continue }
+            var stats = people[id] ?? PersonStats()
+            stats.lastHeard = max(stats.lastHeard, line.end)
+            // A recent line of 6 to 20 words.
+            if line.end >= stats.quote?.end ?? .distantPast, (6...20).contains(line.text.split(separator: " ").count) {
+                stats.quote = line
+            }
+            people[id] = stats
+        }
+
+        let parts = topic.map { [Part(topic: $0, note: note, people: talk.map(\.speaker))] } ?? []
+        return Cache.Entry(
+            stamp: stamp, topic: topic, note: note,
+            thread: Thread(id: id, parts: parts, conversations: conversations, talk: talk), people: people)
     }
 }
