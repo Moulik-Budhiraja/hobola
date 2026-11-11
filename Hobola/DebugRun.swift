@@ -9,8 +9,10 @@
     /// server or touching the `hobola` command, so a test run can sit beside
     /// the installed app. `HOBOLA_HANGS=1` prints every time the main thread
     /// is busy for longer than 30 ms. `HOBOLA_TOUR=1` walks through the main
-    /// window's pages and quits, for timing them. `HOBOLA_FEED=1` pretends
-    /// someone talks every three seconds, for timing what live speech costs.
+    /// window's pages and quits, for timing them. With `HOBOLA_OFFLINE=1`
+    /// and saved lines in `HOBOLA_DATA_DIR`, `HOBOLA_FEED=1` pretends someone
+    /// talks every three seconds, for timing what live speech costs:
+    /// `HOBOLA_DATA_DIR=<copy> HOBOLA_OFFLINE=1 HOBOLA_HANGS=1 HOBOLA_FEED=1 Hobola`.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 

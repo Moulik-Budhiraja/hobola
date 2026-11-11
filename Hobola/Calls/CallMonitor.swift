@@ -34,6 +34,9 @@ final class CallMonitor {
     /// microphone off a meeting page is checked again twice a second.
     private var recheckTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
+    /// Goes up with every refresh, so a poll's read that took a while knows
+    /// when a newer one has been used since it started.
+    private var refreshes = 0
     /// Each process's bundle ID and app, which don't change while it runs.
     private var identities: [pid_t: (bundleID: String, appBundleID: String?)] = [:]
 
@@ -66,12 +69,15 @@ final class CallMonitor {
                 }
                 lastTick = started
                 let known = self.identities
+                let refreshesBefore = self.refreshes
                 let (current, identities) = await Task.detached(priority: .utility) {
                     var identities = known
                     let processes = Self.currentProcesses(identities: &identities)
                     return (processes, identities)
                 }.value
                 guard !Task.isCancelled else { return }
+                // A refresh ran while this was being read, so it's the newer one.
+                guard self.refreshes == refreshesBefore else { continue }
                 self.identities = identities
                 if current != self.processes {
                     if Self.debug {
@@ -124,6 +130,7 @@ final class CallMonitor {
     }
 
     private func refresh(_ current: [AudioProcess]? = nil) {
+        refreshes += 1
         processes = current ?? Self.currentProcesses(identities: &identities)
         // A new process can start using the microphone before its listener is
         // in place, so read everything again once it is.
