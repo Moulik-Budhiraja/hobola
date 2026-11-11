@@ -42,7 +42,8 @@ final class SpeechRecorder: @unchecked Sendable {
 
     static let fileRate: Double = 16_000
 
-    /// Called on a background thread when a clip is finished.
+    /// Called when a clip is finished: on a background thread while
+    /// listening, and on the caller's thread, before it returns, from `stop`.
     var onClip: (@Sendable (Clip) -> Void)?
     /// 0 to 1, called on a background thread a few times a second, only
     /// while `reportsLevel` is on.
@@ -225,12 +226,16 @@ final class SpeechRecorder: @unchecked Sendable {
         }
         engine = nil
         // The tap has been removed, so nothing else touches the writer now.
-        lock.withLock {
-            finishClip()
+        let last = lock.withLock {
+            let clip = endClip()
             preroll = []
             loudFor = 0
             lastEnd = nil
+            return clip
         }
+        // Handed over without the lock, because whoever takes it on this
+        // thread may ask the recorder something, which needs the lock.
+        if let last { onClip?(last) }
     }
 
     /// Core Audio can still call into a stopped engine for a moment.
@@ -322,7 +327,12 @@ final class SpeechRecorder: @unchecked Sendable {
 
     /// Ends the clip without its quiet tail and hands it over.
     private func finishClip() {
-        guard let writer else { return }
+        if let clip = endClip() { onClip?(clip) }
+    }
+
+    /// Ends the clip and returns it, unless it's too short to keep.
+    private func endClip() -> Clip? {
+        guard let writer else { return nil }
         self.writer = nil
         tail = []
         quietFor = 0
@@ -330,9 +340,9 @@ final class SpeechRecorder: @unchecked Sendable {
         let clip = Clip(id: writer.id, url: writer.url, startedAt: writer.startedAt, duration: writer.duration)
         if clip.duration < 0.5 {
             try? FileManager.default.removeItem(at: clip.url)
-            return
+            return nil
         }
-        onClip?(clip)
+        return clip
     }
 
     private func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
