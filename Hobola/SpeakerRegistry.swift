@@ -516,6 +516,8 @@ actor SpeakerRegistry {
         destination.speechSeconds += source.speechSeconds
         destination.firstSeen = min(destination.firstSeen, source.firstSeen)
         destination.lastSeen = max(destination.lastSeen, source.lastSeen)
+        // The contact goes with the name it was picked for.
+        if destination.name == nil { destination.contactId = source.contactId }
         destination.name = destination.name ?? source.name
         destination.isMe = destination.isMe || source.isMe
         destination.memberId = destination.memberId ?? source.memberId
