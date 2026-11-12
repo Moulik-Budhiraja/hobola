@@ -41,6 +41,8 @@ targets:
       properties:
         # The hardened runtime needs this for the microphone.
         com.apple.security.device.audio-input: true
+        # And this to read contacts, for naming people.
+        com.apple.security.personal-information.addressbook: true
     info:
       path: Hobola/Info.plist
       properties:

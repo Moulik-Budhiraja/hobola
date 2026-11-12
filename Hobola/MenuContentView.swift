@@ -284,13 +284,16 @@ struct SpeakerEditor: View {
     @State private var name = ""
     /// The contact the name was picked from, until the name is typed over.
     @State private var picked: ContactsBook.Person?
+    /// The name as last saved here. `speaker` can be the one the editor
+    /// opened with, so it doesn't say what was saved since.
+    @State private var saved: String?
     /// The suggestion the arrow keys are on.
     @State private var highlighted: Int?
 
     /// Contacts matching what's being typed. None once one is picked, or
     /// while the name is still the one they already have.
     private var suggestions: [ContactsBook.Person] {
-        guard picked?.name != name, name != (speaker.name ?? "") else { return [] }
+        guard picked?.name != name, name != (saved ?? speaker.name ?? "") else { return [] }
         return ContactsBook.shared.matches(name)
     }
 
@@ -379,7 +382,8 @@ struct SpeakerEditor: View {
     }
 
     private func saveName() {
-        if name != (speaker.name ?? "") {
+        if name != (saved ?? speaker.name ?? "") {
+            saved = name
             model.rename(speaker.id, to: name, contactId: picked?.name == name ? picked?.id : nil)
         }
     }
@@ -387,6 +391,7 @@ struct SpeakerEditor: View {
     private func pick(_ person: ContactsBook.Person) {
         picked = person
         name = person.name
+        saved = person.name
         highlighted = nil
         model.rename(speaker.id, to: person.name, contactId: person.id)
     }
