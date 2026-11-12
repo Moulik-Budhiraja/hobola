@@ -48,18 +48,28 @@ actor LanguagePass {
     /// Whether a line looks like it wasn't English: letters outside the
     /// Latin alphabet, text that reads as another language, or an unsure
     /// transcription that doesn't read as English.
-    static func isSuspect(_ segment: TranscriptSegment) -> Bool {
+    static func isSuspect(_ segment: TranscriptSegment, recognizer: NLLanguageRecognizer = NLLanguageRecognizer()) -> Bool {
         let words = segment.text.split(separator: " ").count
         guard words >= 3 else { return false }
         if segment.text.unicodeScalars.contains(where: { $0.value > 0x24F && $0.properties.isAlphabetic }) { return true }
-        let recognizer = NLLanguageRecognizer()
+        recognizer.reset()
         recognizer.processString(segment.text)
         let english = recognizer.languageHypotheses(withMaximum: 3)[.english] ?? 0
         if recognizer.dominantLanguage != .english && english < 0.3 && words >= 4 { return true }
         return segment.confidence < 0.6 && english < 0.8
     }
 
+    /// `isSuspect` for many lines with one detector, whose model is slow to load.
+    nonisolated static func suspects(_ segments: [TranscriptSegment]) -> [UUID: Bool] {
+        let recognizer = NLLanguageRecognizer()
+        var out: [UUID: Bool] = [:]
+        for segment in segments { out[segment.id] = isSuspect(segment, recognizer: recognizer) }
+        return out
+    }
+
     func check(_ url: URL) async -> Outcome {
+        // Its audio is gone, so there's nothing to transcribe again, ever.
+        guard FileManager.default.fileExists(atPath: url.path) else { return .keep }
         guard #available(macOS 26.0, *) else { return .unavailable }
         guard await install() else { return .unavailable }
         guard let english = await transcribe(url, "en_US"),

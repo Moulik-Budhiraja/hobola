@@ -822,6 +822,8 @@ final class AppModel {
 
     private let languagePass = LanguagePass()
     private var languagePassTask: Task<Void, Never>?
+    /// Whether each line still to be checked looks like it wasn't English.
+    @ObservationIgnored private var suspectLines: [UUID: Bool] = [:]
 
     /// Every minute, transcribes again the lines that didn't come out as
     /// English, a few at a time, oldest first. Lines from before this existed
@@ -845,8 +847,16 @@ final class AppModel {
     private func runLanguagePass(limit: Int = 20) async {
         // A line is left for a moment so the pass never races its saving.
         let settled = Date().addingTimeInterval(-20)
+        // Whether a line reads as English is worked out once per line and off
+        // the main thread: the system's language detector takes a few
+        // milliseconds a line, which over every saved line froze the app.
+        let unjudged = segments.filter { $0.language == nil && $0.end < settled && suspectLines[$0.id] == nil }
+        if !unjudged.isEmpty {
+            let verdicts = await Task.detached(priority: .utility) { LanguagePass.suspects(unjudged) }.value
+            suspectLines.merge(verdicts) { _, new in new }
+        }
         func isDue(_ segment: TranscriptSegment) -> Bool {
-            segment.language == nil && segment.end < settled && LanguagePass.isSuspect(segment)
+            segment.language == nil && segment.end < settled && suspectLines[segment.id] == true
         }
         guard segments.contains(where: isDue) else { return }
         // Speaker passes rewrite the same lines, so the two take turns. The
