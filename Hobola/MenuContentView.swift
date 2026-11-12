@@ -282,12 +282,50 @@ struct SpeakerEditor: View {
     let speaker: SpeakerProfile
     let model: AppModel
     @State private var name = ""
+    /// The contact the name was picked from, until the name is typed over.
+    @State private var picked: ContactsBook.Person?
+    /// The name as last saved here. `speaker` can be the one the editor
+    /// opened with, so it doesn't say what was saved since.
+    @State private var saved: String?
+    /// The suggestion the arrow keys are on.
+    @State private var highlighted: Int?
+
+    /// Contacts matching what's being typed. None once one is picked, or
+    /// while the name is still the one they already have.
+    private var suggestions: [ContactsBook.Person] {
+        guard picked?.name != name, name != (saved ?? speaker.name ?? "") else { return [] }
+        return ContactsBook.shared.matches(name)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField(speaker.number.map { "Speaker \($0)" } ?? "Name", text: $name)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(saveName)
+            VStack(alignment: .leading, spacing: 4) {
+                TextField(speaker.number.map { "Speaker \($0)" } ?? "Name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        if let highlighted, suggestions.indices.contains(highlighted) {
+                            pick(suggestions[highlighted])
+                        } else {
+                            saveName()
+                        }
+                    }
+                    .onKeyPress(.downArrow) { moveHighlight(1) }
+                    .onKeyPress(.upArrow) { moveHighlight(-1) }
+                    .onChange(of: name) { highlighted = nil }
+                let suggestions = suggestions
+                if !suggestions.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, person in
+                            MenuRow(
+                                title: person.name, icon: AnyView(ContactFace(person: person)),
+                                isActive: highlighted == index
+                            ) {
+                                pick(person)
+                            }
+                        }
+                    }
+                }
+            }
 
             Toggle(
                 "This is me",
@@ -336,14 +374,57 @@ struct SpeakerEditor: View {
         }
         .padding(16)
         .frame(width: 240)
-        .onAppear { name = speaker.name ?? "" }
+        .onAppear {
+            name = speaker.name ?? ""
+            ContactsBook.shared.requestAccess()
+        }
         .onDisappear(perform: saveName)
     }
 
     private func saveName() {
-        if name != (speaker.name ?? "") {
-            model.rename(speaker.id, to: name)
+        if name != (saved ?? speaker.name ?? "") {
+            saved = name
+            model.rename(speaker.id, to: name, contactId: picked?.name == name ? picked?.id : nil)
         }
+    }
+
+    private func pick(_ person: ContactsBook.Person) {
+        picked = person
+        name = person.name
+        saved = person.name
+        highlighted = nil
+        model.rename(speaker.id, to: person.name, contactId: person.id)
+    }
+
+    private func moveHighlight(_ step: Int) -> KeyPress.Result {
+        let count = suggestions.count
+        guard count > 0 else { return .ignored }
+        highlighted = ((highlighted ?? (step > 0 ? -1 : count)) + step + count) % count
+        return .handled
+    }
+}
+
+/// A contact's picture, or their initial, beside their name in suggestions.
+private struct ContactFace: View {
+    let person: ContactsBook.Person
+
+    var body: some View {
+        Circle()
+            .fill(Theme.fill)
+            .frame(width: 18, height: 18)
+            .overlay {
+                if let photo = ContactsBook.shared.photo(person.id) {
+                    Image(nsImage: photo)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 18, height: 18)
+                        .clipShape(Circle())
+                } else {
+                    Text(String(person.name.prefix(1)).uppercased())
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
     }
 }
 

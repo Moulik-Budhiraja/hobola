@@ -163,6 +163,7 @@ struct Library {
             hasher.combine(profile?.isMe)
             hasher.combine(profile?.isDiscarded)
             hasher.combine(profile?.memberId)
+            hasher.combine(profile?.contactId)
             let entry = (profile, hasher.finalize())
             resolved[id] = entry
             return entry

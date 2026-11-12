@@ -41,6 +41,8 @@ targets:
       properties:
         # The hardened runtime needs this for the microphone.
         com.apple.security.device.audio-input: true
+        # And this to read contacts, for naming people.
+        com.apple.security.personal-information.addressbook: true
     info:
       path: Hobola/Info.plist
       properties:
@@ -70,6 +72,7 @@ targets:
         NSMicrophoneUsageDescription: Ebola records your microphone to transcribe in-person conversations and calls.
         NSAudioCaptureUsageDescription: Ebola records what call apps play, so the other side of your calls ends up in their notes.
         NSBluetoothAlwaysUsageDescription: Ebola tells your iPhone and Apple Watch when this Mac is listening, so they don't record the same conversation.
+        NSContactsUsageDescription: Ebola suggests your contacts when you name someone, and shows their pictures.
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
