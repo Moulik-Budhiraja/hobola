@@ -312,10 +312,10 @@ struct SpeakerEditor: View {
                     .onKeyPress(.downArrow) { moveHighlight(1) }
                     .onKeyPress(.upArrow) { moveHighlight(-1) }
                     .onChange(of: name) { highlighted = nil }
-                let suggestions = suggestions
-                if !suggestions.isEmpty {
+                let shown = suggestions
+                if !shown.isEmpty {
                     VStack(spacing: 0) {
-                        ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, person in
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, person in
                             MenuRow(
                                 title: person.name, icon: AnyView(ContactFace(person: person)),
                                 isActive: highlighted == index
