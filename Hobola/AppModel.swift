@@ -187,7 +187,19 @@ final class AppModel {
             }
         }
         sharing.model = self
+        startContacts()
         Task { await start() }
+    }
+
+    private func startContacts() {
+        #if DEBUG
+            if let names = ProcessInfo.processInfo.environment["HOBOLA_FAKE_CONTACTS"] {
+                ContactsBook.shared.loadFake(names.split(separator: ",").map(String.init))
+                return
+            }
+            if DebugRun.isOffline { return }
+        #endif
+        ContactsBook.shared.start()
     }
 
     static let pauseWhenLockedKey = "pauseWhenLocked"
@@ -759,8 +771,8 @@ final class AppModel {
     /// The speaker marked as the owner.
     var owner: SpeakerProfile? { activeSpeakers.first(where: \.isMe) }
 
-    func rename(_ id: UUID, to name: String) {
-        Task { await registry?.rename(id, to: name) }
+    func rename(_ id: UUID, to name: String, contactId: String? = nil) {
+        Task { await registry?.rename(id, to: name, contactId: contactId) }
     }
 
     func setMe(_ id: UUID, _ isMe: Bool) {

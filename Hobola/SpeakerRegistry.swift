@@ -22,6 +22,8 @@ struct SpeakerProfile: Codable, Identifiable, Hashable {
     /// The profile stays, so the voice keeps matching it instead of coming
     /// back as someone new, but it's shown nowhere and its lines have no speaker.
     var isDiscarded: Bool? = nil
+    /// The contact this speaker was named after, whose picture they get.
+    var contactId: String? = nil
 
     var discarded: Bool { isDiscarded == true }
 
@@ -465,9 +467,11 @@ actor SpeakerRegistry {
         return profile.id
     }
 
-    func rename(_ id: UUID, to name: String) {
+    /// A name typed by hand drops the contact the old name came from.
+    func rename(_ id: UUID, to name: String, contactId: String? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         profiles[id]?.name = trimmed.isEmpty ? nil : trimmed
+        profiles[id]?.contactId = trimmed.isEmpty ? nil : contactId
         promoteIfReady(id)
         save()
     }

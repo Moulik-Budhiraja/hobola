@@ -118,11 +118,19 @@ struct Avatar: View {
             .fill(Theme.color(for: speaker))
             .frame(width: size, height: size)
             .overlay {
-                Text(speaker?.initial ?? "?")
-                    .font(.system(size: fontSize, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.6)
-                    .padding(.horizontal, 2)
+                if let photo = ContactsBook.shared.photo(for: speaker) {
+                    Image(nsImage: photo)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                } else {
+                    Text(speaker?.initial ?? "?")
+                        .font(.system(size: fontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.6)
+                        .padding(.horizontal, 2)
+                }
             }
             .overlay {
                 if ringed { Circle().strokeBorder(Theme.windowBackground, lineWidth: 2).padding(-2) }
@@ -146,6 +154,8 @@ struct FaceStack: View {
     struct Face {
         let color: Color
         let initial: String
+        /// Their contact's picture, shown in place of the letter.
+        var photo: NSImage? = nil
     }
 
     let faces: [Face]
@@ -165,32 +175,44 @@ struct FaceStack: View {
                     .offset(x: step * 2)
             }
             ForEach(Array(shown.enumerated().reversed()), id: \.offset) { index, face in
-                circle(face.color, text: face.initial, textColor: .white)
+                circle(face.color, text: face.initial, textColor: .white, photo: face.photo)
                     .offset(x: step * CGFloat(index))
             }
         }
         .frame(width: size + step * 2, height: size, alignment: .leading)
     }
 
-    private func circle(_ fill: Color, text: String, textColor: Color, nudge: CGFloat = 0) -> some View {
+    private func circle(
+        _ fill: Color, text: String, textColor: Color, nudge: CGFloat = 0, photo: NSImage? = nil
+    ) -> some View {
         Circle()
             .fill(fill)
             .frame(width: size, height: size)
             .overlay {
-                Text(text)
-                    .font(.system(size: size < 28 ? 10 : 13, weight: .semibold))
-                    .foregroundStyle(textColor)
-                    .minimumScaleFactor(0.6)
-                    .padding(.horizontal, 2)
-                    .offset(x: nudge)
+                if let photo {
+                    Image(nsImage: photo)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                } else {
+                    Text(text)
+                        .font(.system(size: size < 28 ? 10 : 13, weight: .semibold))
+                        .foregroundStyle(textColor)
+                        .minimumScaleFactor(0.6)
+                        .padding(.horizontal, 2)
+                        .offset(x: nudge)
+                }
             }
             .background(Circle().fill(Theme.windowBackground).padding(-2))
     }
 }
 
 extension FaceStack.Face {
-    init(_ speaker: SpeakerProfile?) {
-        self.init(color: Theme.color(for: speaker), initial: speaker?.initial ?? "?")
+    @MainActor init(_ speaker: SpeakerProfile?) {
+        self.init(
+            color: Theme.color(for: speaker), initial: speaker?.initial ?? "?",
+            photo: ContactsBook.shared.photo(for: speaker))
     }
 
     init(_ face: SharedNoteSummary.Face) {
