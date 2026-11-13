@@ -648,17 +648,49 @@ actor SpeakerRegistry {
         return Self.change(from: before, to: profiles)
     }
 
-    /// Puts speakers back as they were in a `Change`: `profiles` exactly as
-    /// given, and `removing` gone. Speakers the change didn't touch keep
-    /// whatever they have learned since.
-    func restore(_ restored: [SpeakerProfile], removing: [UUID] = []) {
-        Self.restore(restored, removing: removing, in: &profiles)
+    /// Takes a change back, or with `redo` makes it again. Only what the
+    /// change itself altered is put back: an account linked since, or speech
+    /// heard since by a speaker whose talk time the change didn't touch,
+    /// stays as it is now.
+    func apply(_ change: Change, redo: Bool = false) {
+        Self.apply(change, redo: redo, in: &profiles)
         save()
     }
 
-    static func restore(_ restored: [SpeakerProfile], removing: [UUID], in profiles: inout [UUID: SpeakerProfile]) {
-        for id in removing { profiles[id] = nil }
-        for profile in restored { profiles[profile.id] = profile }
+    static func apply(_ change: Change, redo: Bool, in profiles: inout [UUID: SpeakerProfile]) {
+        let from = Dictionary(uniqueKeysWithValues: (redo ? change.before : change.after).map { ($0.id, $0) })
+        let to = Dictionary(uniqueKeysWithValues: (redo ? change.after : change.before).map { ($0.id, $0) })
+        for id in Set(from.keys).union(to.keys) {
+            guard let target = to[id] else {
+                // The speaker didn't exist on the side being returned to.
+                profiles[id] = nil
+                continue
+            }
+            guard let origin = from[id], let current = profiles[id] else {
+                profiles[id] = target
+                continue
+            }
+            profiles[id] = merging(current, fieldsChangedFrom: origin, to: target) ?? target
+        }
+    }
+
+    /// `current` with only the fields that differ between `origin` and
+    /// `target` set to `target`'s values.
+    private static func merging(_ current: SpeakerProfile, fieldsChangedFrom origin: SpeakerProfile, to target: SpeakerProfile)
+        -> SpeakerProfile?
+    {
+        func fields(_ profile: SpeakerProfile) -> [String: Any]? {
+            (try? JSONEncoder().encode(profile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+        guard let old = fields(origin), let new = fields(target), var now = fields(current) else { return nil }
+        for key in Set(old.keys).union(new.keys) {
+            let before = old[key] as? NSObject
+            let after = new[key] as? NSObject
+            guard before != after else { continue }
+            now[key] = new[key]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: now) else { return nil }
+        return try? JSONDecoder().decode(SpeakerProfile.self, from: data)
     }
 
     static func change(from before: [UUID: SpeakerProfile], to after: [UUID: SpeakerProfile]) -> Change {

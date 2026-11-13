@@ -896,19 +896,14 @@ final class AppModel {
         redoStack.append(entry)
         holdOff.touch()
         show(nil)
-        Task { await registry.restore(entry.change.before, removing: entry.change.created) }
+        Task { await registry.apply(entry.change) }
     }
 
     func redo() {
         guard let registry, let entry = redoStack.popLast() else { return }
         undoStack.append(entry)
         holdOff.touch()
-        Task {
-            // What the change removed is whatever it had before and not after.
-            let kept = Set(entry.change.after.map(\.id))
-            let removed = entry.change.before.map(\.id).filter { !kept.contains($0) }
-            await registry.restore(entry.change.after, removing: removed)
-        }
+        Task { await registry.apply(entry.change, redo: true) }
     }
 
     private func show(_ text: String?) {

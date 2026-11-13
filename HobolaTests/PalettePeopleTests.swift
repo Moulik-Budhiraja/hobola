@@ -34,7 +34,7 @@ final class SpeakerUndoTests: XCTestCase {
         XCTAssertEqual(profiles[older.id]?.mergedInto, archie.id)
         XCTAssertNotEqual(profiles[archie.id]?.centroid, archie.centroid)
 
-        SpeakerRegistry.restore(change.before, removing: change.created, in: &profiles)
+        SpeakerRegistry.apply(change, redo: false, in: &profiles)
         XCTAssertEqual(profiles, before)
     }
 
@@ -47,8 +47,8 @@ final class SpeakerUndoTests: XCTestCase {
         let merged = profiles
         let change = SpeakerRegistry.change(from: before, to: profiles)
 
-        SpeakerRegistry.restore(change.before, removing: change.created, in: &profiles)
-        SpeakerRegistry.restore(change.after, removing: [], in: &profiles)
+        SpeakerRegistry.apply(change, redo: false, in: &profiles)
+        SpeakerRegistry.apply(change, redo: true, in: &profiles)
         XCTAssertEqual(profiles, merged)
     }
 
@@ -64,10 +64,33 @@ final class SpeakerUndoTests: XCTestCase {
         // Jeffrey is heard again between the merge and the undo.
         bystander.speechSeconds += 60
         profiles[bystander.id] = bystander
-        SpeakerRegistry.restore(change.before, removing: change.created, in: &profiles)
+        SpeakerRegistry.apply(change, redo: false, in: &profiles)
         XCTAssertEqual(profiles[bystander.id]?.speechSeconds, 29_060)
         XCTAssertEqual(profiles[archie.id], archie)
         XCTAssertEqual(profiles[stranger.id], stranger)
+    }
+
+    func testUndoingARenameKeepsAnAccountLinkedSince() {
+        var voice = profile(nil, number: 46, voice: [0.8, 0.6], seconds: 747)
+        var profiles = [voice.id: voice]
+        let before = profiles
+        profiles[voice.id]?.name = "Archie Shou"
+        profiles[voice.id]?.contactId = "contact-1"
+        let change = SpeakerRegistry.change(from: before, to: profiles)
+
+        // After the rename, the account is linked and they are heard again.
+        profiles[voice.id]?.memberId = "member-9"
+        profiles[voice.id]?.speechSeconds += 30
+        SpeakerRegistry.apply(change, redo: false, in: &profiles)
+
+        voice.memberId = "member-9"
+        voice.speechSeconds += 30
+        XCTAssertEqual(profiles[voice.id], voice, "Only the name and its contact go back")
+
+        SpeakerRegistry.apply(change, redo: true, in: &profiles)
+        XCTAssertEqual(profiles[voice.id]?.name, "Archie Shou")
+        XCTAssertEqual(profiles[voice.id]?.contactId, "contact-1")
+        XCTAssertEqual(profiles[voice.id]?.memberId, "member-9")
     }
 
     func testAnEditThatChangesNothingIsEmpty() {
