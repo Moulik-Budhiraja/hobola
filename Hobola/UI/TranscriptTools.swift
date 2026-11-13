@@ -191,6 +191,7 @@ struct LineEditor: View {
                 DispatchQueue.main.async { isFocused = true }
             }
             .onChange(of: isFocused) { _, focused in if !focused { finish(saving: true) } }
+            .onClickAway { finish(saving: true) }
     }
 
     private func finish(saving: Bool) {
