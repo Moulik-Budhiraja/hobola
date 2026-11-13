@@ -53,13 +53,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         /// made on the main window's display when first asked for.
         func debugPreview(_ model: AppModel) -> NSWindow? {
             if let preview { return preview }
-            guard let main = window, let screen = main.screen else { return nil }
+            // Over the main window's top right corner, which keeps it on the
+            // same display.
+            guard let main = window else { return nil }
             let window = NSWindow(contentViewController: NSViewController())
             window.title = "popover"
             window.isReleasedWhenClosed = false
             window.setFrame(
-                NSRect(x: screen.visibleFrame.maxX - 420, y: screen.visibleFrame.maxY - 470, width: 410, height: 450),
-                display: false)
+                NSRect(x: main.frame.maxX - 430, y: main.frame.maxY - 500, width: 410, height: 450), display: false)
             window.orderFront(nil)
             preview = window
             return window

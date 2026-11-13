@@ -61,9 +61,11 @@
             if DebugRun.isQuiet {
                 // An agent moves the window to its own display, then writes
                 // "go" to HOBOLA_LABEL_FILE.
-                HangWatch.label = "await-display"
-                _ = await wait(900) { HangWatch.label == "go" }
-                log("display: main window on \(window?.screen?.localizedName ?? "nothing")")
+                if HangWatch.label != "go" {
+                    HangWatch.label = "await-display"
+                    _ = await wait(900) { HangWatch.label == "go" }
+                }
+                log("display: main window at \(window.map { NSStringFromRect($0.frame) } ?? "nothing")")
             }
             if !DebugRun.isOffline {
                 HangWatch.label = "models-load"
