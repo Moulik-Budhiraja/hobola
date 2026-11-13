@@ -164,6 +164,20 @@ struct SpaceView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
+                // On the menu it came from, so it points there and not at the page.
+                .confirmationDialog(
+                    folder == nil ? "Delete “\(space.name)” for everyone?" : "Delete “\(name)”?",
+                    isPresented: $confirmingDelete, titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) {
+                        dismiss()
+                        Task {
+                            if let folder { await library.deleteFolder(folder.id) } else { await library.deleteSpace(space.id) }
+                        }
+                    }
+                } message: {
+                    Text(folder == nil ? "Its notes go back to their owners' My notes." : "Its notes and folders move up a level.")
+                }
             }
         }
         .alert(prompt == .rename ? "Rename" : "New Folder", isPresented: Binding(
@@ -172,19 +186,6 @@ struct SpaceView: View {
             TextField("Name", text: $text)
             Button("Cancel", role: .cancel) {}
             Button(prompt == .rename ? "Rename" : "Create") { submit(space: space, folder: folder) }
-        }
-        .confirmationDialog(
-            folder == nil ? "Delete “\(space.name)” for everyone?" : "Delete “\(name)”?",
-            isPresented: $confirmingDelete, titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                dismiss()
-                Task {
-                    if let folder { await library.deleteFolder(folder.id) } else { await library.deleteSpace(space.id) }
-                }
-            }
-        } message: {
-            Text(folder == nil ? "Its notes go back to their owners' My notes." : "Its notes and folders move up a level.")
         }
         .sheet(isPresented: $editingAccess) {
             if let folder { FolderAccessView(space: space, folderId: folder.id) }
