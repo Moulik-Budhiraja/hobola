@@ -35,6 +35,13 @@ enum HangWatch {
         watcher?.writeSummary()
     }
 
+    /// Marks how long a piece of main-thread work took, when it took 10 ms or more.
+    static func markIfSlow(_ name: String, since start: UInt64) {
+        guard isOn else { return }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        if ms >= 10 { mark("\(name) \(Int(ms)) ms") }
+    }
+
     /// Marks a moment in the log, such as a scenario starting.
     static func mark(_ text: String) {
         watcher?.write("MARK\t\(String(format: "%.3f", Date().timeIntervalSince1970))\t\(text)\n")

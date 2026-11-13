@@ -213,6 +213,8 @@ final class AppModel {
         // Reading these makes views that use the library update when they change.
         _ = (isListening, segments, speakers, topics, notes, topicAssignments, minute)
         if let libraryCache { return libraryCache }
+        let buildStarted = DispatchTime.now().uptimeNanoseconds
+        defer { HangWatch.markIfSlow("library build", since: buildStarted) }
         let library = Library(
             segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
             isListening: isListening, now: Date(), cache: libraryThreads,
@@ -229,6 +231,8 @@ final class AppModel {
         _ = (segments, speakers)
         let startOfDay = Calendar.current.startOfDay(for: Date())
         if let todayCache, todayCache.day == startOfDay { return todayCache.lines }
+        let buildStarted = DispatchTime.now().uptimeNanoseconds
+        defer { HangWatch.markIfSlow("today lines", since: buildStarted) }
         let lines = segments.filter { $0.start >= startOfDay }.flatMap { segment -> [TranscriptLine] in
             guard let turns = segment.turns, !turns.isEmpty else {
                 return [

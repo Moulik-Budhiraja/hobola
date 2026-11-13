@@ -323,7 +323,9 @@ final class SearchModel {
         let library = model.library
         let learned = (try? Vocabulary.fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         let key = "\(model.libraryVersion)|\(model.sharing.copiesVersion)|\(learned?.timeIntervalSince1970 ?? 0)"
+        let sourceStarted = DispatchTime.now().uptimeNanoseconds
         let source = key == indexedKey ? nil : SearchSource(model: model, library: library)
+        HangWatch.markIfSlow("search source", since: sourceStarted)
         indexedKey = key
         task = Task { [engine] in
             if let source { await engine.index(source) }

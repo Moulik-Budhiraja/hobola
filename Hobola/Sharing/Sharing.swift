@@ -239,13 +239,17 @@ final class Sharing {
         guard let model, !model.speakers.isEmpty else { return }
         let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
         var stamped = false
+        var stampNanos: UInt64 = 0
+        defer { HangWatch.mark("sync stamps \(stampNanos / 1_000_000) ms") }
         for candidate in model.library.threads
         where !candidate.isUnsorted && (candidate.parts.last?.note != nil || published[candidate.id] != nil) {
             // The note as it is now. Forget can run between two of these,
             // and a note it removed must not be sent from the earlier list.
             guard let thread = model.library.thread(candidate.id) else { continue }
             let entry = published[thread.id]
+            let stampStarted = DispatchTime.now().uptimeNanoseconds
             let stamp = stamps.stamp(thread)
+            stampNanos += DispatchTime.now().uptimeNanoseconds - stampStarted
             if let entry, entry.stamp == stamp { continue }
             let payload = payload(thread, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
             if payload.contentHash == entry?.contentHash {
