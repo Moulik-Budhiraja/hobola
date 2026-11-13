@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The record button, floating at the bottom right like Granola's. While
 /// recording, or with recordings still to upload, a pill beside it shows
-/// that and opens the recordings.
+/// that and opens the recordings. While recording the pill ends in Pause.
 struct FloatingRecorder: View {
     let open: () -> Void
 
@@ -13,26 +13,45 @@ struct FloatingRecorder: View {
         let unsent = recordings.clips.filter { !$0.uploaded }.count
         HStack(spacing: 12) {
             if recorder.isRecording || unsent > 0 {
-                Button(action: open) {
-                    HStack(spacing: 10) {
-                        if recorder.isRecording {
-                            LiveDot(interrupted: !recorder.isKeeping)
-                            if let startedAt = recorder.startedAt {
-                                Elapsed(since: startedAt)
-                                    .font(Theme.body.monospacedDigit())
+                HStack(spacing: 0) {
+                    Button(action: open) {
+                        HStack(spacing: 10) {
+                            if recorder.isRecording {
+                                LiveDot(interrupted: !recorder.isKeeping)
+                                if let startedAt = recorder.startedAt {
+                                    Elapsed(since: startedAt)
+                                        .font(Theme.body.monospacedDigit())
+                                }
+                                Spacer(minLength: 0)
+                                if recorder.isPaused {
+                                    Text("Paused")
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Level(value: recorder.level)
+                                }
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .foregroundStyle(.secondary)
+                                Text("\(plural(unsent, "recording")) to upload")
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
-                            Level(value: recorder.level)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .foregroundStyle(.secondary)
-                            Text("\(plural(unsent, "recording")) to upload")
-                            Spacer(minLength: 0)
                         }
+                        .padding(.leading, 20)
+                        .padding(.trailing, recorder.isRecording ? 8 : 20)
+                        .frame(height: 56)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 20)
-                    .frame(height: 56)
-                    .contentShape(Capsule())
+                    if recorder.isRecording {
+                        Button {
+                            recorder.togglePause()
+                        } label: {
+                            Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(width: 52, height: 56)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(recorder.isPaused ? "Resume" : "Pause")
+                    }
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Capsule())
@@ -124,22 +143,38 @@ private struct RecordButton: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Button {
-                Task { await recorder.toggle() }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(recorder.isRecording ? Theme.live : Color(uiColor: .secondarySystemFill))
-                        .frame(width: 88, height: 88)
-                    Image(systemName: recorder.isRecording ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(recorder.isRecording ? .white : .primary)
+            HStack(spacing: 20) {
+                // As wide as Pause, so the record button stays in the middle.
+                Color.clear.frame(width: 52, height: 52)
+                Button {
+                    Task { await recorder.toggle() }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(recorder.isRecording ? Theme.live : Color(uiColor: .secondarySystemFill))
+                            .frame(width: 88, height: 88)
+                        Image(systemName: recorder.isRecording ? "stop.fill" : "mic.fill")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(recorder.isRecording ? .white : .primary)
+                    }
+                    .scaleEffect(recorder.isRecording && !recorder.isPaused ? 1 + CGFloat(recorder.level) * 0.08 : 1)
+                    .animation(.easeOut(duration: 0.2), value: recorder.level)
                 }
-                .scaleEffect(recorder.isRecording ? 1 + CGFloat(recorder.level) * 0.08 : 1)
-                .animation(.easeOut(duration: 0.2), value: recorder.level)
+                .accessibilityLabel(recorder.isRecording ? "Stop" : "Record")
+                Button {
+                    recorder.togglePause()
+                } label: {
+                    Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 52, height: 52)
+                        .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(recorder.isPaused ? "Resume" : "Pause")
+                .opacity(recorder.isRecording ? 1 : 0)
+                .disabled(!recorder.isRecording)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(recorder.isRecording ? "Stop" : "Record")
 
             Group {
                 if let startedAt = recorder.startedAt {
@@ -152,7 +187,9 @@ private struct RecordButton: View {
                 }
             }
             VStack(spacing: 4) {
-                if recorder.state == .interrupted {
+                if recorder.isPaused {
+                    Text("Paused")
+                } else if recorder.state == .interrupted {
                     Text("Paused for a call")
                 } else if recorder.isMacNearby {
                     Text("Paused · Mac nearby")
@@ -175,6 +212,7 @@ private struct SessionRow: View {
     let session: Recordings.Session
     let isLive: Bool
 
+    @Environment(Recorder.self) private var recorder
     @Environment(Recordings.self) private var recordings
 
     var body: some View {
@@ -210,7 +248,7 @@ private struct SessionRow: View {
 
     private var status: String {
         let clips = session.clips
-        if isLive { return "Recording" }
+        if isLive { return recorder.isPaused ? "Paused" : "Recording" }
         if clips.contains(where: { !$0.uploaded }) {
             let sending = clips.contains { recordings.uploading.contains($0.id) }
             return sending ? "Uploading" : "Waiting to upload"

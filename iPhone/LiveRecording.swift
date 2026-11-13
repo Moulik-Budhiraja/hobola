@@ -17,11 +17,13 @@ final class LiveRecording {
 
     func update(recorder: Recorder, recordings: Recordings) {
         if recorder.isRecording, let startedAt = recorder.startedAt {
-            show(RecordingActivity.ContentState(startedAt: startedAt, paused: pauseReason(recorder)))
+            show(RecordingActivity.ContentState(
+                startedAt: startedAt, paused: pauseReason(recorder), pausedByPerson: recorder.isPaused))
         } else if recordings.hasUnsent {
             // With nothing showing, one may be waiting on the lock screen, and stays.
             guard var state else { return }
             state.paused = nil
+            state.pausedByPerson = nil
             state.stoppedAt = state.stoppedAt ?? Date()
             state.isWaiting = !recordings.isSending
             if state.isWaiting { leave(state) } else { show(state) }
@@ -48,6 +50,7 @@ final class LiveRecording {
     }
 
     private func pauseReason(_ recorder: Recorder) -> String? {
+        if recorder.isPaused { return "Paused" }
         if recorder.state == .interrupted { return "Paused for a call" }
         if recorder.isMacNearby { return "Mac nearby" }
         return nil

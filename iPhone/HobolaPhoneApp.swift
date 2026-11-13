@@ -46,6 +46,7 @@ struct HobolaPhoneApp: App {
         }
         RecordingControl.toggle = { [weak recorder] in await recorder?.toggle() }
         RecordingControl.stop = { [weak recorder] in recorder?.stop() }
+        RecordingControl.togglePause = { [weak recorder] in recorder?.togglePause() }
     }
 
     var body: some Scene {

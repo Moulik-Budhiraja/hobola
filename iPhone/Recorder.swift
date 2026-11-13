@@ -1,12 +1,14 @@
 import AVFoundation
 import Observation
+import UIKit
 import os
 
 /// Records on the iPhone until stopped, keeping only the stretches where
 /// someone is talking (see `SpeechRecorder`). The audio session is set up once
 /// and stays active the whole time, which keeps the app running with the
 /// screen locked; files start and end inside it. Picks up again after a call,
-/// and keeps nothing while this account's Mac is listening nearby.
+/// and keeps nothing while this account's Mac is listening nearby or the
+/// person has paused it.
 @MainActor
 @Observable
 final class Recorder {
@@ -27,6 +29,10 @@ final class Recorder {
     private(set) var error: String?
     /// This account's Mac is listening nearby, so nothing is kept.
     private(set) var isMacNearby = false
+    /// The person paused it, so nothing is kept until they resume. The
+    /// recording and its files carry on as one, and the microphone stays on,
+    /// as it does while the Mac is nearby, which keeps the app running.
+    private(set) var isPaused = false
 
     /// The account's beacon key, which is what its Mac's beacon is made from.
     @ObservationIgnored var beaconKey: Data? {
@@ -48,6 +54,7 @@ final class Recorder {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Clips finish a moment after stop, and still belong to the recording.
     @ObservationIgnored private var lastSessionId: UUID?
+    @ObservationIgnored private var hapticsOff: Task<Void, Never>?
 
     private static let log = Logger(subsystem: "dev.moulik.hobola.ios", category: "recorder")
 
@@ -99,7 +106,7 @@ final class Recorder {
 
     var isRecording: Bool { state != .idle }
     /// Recording and keeping what it hears.
-    var isKeeping: Bool { state == .recording && !isMacNearby }
+    var isKeeping: Bool { state == .recording && !isMacNearby && !isPaused }
 
     func toggle() async {
         if isRecording { stop() } else { await start() }
@@ -123,6 +130,7 @@ final class Recorder {
             return
         }
         nearby.watch(key: beaconKey)
+        tap(.start)
         onChange?()
     }
 
@@ -130,6 +138,7 @@ final class Recorder {
         guard isRecording else { return }
         nearby.watch(key: nil)
         isMacNearby = false
+        isPaused = false
         speech.isHolding = false
         speech.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -140,7 +149,64 @@ final class Recorder {
         // Sends the last clip and any that failed earlier, and keeps the app
         // running until they're up.
         recordings.uploadWaiting()
+        tap(.stop)
         onChange?()
+    }
+
+    // MARK: Pausing
+
+    func togglePause() {
+        if isPaused { resume() } else { pause() }
+    }
+
+    /// Keeps nothing until `resume`. A call or the Mac coming near can pause
+    /// it as well, and each of the three is lifted only by what set it.
+    func pause() {
+        guard isRecording, !isPaused else { return }
+        isPaused = true
+        hold()
+        tap(.pause)
+        onChange?()
+    }
+
+    func resume() {
+        guard isRecording, isPaused else { return }
+        isPaused = false
+        hold()
+        tap(.pause)
+        onChange?()
+    }
+
+    /// Nothing is kept while the person has paused or the Mac is listening.
+    private func hold() {
+        speech.isHolding = isPaused || isMacNearby
+    }
+
+    // MARK: Haptics
+
+    private enum Haptic {
+        case start, stop, pause
+    }
+
+    /// A tap when recording starts, a double one when it stops, and a light
+    /// one for pause and resume. iOS mutes haptics while the microphone is
+    /// on, so they're let through for a moment and muted again, which keeps
+    /// other apps' sounds and buzzes out of the recording.
+    private func tap(_ haptic: Haptic) {
+        guard UIApplication.shared.applicationState == .active else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        switch haptic {
+        case .start: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .stop: UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .pause: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        hapticsOff?.cancel()
+        hapticsOff = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+        }
     }
 
     // MARK: Listening
@@ -171,7 +237,7 @@ final class Recorder {
     private func macNearbyChanged(_ isNearby: Bool) {
         guard isRecording else { return }
         isMacNearby = isNearby
-        speech.isHolding = isNearby
+        hold()
         Self.log.info("Mac nearby: \(isNearby)")
         onChange?()
     }
@@ -189,7 +255,7 @@ final class Recorder {
         case .ended:
             // Keep recording after a call even when the system doesn't
             // suggest it: the person never stopped it.
-            if state == .interrupted { resume() }
+            if state == .interrupted { listenAgain() }
         default:
             break
         }
@@ -197,7 +263,7 @@ final class Recorder {
 
     /// After a call. The session can refuse to start again for a moment, so
     /// it's tried a few times before giving up.
-    private func resume(attempt: Int = 0) {
+    private func listenAgain(attempt: Int = 0) {
         guard state == .interrupted else { return }
         if listen() {
             error = nil
@@ -205,7 +271,7 @@ final class Recorder {
         } else if attempt < 5 {
             Task {
                 try? await Task.sleep(for: .seconds(2))
-                resume(attempt: attempt + 1)
+                listenAgain(attempt: attempt + 1)
             }
         } else {
             stop()
@@ -220,7 +286,7 @@ final class Recorder {
             try speech.start()
         } catch {
             state = .interrupted
-            resume()
+            listenAgain()
         }
     }
 }
