@@ -54,7 +54,7 @@ export default async function SharedNotePage({
   const note = result.note;
   const member = userId && (await canRead(userId, note.id));
   return (
-    <div className="h-dvh">
+    <div className="lg:h-dvh print:h-auto">
       <NoteView
         note={note}
         viewerId={member ? userId : null}

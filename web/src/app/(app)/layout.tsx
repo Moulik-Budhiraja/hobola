@@ -23,8 +23,8 @@ export default async function AppLayout({
       <ViewerProvider viewer={user}>
         <ToastProvider>
           <SearchProvider>
-            <div className="flex h-dvh flex-col md:flex-row">
-              <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px]">
+            <div className="flex h-dvh flex-col md:flex-row print:block print:h-auto">
+              <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px] print:hidden">
                 <Sidebar />
               </div>
               <SearchSwitch>

@@ -2,6 +2,7 @@ import "server-only";
 
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 
+import { writeNames } from "~/app/_components/markdown";
 import { matchRanges, queryWords, wordMatch } from "~/app/_components/match";
 import { db } from "~/server/db";
 import { notes, users } from "~/server/db/schema";
@@ -240,12 +241,7 @@ async function said(
  * dot, like the Mac's search.
  */
 function plain(body: string, people: Person[]) {
-  return body
-    .replace(
-      /@(S\d+|U-[0-9a-f]{4})/g,
-      (_match, handle: string) =>
-        people.find((p) => p.handle === handle)?.name ?? "someone",
-    )
+  return writeNames(body, people)
     .split(/\r?\n/)
     .map((line) =>
       line

@@ -54,6 +54,32 @@
   }
 }
 
+/* On paper or as a PDF: black on white whatever the screen's appearance. */
+@media print {
+  :root {
+    --bg: #ffffff;
+    --pane: #ffffff;
+    --card: #ffffff;
+    --text: #000000;
+    --text-2: rgb(0 0 0 / 0.6);
+    --text-3: rgb(0 0 0 / 0.4);
+    --line: rgb(0 0 0 / 0.15);
+    --fill: rgb(0 0 0 / 0.05);
+    --accent-text: #000000;
+    --person-1: #000000;
+    --person-2: #000000;
+    --person-3: #000000;
+    --person-4: #000000;
+    --person-5: #000000;
+    --person-6: #000000;
+    --person-7: #000000;
+    color-scheme: light;
+  }
+  @page {
+    margin: 18mm;
+  }
+}
+
 @theme {
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", ui-sans-serif,

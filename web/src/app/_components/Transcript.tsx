@@ -50,7 +50,10 @@ export function Transcript({
                   ? "var(--text-2)"
                   : personHue(person.handle);
               return (
-                <div key={index} className="flex flex-col gap-0.5">
+                <div
+                  key={index}
+                  className="flex flex-col gap-0.5 print:break-inside-avoid"
+                >
                   <div className="text-[12px] font-semibold" style={{ color }}>
                     {person?.name ?? "Unknown"}
                   </div>

@@ -23,7 +23,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={show}>
       {children}
       {text && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center">
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center print:hidden">
           <div className="bg-text text-bg rounded-full px-3.5 py-1.5 font-medium shadow-lg">
             {text}
           </div>

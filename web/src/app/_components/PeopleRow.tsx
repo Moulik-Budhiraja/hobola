@@ -117,8 +117,7 @@ export function PeopleRow({
             </span>
             {canClaim && (
               <button
-                className="text-accent-text text-[12px] hover:underline disabled:opacity-50"
-
+                className="text-accent-text text-[12px] hover:underline disabled:opacity-50 print:hidden"
                 onClick={() =>
                   claim.mutate({
                     id: noteId,
@@ -132,8 +131,7 @@ export function PeopleRow({
             )}
             {canUnclaim && (
               <button
-                className="text-text-2 text-[12px] hover:underline disabled:opacity-50"
-
+                className="text-text-2 text-[12px] hover:underline disabled:opacity-50 print:hidden"
                 onClick={() =>
                   claim.mutate({
                     id: noteId,
