@@ -65,3 +65,8 @@ Some drive the real thing and some stand in for it:
 - menu-panel opens the stand-in panel. real-panel waits while someone opens
   and closes the real menu bar panel (HOBOLA_MENU_ICON=1 shows the icon in
   a quiet run).
+
+## Idle updates
+
+update-test/README.md runs the idle-install check against a local Sparkle
+feed.
