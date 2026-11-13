@@ -48,7 +48,7 @@ struct SettingsView: View {
 // MARK: - Rows
 
 /// A group of rows with hairlines between them, under an optional small label.
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     var title: String?
     @ViewBuilder let content: () -> Content
 
@@ -69,7 +69,7 @@ private struct SettingsGroup<Content: View>: View {
 }
 
 /// A 40 pt row: what the setting is, then its control.
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let title: String
     @ViewBuilder let control: () -> Control
 
@@ -87,7 +87,7 @@ private struct SettingsRow<Control: View>: View {
 }
 
 /// A row that is only a switch.
-private struct SettingsToggle: View {
+struct SettingsToggle: View {
     let title: String
     @Binding var isOn: Bool
 
@@ -102,7 +102,7 @@ private struct SettingsToggle: View {
 }
 
 /// Quiet text beside a control, such as progress or an error.
-private struct SettingsNote: View {
+struct SettingsNote: View {
     let text: String
 
     var body: some View {
@@ -145,6 +145,7 @@ private struct CallSettings: View {
                         PillButton("Open Settings") { BrowserTabs.openSettings() }
                     }
                 }
+                NeverRecordApps(model: model)
             }
         }
         .onAppear { model.refreshSystemAudioAccess() }

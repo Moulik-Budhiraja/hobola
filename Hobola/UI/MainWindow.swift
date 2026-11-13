@@ -598,7 +598,9 @@ private struct Sidebar: View {
     }
 
     private var status: some View {
-        // Why it's paused goes where today's total is, as the menu bar's second line.
+        // Why it's paused goes where today's total is, as the menu bar's second
+        // line. So does the way to stop recording a call, and a status too
+        // long to share the row has it to itself.
         let paused = model.status == .paused ? model.pausedStatus : nil
         let (text, isLive): (String, Bool) =
             switch model.status {
@@ -618,11 +620,13 @@ private struct Sidebar: View {
                 .font(Theme.body)
                 .lineLimit(1)
             Spacer()
-            if let detail = paused?.detail {
+            if model.canStopRecordingCall {
+                CallStopMenu(model: model)
+            } else if let detail = paused?.detail {
                 Text(detail)
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)
-            } else if library.todaySeconds > 0 {
+            } else if library.todaySeconds > 0, paused.map({ $0.title == "Paused" }) ?? true {
                 Text("\(Format.duration(library.todaySeconds)) today")
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)

@@ -18,6 +18,8 @@
     /// resuming there change what the menu bar and the sidebar say, without
     /// saving the pause. `HOBOLA_PAUSED` starts it paused: `1` until resumed,
     /// `30m`, `1h` or `tomorrow` for a while, `locked` or `asleep`.
+    /// `HOBOLA_CALL=Zoom` pretends a call on that app is being recorded, and
+    /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 

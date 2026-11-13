@@ -67,6 +67,7 @@ struct MenuContentView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 2) {
+                if model.canStopRecordingCall { CallStopMenu(model: model) }
                 switch model.status {
                 case .needsMicrophoneAccess:
                     IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }

@@ -23,6 +23,9 @@ final class AppModel {
         case user
         case sleep
         case screenLocked
+        /// The call going on isn't recorded: the owner stopped it, or it's on
+        /// an app that's never recorded. Nothing is heard until it ends.
+        case callNotRecorded
     }
 
     private(set) var status: Status = .loadingModels(progress: nil) {
@@ -91,9 +94,16 @@ final class AppModel {
         didSet {
             guard recordCalls != oldValue else { return }
             UserDefaults.standard.set(recordCalls, forKey: Self.recordCallsKey)
+            skipCallIfNeverRecorded()
             Task { await reconcileCapture() }
         }
     }
+    /// Apps whose calls are never recorded, by `CallApp.id`.
+    var neverRecordApps = UserDefaults.standard.stringArray(forKey: AppModel.neverRecordAppsKey) ?? [] {
+        didSet { if neverRecordApps != oldValue { neverRecordAppsChanged() } }
+    }
+    /// The call that's left unrecorded, if the one going on is.
+    @ObservationIgnored var callSkip = CallSkip()
     private(set) var systemAudioAccess = SystemAudioPermission.status()
     /// Accessibility lets Hobola see a browser's tabs, which is how it tells
     /// a Meet from dictation. Without it, browsers never count as calls.
@@ -1409,6 +1419,7 @@ final class AppModel {
     // MARK: - Calls
 
     private func callChanged(_ event: CallDetection.Event) {
+        followCallSkip(event)
         switch event {
         case .started(let call):
             print("Call started: \(call.apps.map(\.name).joined(separator: ", "))")
@@ -1517,7 +1528,9 @@ final class AppModel {
         partialText = nil
         // The call is still going, so it keeps its record whether recording
         // is paused or has already been resumed while the last lines saved.
-        if let call = detectedCall, recordCalls {
+        // A call the owner stopped recording is finished now instead: no
+        // more of it will be recorded.
+        if let call = detectedCall, recordCalls, !isSkippingCall {
             record.endedAt = nil
             pausedCall = (record, call.startedAt)
             do {
@@ -1679,7 +1692,8 @@ final class AppModel {
         /// An offline run captures nothing, so its status only follows what
         /// would pause it.
         private func showOfflineStatus() {
-            status = pauseReasons.isEmpty ? .listening : .paused
+            let call = recordCalls ? detectedCall.map { Status.onCall(callMonitor.label(for: $0)) } : nil
+            status = pauseReasons.isEmpty ? call ?? .listening : .paused
         }
 
         /// Puts an offline run in the state its switches ask for (see `DebugRun`).
@@ -1693,6 +1707,15 @@ final class AppModel {
             case "locked": pauseReasons.insert(.screenLocked)
             case "asleep": pauseReasons.insert(.sleep)
             default: pause(for: .untilResumed)
+            }
+            // HOBOLA_CALL=Zoom pretends a call on that app is being recorded.
+            if let name = environment["HOBOLA_CALL"],
+                let app = CallApp.catalog.first(where: { $0.name == name || $0.id == name.lowercased() })
+            {
+                let call = CallDetection.Call(startedAt: Date().addingTimeInterval(-12 * 60), apps: [app], activeApps: [app])
+                detectedCall = call
+                followCallSkip(.started(call))
+                if environment["HOBOLA_CALL_STOPPED"] == "1" { stopRecordingCall() }
             }
             showOfflineStatus()
         }

@@ -121,11 +121,13 @@ extension AppModel {
 
     /// What the menu bar and the sidebar say while nothing is being heard:
     /// "Paused" and why, such as "Until 3:40 PM" or "Screen is locked".
-    /// Pausing until resumed needs no reason.
+    /// Pausing until resumed needs no reason. A call that isn't recorded
+    /// says so instead, since Resume wouldn't bring it back.
     var pausedStatus: (title: String, detail: String?) {
         if isUserPaused {
             return ("Paused", pauseUntil.map { PauseSchedule.label(until: $0, now: Date()) })
         }
+        if isSkippingCall { return ("Not recording this call", nil) }
         if pauseReasons.contains(.screenLocked) { return ("Paused", "Screen is locked") }
         return ("Paused", "Asleep")
     }
