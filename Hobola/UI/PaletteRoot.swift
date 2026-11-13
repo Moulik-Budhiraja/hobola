@@ -56,7 +56,7 @@ struct PaletteSetting: Equatable {
     }
 
     @MainActor
-    func set(_ isOn: Bool, _ model: AppModel) {
+    func set(_ isOn: Bool, _ model: AppModel) throws {
         #if DEBUG
             // A test run doesn't add itself to the login items or install the agents' command.
             if DebugRun.isOffline, toggle == .launchAtLogin || toggle == .agentAccess { return }
@@ -66,7 +66,7 @@ struct PaletteSetting: Equatable {
         case .liveTranscript: UserDefaults.standard.set(isOn, forKey: AppModel.showLiveTranscriptKey)
         case .recordCalls: model.recordCalls = isOn
         case .pauseWhenLocked: UserDefaults.standard.set(isOn, forKey: AppModel.pauseWhenLockedKey)
-        case .agentAccess: try? (isOn ? AgentAccess.install() : AgentAccess.uninstall())
+        case .agentAccess: try (isOn ? AgentAccess.install() : AgentAccess.uninstall())
         case nil: break
         }
     }
@@ -208,7 +208,10 @@ struct PaletteItem: Identifiable {
         case .now(let thread), .note(let thread): "note-\(thread.id)"
         case .shared(let note): "shared-\(note.id)"
         case .person(let person), .voice(let person): "person-\(person.id.uuidString)"
-        case .said(let line, _): "said-\(line.id)"
+        // By the line itself, not where it sits in the index, which shifts as lines are heard.
+        case .said(let line, let target):
+            line.focus.map { "said-\($0.segmentId.uuidString)-\($0.turnIndex)" }
+                ?? "said-\(target.hashValue)-\(line.time.timeIntervalSince1970)-\(line.speakerName)"
         case .setting(let setting): "setting-\(setting.id)"
         case .command(let command): "command-\(command.rawValue)"
         case .space(let route, _, _): "space-\(route.hashValue)"
@@ -507,7 +510,8 @@ extension Palette {
             window.open(target, focus: line.focus)
         case .setting(let setting):
             if let isOn = setting.isOn(model) {
-                setting.set(!isOn, model)
+                // A switch that couldn't be flipped says why, as its page of Settings does.
+                do { try setting.set(!isOn, model) } catch { show("\(error)") }
                 settingsChanged += 1
             } else {
                 leave()
@@ -570,7 +574,11 @@ extension Palette {
             copy(item.title(model))
             finish()
         case .changeSpeaker:
-            if case .said(let line, _) = item.kind, let focus = line.focus { push(.speaker(focus)) }
+            // The step's preview stays on this line, also when it was right-clicked.
+            if case .said(let line, _) = item.kind, let focus = line.focus {
+                keep(item)
+                push(.speaker(focus))
+            }
         case .copyMarkdown:
             guard let thread = item.thread else { return }
             NoteDocument(thread: thread, model: model, includesTranscript: Self.includesTranscript).copy()

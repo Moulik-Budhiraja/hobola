@@ -150,6 +150,8 @@ final class Palette {
     @ObservationIgnored private var closedAt: Date?
     @ObservationIgnored private var lastQuery = ""
     @ObservationIgnored private var audition: Task<Void, Never>?
+    /// Whether the Return that is waiting for results was ⌘Return.
+    @ObservationIgnored private var waitingKeepsOpen = false
 
     @ObservationIgnored weak var model: AppModel?
 
@@ -214,7 +216,9 @@ final class Palette {
         let rows = Self.rows(results, model)
         slowItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // A Return pressed before these landed acts now.
-        if let entry = list.land(rows.map(\.entry), for: query), step == .root, let item = item(entry.id) { run(item) }
+        if let entry = list.land(rows.map(\.entry), for: query), step == .root, let item = item(entry.id) {
+            run(item, keepsOpen: waitingKeepsOpen)
+        }
     }
 
     /// Changes whenever anything ⌘K lists does: the library, the workspace's
@@ -431,6 +435,9 @@ final class Palette {
         MainWindowController.shared.restoreFocus()
     }
 
+    /// Makes a row the one the open step is about.
+    func keep(_ item: PaletteItem) { subject = item }
+
     /// Shows one line for two seconds.
     func show(_ text: String) {
         let notice = Notice(text: text, at: Date())
@@ -636,6 +643,7 @@ final class Palette {
     func commit(keepsOpen: Bool = false) {
         guard let model else { return }
         if step == .root {
+            waitingKeepsOpen = keepsOpen
             if let entry = list.pressReturn(), let item = item(entry.id) { run(item, keepsOpen: keepsOpen) }
             return
         }
