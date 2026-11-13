@@ -377,7 +377,7 @@ struct SearchView: View {
                                 }
                                 .frame(height: 36)
                             }
-                            .id(index)
+                            .id(RowKey.person(person.id))
                         }
                     }
                     if !results.notes.isEmpty {
@@ -389,7 +389,7 @@ struct SearchView: View {
                             } content: {
                                 NoteHitRow(hit: hit)
                             }
-                            .id(index)
+                            .id(RowKey.note(hit.target))
                         }
                     }
                     if !results.said.isEmpty {
@@ -398,6 +398,7 @@ struct SearchView: View {
                         ForEach(Array(results.said.enumerated()), id: \.element.id) { offset, group in
                             SaidHeader(group: group) { open(group.target, nil) }
                                 .padding(.top, offset == 0 ? 0 : 12)
+                                .id(RowKey.said(group.target))
                             ForEach(Array(group.lines.enumerated()), id: \.element.id) { lineOffset, line in
                                 let index = starts[offset] + lineOffset
                                 ResultRow(selected: selected == index) {
@@ -405,15 +406,34 @@ struct SearchView: View {
                                 } content: {
                                     LineHitRow(line: line)
                                 }
-                                .id(index)
+                                .id(RowKey.line(line.id))
                             }
                         }
                     }
                 }
                 .padding(.top, 48)
             }
-            .onChange(of: selected) { _, index in proxy.scrollTo(index) }
+            .onChange(of: selected) { _, index in
+                let keys = rowKeys(results, people)
+                if keys.indices.contains(index) { proxy.scrollTo(keys[index]) }
+            }
         }
+    }
+
+    /// Who each row is. Rows are known by what they show rather than where
+    /// they are: as a search narrows, rows trade places, and a row known by
+    /// its place kept showing what the row before it there had.
+    private enum RowKey: Hashable {
+        case person(UUID)
+        case note(SearchTarget)
+        case said(SearchTarget)
+        case line(Int)
+    }
+
+    /// The rows the arrow keys move through, in order.
+    private func rowKeys(_ results: SearchResults, _ people: [SpeakerProfile]) -> [RowKey] {
+        people.map { RowKey.person($0.id) } + results.notes.map { RowKey.note($0.target) }
+            + results.said.flatMap { $0.lines.map { RowKey.line($0.id) } }
     }
 
     /// The row number each note's first line has, after the rows above it.
