@@ -68,6 +68,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+            // ⌘⌫ in any field with text deletes text, in a popover's field
+            // too. Without this the menu bar's Discard Voice would take it.
+            if event.keyCode == 51, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                let field = event.window?.firstResponder as? NSTextView, !field.string.isEmpty
+            {
+                field.deleteToBeginningOfLine(nil)
+                return nil
+            }
             guard let self, let window, event.window === window else { return event }
             return self.handleKey(event, in: window, model: model) ? nil : event
         }
