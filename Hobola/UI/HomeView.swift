@@ -86,8 +86,6 @@ private struct TabPill: View {
 /// Notes grouped by the day they were last talked about, newest first.
 struct NoteList: View {
     let threads: [Library.Thread]
-    /// Left out of each note's people, e.g. the person whose page this is.
-    var excluding: UUID?
 
     var body: some View {
         let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastStarted) }
@@ -108,7 +106,7 @@ struct NoteList: View {
                     .padding(.top, day == newest ? 0 : 20)
                     .padding(.bottom, 4)
                 ForEach((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted }) { thread in
-                    NoteRow(thread: thread, excluding: excluding)
+                    NoteRow(thread: thread)
                 }
             }
         }
@@ -119,7 +117,6 @@ struct NoteList: View {
 /// that moves it, and a menu of links, in place of the time.
 private struct NoteRow: View {
     let thread: Library.Thread
-    let excluding: UUID?
 
     @Environment(Navigation.self) private var navigation
     @Environment(AppModel.self) private var model
@@ -127,7 +124,7 @@ private struct NoteRow: View {
     @State private var openMenus = 0
 
     var body: some View {
-        let people = thread.people.filter { excluding == nil || $0?.id != excluding }
+        let people = thread.people
         let hasControls = !thread.isUnsorted && model.sharing.isSignedIn
         let showsControls = hasControls && (isHovering || openMenus > 0)
         Button {
