@@ -34,6 +34,9 @@ type Search = {
   searching: boolean;
   /** Undefined until the first answer comes back. */
   results: Results | undefined;
+  /** The search couldn't be made, and there are no results to show in its place. */
+  failed: boolean;
+  retry: () => void;
   /** The words to mark in the results. */
   words: string[];
   /** Where each result opens, in the order shown. */
@@ -76,6 +79,9 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
     { enabled: asked !== "", placeholderData: keepPreviousData },
   );
   const results = searching && asked !== "" ? found.data : undefined;
+  const failed = searching && asked !== "" && found.isError && !results;
+  const refetch = found.refetch;
+  const retry = useCallback(() => void refetch(), [refetch]);
   const rows = useMemo(
     () =>
       results
@@ -154,6 +160,8 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
     setQuery: change,
     searching,
     results,
+    failed,
+    retry,
     words,
     rows,
     selection: Math.min(selection, Math.max(rows.length - 1, 0)),
@@ -268,13 +276,29 @@ const rowClass = (selected: boolean) =>
 /** Notes that match, then what was said, by note. */
 function SearchResults() {
   const viewer = useViewer();
-  const { results, words, selection, opened } = useSearch();
+  const { results, failed, retry, words, selection, opened } = useSearch();
   useEffect(() => {
     document
       .querySelector(`[data-result="${selection}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [selection]);
 
+  if (failed) {
+    return (
+      <Page>
+        <p className="text-text-2 flex items-center gap-2 px-2 pt-4">
+          Couldn&apos;t search
+          <button
+            type="button"
+            onClick={retry}
+            className="text-accent-text hover:bg-fill flex h-7 items-center rounded-md px-2"
+          >
+            Try Again
+          </button>
+        </p>
+      </Page>
+    );
+  }
   if (!results || (results.notes.length === 0 && results.said.length === 0)) {
     return (
       <Page>

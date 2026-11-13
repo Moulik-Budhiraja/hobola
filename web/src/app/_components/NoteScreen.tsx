@@ -134,7 +134,10 @@ function CopyMarkdownItem({
       icon={FileText}
       onClick={() => {
         close();
-        copy(noteMarkdown(note, transcript), "Copied as Markdown");
+        copy(
+          noteMarkdown(note, transcript, window.location.origin),
+          "Copied as Markdown",
+        );
       }}
     >
       Copy as Markdown

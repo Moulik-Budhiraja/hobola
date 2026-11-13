@@ -78,10 +78,28 @@ type Note = Pick<
   "title" | "body" | "startedAt" | "durationSeconds" | "people" | "transcript"
 >;
 
-/** Dates are in the reader's timezone, so this is made in the browser. */
-export function noteMarkdown(note: Note, includesTranscript: boolean) {
+/** Links to other notes as full addresses, so they work wherever the text is pasted. */
+export function absoluteNoteLinks(body: string, origin: string) {
+  return body.replace(
+    /\]\((\/notes\/[^)\s]+)\)/g,
+    (_match, path: string) => `](${origin}${path})`,
+  );
+}
+
+/**
+ * Dates are in the reader's timezone, so this is made in the browser.
+ * `origin` is the website's address, such as `https://notes.proletic.co`.
+ */
+export function noteMarkdown(
+  note: Note,
+  includesTranscript: boolean,
+  origin: string,
+) {
   const sections = [`# ${note.title}`, meta(note)];
-  const body = writeNames(note.body, note.people).trim();
+  const body = absoluteNoteLinks(
+    writeNames(note.body, note.people),
+    origin,
+  ).trim();
   if (body) sections.push(body);
   if (includesTranscript && note.transcript.length > 0) {
     sections.push("## Transcript");

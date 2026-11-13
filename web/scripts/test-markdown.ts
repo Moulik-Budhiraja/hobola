@@ -66,7 +66,9 @@ const day = new Date(note.startedAt).toLocaleDateString(undefined, {
   year: "numeric",
 });
 
-const without = noteMarkdown(note, false);
+const site = "https://notes.example";
+
+const without = noteMarkdown(note, false, site);
 check(
   "Title, then when, how long and who, the owner last, then the body with names",
   without ===
@@ -74,7 +76,7 @@ check(
       "## Decisions\n\n- Jeffrey owns the budget, Priya reviews it, someone left early\n",
   without,
 );
-const withTranscript = noteMarkdown(note, true);
+const withTranscript = noteMarkdown(note, true, site);
 check(
   "The transcript follows when asked for: a heading per conversation, runs by speaker, asides in italics",
   withTranscript ===
@@ -90,7 +92,7 @@ check(
 );
 check(
   "No transcript section when the viewer wasn't given one",
-  noteMarkdown({ ...note, transcript: [] }, true) === without,
+  noteMarkdown({ ...note, transcript: [] }, true, site) === without,
 );
 const days = noteMarkdown(
   {
@@ -101,6 +103,7 @@ const days = noteMarkdown(
     ],
   },
   false,
+  site,
 );
 check(
   "A note over several days says from when to when",
@@ -108,4 +111,20 @@ check(
     days.split("\n")[2]!.endsWith("· 44m · Jeffrey, Priya, Moulik"),
   days.split("\n")[2],
 );
+const linked = noteMarkdown(
+  {
+    ...note,
+    body: "Follows [Kickoff](/notes/abc-123). See [the doc](https://example.com/notes/x).",
+  },
+  false,
+  site,
+);
+check(
+  "A link to another note is a full address, and other links are left alone",
+  linked.endsWith(
+    "Follows [Kickoff](https://notes.example/notes/abc-123). See [the doc](https://example.com/notes/x).\n",
+  ),
+  linked,
+);
+
 finish();
