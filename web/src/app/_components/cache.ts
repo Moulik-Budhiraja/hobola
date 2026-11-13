@@ -5,10 +5,11 @@ import { getQueryKey } from "@trpc/react-query";
 
 import { api, type RouterInputs, type RouterOutputs } from "~/trpc/react";
 
+import { useToast } from "./Toast";
 import { useViewer } from "./Viewer";
 
-// Changes show in every cached list and the sidebar as soon as they're made,
-// and roll back if the server refuses them.
+// Changes show in every cached list and the sidebar as soon as they're made.
+// If the server refuses one it rolls back, and a toast says what didn't happen.
 
 export type NoteItem = RouterOutputs["notes"]["list"][number];
 export type NoteScope = RouterInputs["notes"]["list"];
@@ -87,6 +88,7 @@ export function useMoveNote() {
   const utils = api.useUtils();
   const queryClient = useQueryClient();
   const viewer = useViewer();
+  const toast = useToast();
   const listKey = getQueryKey(api.notes.list);
   return api.notes.move.useMutation({
     onMutate: async (input) => {
@@ -142,6 +144,7 @@ export function useMoveNote() {
       if (context?.note)
         utils.notes.get.setData({ id: input.id }, context.note);
       if (context?.spaces) utils.spaces.list.setData(undefined, context.spaces);
+      toast("Couldn't move the note");
     },
     onSettled: (_data, _error, input) => {
       void utils.notes.list.invalidate();
@@ -151,9 +154,14 @@ export function useMoveNote() {
   });
 }
 
-/** Optimistic handlers for a change to the spaces and folders in the sidebar. */
+/**
+ * Optimistic handlers for a change to the spaces and folders in the sidebar.
+ * `failure` is what the toast says when the server refuses it.
+ */
 function patchSpaces<Input>(
   utils: Utils,
+  toast: (text: string) => void,
+  failure: string,
   patch: (spaces: Spaces, input: Input) => Spaces,
 ) {
   return {
@@ -172,6 +180,7 @@ function patchSpaces<Input>(
       if (context?.previous) {
         utils.spaces.list.setData(undefined, context.previous);
       }
+      toast(failure);
     },
     onSettled: () => utils.spaces.list.invalidate(),
   };
@@ -191,17 +200,21 @@ function updateFolder(
 export function useCreateSpace() {
   const utils = api.useUtils();
   return api.spaces.create.useMutation(
-    patchSpaces(utils, (spaces, input: { id?: string; name: string }) =>
-      [
-        ...spaces,
-        {
-          id: input.id ?? crypto.randomUUID(),
-          name: input.name,
-          role: "owner" as const,
-          noteCount: 0,
-          folders: [],
-        },
-      ].sort((a, b) => a.name.localeCompare(b.name)),
+    patchSpaces(
+      utils,
+      useToast(),
+      "Couldn't make the space",
+      (spaces, input: { id?: string; name: string }) =>
+        [
+          ...spaces,
+          {
+            id: input.id ?? crypto.randomUUID(),
+            name: input.name,
+            role: "owner" as const,
+            noteCount: 0,
+            folders: [],
+          },
+        ].sort((a, b) => a.name.localeCompare(b.name)),
     ),
   );
 }
@@ -209,16 +222,23 @@ export function useCreateSpace() {
 export function useRenameSpace() {
   const utils = api.useUtils();
   return api.spaces.rename.useMutation(
-    patchSpaces(utils, (spaces, input: { id: string; name: string }) =>
-      spaces.map((s) => (s.id === input.id ? { ...s, name: input.name } : s)),
+    patchSpaces(
+      utils,
+      useToast(),
+      "Couldn't rename the space",
+      (spaces, input: { id: string; name: string }) =>
+        spaces.map((s) => (s.id === input.id ? { ...s, name: input.name } : s)),
     ),
   );
 }
 
 export function useDeleteSpace() {
   const utils = api.useUtils();
-  const handlers = patchSpaces(utils, (spaces, input: { id: string }) =>
-    spaces.filter((s) => s.id !== input.id),
+  const handlers = patchSpaces(
+    utils,
+    useToast(),
+    "Couldn't delete the space",
+    (spaces, input: { id: string }) => spaces.filter((s) => s.id !== input.id),
   );
   return api.spaces.delete.useMutation({
     ...handlers,
@@ -234,6 +254,8 @@ export function useCreateFolder() {
   return api.folders.create.useMutation(
     patchSpaces(
       utils,
+      useToast(),
+      "Couldn't make the folder",
       (
         spaces,
         input: {
@@ -267,8 +289,12 @@ export function useCreateFolder() {
 export function useRenameFolder() {
   const utils = api.useUtils();
   return api.folders.rename.useMutation(
-    patchSpaces(utils, (spaces, input: { id: string; name: string }) =>
-      updateFolder(spaces, input.id, (f) => ({ ...f, name: input.name })),
+    patchSpaces(
+      utils,
+      useToast(),
+      "Couldn't rename the folder",
+      (spaces, input: { id: string; name: string }) =>
+        updateFolder(spaces, input.id, (f) => ({ ...f, name: input.name })),
     ),
   );
 }
@@ -276,24 +302,28 @@ export function useRenameFolder() {
 /** Deletes a folder. What was in it moves up to its parent. */
 export function useDeleteFolder() {
   const utils = api.useUtils();
-  const handlers = patchSpaces(utils, (spaces, input: { id: string }) =>
-    spaces.map((space) => {
-      const folder = space.folders.find((f) => f.id === input.id);
-      if (!folder) return space;
-      const moved = count(
-        [space],
-        { spaceId: space.id, folderId: folder.parentId },
-        folder.noteCount,
-      )[0]!;
-      return {
-        ...moved,
-        folders: moved.folders
-          .filter((f) => f.id !== input.id)
-          .map((f) =>
-            f.parentId === input.id ? { ...f, parentId: folder.parentId } : f,
-          ),
-      };
-    }),
+  const handlers = patchSpaces(
+    utils,
+    useToast(),
+    "Couldn't delete the folder",
+    (spaces, input: { id: string }) =>
+      spaces.map((space) => {
+        const folder = space.folders.find((f) => f.id === input.id);
+        if (!folder) return space;
+        const moved = count(
+          [space],
+          { spaceId: space.id, folderId: folder.parentId },
+          folder.noteCount,
+        )[0]!;
+        return {
+          ...moved,
+          folders: moved.folders
+            .filter((f) => f.id !== input.id)
+            .map((f) =>
+              f.parentId === input.id ? { ...f, parentId: folder.parentId } : f,
+            ),
+        };
+      }),
   );
   return api.folders.delete.useMutation({
     ...handlers,
@@ -308,6 +338,7 @@ export function useDeleteFolder() {
 export function useSetFolderAccess() {
   const utils = api.useUtils();
   const viewer = useViewer();
+  const toast = useToast();
   return api.folders.setAccess.useMutation({
     onMutate: async (input) => {
       await Promise.all([
@@ -341,6 +372,7 @@ export function useSetFolderAccess() {
       if (context?.access) {
         utils.folders.access.setData({ id: input.id }, context.access);
       }
+      toast("Couldn't change who can see the folder");
     },
     onSettled: (_data, _error, input) => {
       void utils.spaces.list.invalidate();

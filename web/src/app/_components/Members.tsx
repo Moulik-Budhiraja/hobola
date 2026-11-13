@@ -9,6 +9,7 @@ import { api } from "~/trpc/react";
 
 import { initial } from "./format";
 import { Page } from "./Page";
+import { useToast } from "./Toast";
 import {
   Icon,
   MenuItem,
@@ -69,12 +70,14 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const router = useRouter();
   const viewer = useViewer();
   const utils = api.useUtils();
+  const toast = useToast();
   const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   const people = api.spaces.people.useQuery(undefined, { enabled: isOwner });
   const [email, setEmail] = useState("");
 
-  /** Shows a change to the list straight away, and puts it back if it fails. */
+  /** Shows a change to the list straight away. If it fails, puts it back and says so. */
   const optimistic = <Input,>(
+    failure: (input: Input) => string,
     change: (data: MembersData, input: Input) => MembersData,
   ) => ({
     onMutate: async (input: Input) => {
@@ -87,39 +90,53 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
     },
     onError: (
       _error: unknown,
-      _input: Input,
+      input: Input,
       context?: { previous?: MembersData },
     ) => {
       if (context?.previous) {
         utils.spaces.members.setData({ id: spaceId }, context.previous);
       }
+      toast(failure(input));
     },
     onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
   });
 
   const invite = api.spaces.invite.useMutation({
     onSuccess: () => setEmail(""),
+    onError: () => toast("Couldn't invite them"),
     onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
   });
   const cancel = api.spaces.cancelInvite.useMutation(
-    optimistic((data, input: { email: string }) => ({
-      ...data,
-      invited: data.invited.filter((e) => e !== input.email),
-    })),
+    optimistic(
+      () => "Couldn't cancel the invite",
+      (data, input: { email: string }) => ({
+        ...data,
+        invited: data.invited.filter((e) => e !== input.email),
+      }),
+    ),
   );
   const setRole = api.spaces.setRole.useMutation(
-    optimistic((data, input: { userId: string; role: "owner" | "member" }) => ({
-      ...data,
-      joined: data.joined.map((m) =>
-        m.id === input.userId ? { ...m, role: input.role } : m,
-      ),
-    })),
+    optimistic(
+      () => "Couldn't change their role",
+      (data, input: { userId: string; role: "owner" | "member" }) => ({
+        ...data,
+        joined: data.joined.map((m) =>
+          m.id === input.userId ? { ...m, role: input.role } : m,
+        ),
+      }),
+    ),
   );
   const remove = api.spaces.removeMember.useMutation({
-    ...optimistic((data, input: { userId: string }) => ({
-      ...data,
-      joined: data.joined.filter((m) => m.id !== input.userId),
-    })),
+    ...optimistic(
+      (input) =>
+        input.userId === viewer.id
+          ? "Couldn't leave the space"
+          : "Couldn't remove them",
+      (data, input: { userId: string }) => ({
+        ...data,
+        joined: data.joined.filter((m) => m.id !== input.userId),
+      }),
+    ),
     onSuccess: (_data, input) => {
       if (input.userId === viewer.id) {
         void utils.spaces.list.invalidate();

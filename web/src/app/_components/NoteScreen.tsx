@@ -14,6 +14,7 @@ import { accessLabels, useCopyText, useLinkTranscript } from "./links";
 import { noteMarkdown } from "./markdown";
 import { MoveMenu, placeIcon } from "./MoveMenu";
 import { NoteView } from "./NoteView";
+import { useToast } from "./Toast";
 import { focusedLine } from "./Transcript";
 import {
   Icon,
@@ -178,6 +179,7 @@ function ShareMenu({ note }: { note: Note }) {
   const inSpace = note.spaceId !== null;
   const include = useLinkTranscript();
   const utils = api.useUtils();
+  const toast = useToast();
   const copyText = useCopyText();
   const links = api.notes.links.useQuery({ id: noteId });
   const revoke = api.notes.revokeLink.useMutation({
@@ -189,8 +191,10 @@ function ShareMenu({ note }: { note: Note }) {
       );
       return { previous };
     },
-    onError: (_error, _input, context) =>
-      utils.notes.links.setData({ id: noteId }, context?.previous),
+    onError: (_error, _input, context) => {
+      utils.notes.links.setData({ id: noteId }, context?.previous);
+      toast("Couldn't turn off the link");
+    },
     onSettled: () => utils.notes.links.invalidate({ id: noteId }),
   });
   const live = (links.data ?? []).filter((l) => !l.revokedAt);
