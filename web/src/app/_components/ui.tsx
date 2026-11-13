@@ -64,7 +64,7 @@ export function NoteAvatar({
           key={index}
           className="ring-bg absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2"
           style={{
-            left: index * 18,
+            left: `${index * 1.125}rem`,
             zIndex: 3 - index,
             background: face.slot
               ? `var(--person-${face.slot})`
@@ -77,7 +77,7 @@ export function NoteAvatar({
       {faces.length > 3 && (
         <span
           className="bg-bg ring-bg text-text-2 absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold ring-2"
-          style={{ left: 36 }}
+          style={{ left: "2.25rem" }}
         >
           <span className="bg-fill flex size-full items-center justify-center rounded-full pl-[3px]">
             +{faces.length - 2}
