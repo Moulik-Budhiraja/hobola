@@ -8,7 +8,7 @@ One list model everywhere, a who/when query on ⌘K, and no search page.
 
 - Every list in the app (People, Home, a note's transcript, the palette) has a highlighted row and the same keys: ↑↓ move, Return does the row's main thing, ⌘J shows its actions, Space or ⌘Y plays its audio.
 - ⌘K is that list over everything: people, voices, notes, what was said, settings, commands, spaces.
-- ⌘F filters the page you are on. ⌘K is global.
+- ⌘F filters the page you are on. ⌘K searches everything.
 - The palette is always two panes, so nothing moves while arrowing: the list on the left, a preview of the selected row on the right.
 - Steps (name a voice, merge, a row's actions) happen in the same panel: the field shows the step as a chip and the list becomes that step's choices.
 
@@ -295,7 +295,7 @@ The menu bar exists only while the main window is open. Every action with a shor
 
 Items that don't apply are disabled, not hidden.
 
-## Global entry
+## Opening it
 
 - **Popover:** ⌘K in the menu bar popover opens the main window with the palette. The popover is 410 wide and can't hold two panes.
 - **System-wide:** none. There is no global shortcut, and none is planned.
