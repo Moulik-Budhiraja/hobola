@@ -218,8 +218,8 @@ private struct GeneralSettings: View {
             }
         }
         .onAppear { name = model.owner?.name ?? "" }
-        // The owner is known a moment after launch, and undoing a rename changes their name.
-        .onChange(of: [model.owner?.id.uuidString, model.owner?.name]) { name = model.owner?.name ?? "" }
+        // The owner is known a moment after launch.
+        .onChange(of: model.owner?.id) { name = model.owner?.name ?? "" }
         .onDisappear(perform: saveName)
     }
 

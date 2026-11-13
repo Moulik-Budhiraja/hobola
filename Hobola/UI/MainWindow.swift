@@ -9,7 +9,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private(set) var window: NSWindow?
     private(set) var navigation: Navigation?
-    private var undoManager: UndoManager?
     /// Escape, swipes and the mouse's side buttons, for moving between pages.
     private var input: NavigationInput?
 
@@ -61,7 +60,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
 
-        undoManager = model.speakerHistory.manager
         let navigation = Navigation()
         self.navigation = navigation
         input = NavigationInput(window: window, navigation: navigation, model: model)
@@ -71,13 +69,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         return window
-    }
-
-    /// Edit › Undo and Redo in this window work on edits to speakers. A text
-    /// field being typed in keeps its own undo here until it's done, so ⌘Z
-    /// there still undoes typing.
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
-        undoManager
     }
 
     func windowWillClose(_ notification: Notification) {
