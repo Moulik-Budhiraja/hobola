@@ -28,6 +28,8 @@ struct SearchResults: Decodable {
         /// How many more lines matched than are shown.
         let more: Int
 
+        var saidId: String { "said:\(note.id)" }
+
         private enum CodingKeys: String, CodingKey { case note, lines, more }
 
         init(from decoder: Decoder) throws {
@@ -202,7 +204,10 @@ struct SearchView: View {
             }
             if !results.said.isEmpty {
                 FeedHeader("Said")
-                ForEach(results.said, id: \.note.id) { group in
+                // Their own IDs: a note found in both sections would otherwise
+                // be the same row twice to the lazy stack, which then shows
+                // the note's row in place of what was said.
+                ForEach(results.said, id: \.saidId) { group in
                     SaidGroup(group: group, words: words)
                 }
             }
