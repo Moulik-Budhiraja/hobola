@@ -75,9 +75,11 @@ enum BeaconKey {
         nonisolated(unsafe) private static var held = ProcessInfo.processInfo.environment["HOBOLA_BEACON_KEY"]
             .flatMap { Data(base64Encoded: $0) }
 
-        static func load() -> Data? { held }
-        static func save(_ key: Data) { held = key }
-        static func delete() { held = nil }
+        private static let lock = NSLock()
+
+        static func load() -> Data? { lock.withLock { held } }
+        static func save(_ key: Data) { lock.withLock { held = key } }
+        static func delete() { lock.withLock { held = nil } }
     #else
     static func load() -> Data? {
         let query: [String: Any] = [
