@@ -39,6 +39,9 @@ struct TopicAssignment: Codable, Hashable {
     var topic: Int?
     /// What an aside was about, or what the noise was.
     var note: String?
+    /// Set when the owner moved the line here by hand, so a segmenter run
+    /// that began before the move doesn't put it back.
+    var isManual: Bool? = nil
 }
 
 /// Rules shared by the `topics` command the agent runs and the app's final check.

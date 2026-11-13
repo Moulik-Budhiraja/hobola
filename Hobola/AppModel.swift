@@ -726,6 +726,40 @@ final class AppModel {
         }
     }
 
+    /// Moves a conversation's lines to another note, or to a new one when
+    /// `destination` is nil, and has both notes written again. A note left
+    /// with no lines goes, with its published copy. Returns the note the
+    /// lines are in now, or nil when nothing moved.
+    @discardableResult
+    func move(_ segmentIds: Set<UUID>, to destination: Int?) async -> Int? {
+        let times = Dictionary(segments.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first })
+        let moved: TopicStore.Stored.Move
+        do {
+            guard let result = try await segmenter.topics.move(segmentIds, to: destination, segmentTimes: times) else {
+                return nil
+            }
+            moved = result
+            // A note being written now read the lines where they were.
+            await noteWriter.forgot()
+            try await noteWriter.notes.remove(moved.sources.union([moved.destination]))
+        } catch {
+            print("Failed to move the conversation: \(error)")
+            await reloadNotes()
+            return nil
+        }
+        await briefWriter.forget(noteIds: moved.emptied)
+        Vocabulary.forget(topics: moved.emptied)
+        await reloadNotes()
+        let library = library
+        await sharing.unpublish(moved.emptied.filter { library.thread($0) == nil })
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return moved.destination }
+        #endif
+        checkForNotesNow()
+        return moved.destination
+    }
+
     /// Sends what changed to the notes server now, not at the next check.
     private func syncSoon() {
         #if DEBUG

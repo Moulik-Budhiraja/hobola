@@ -33,4 +33,79 @@ extension TopicStore.Stored {
         }
         return before != (topics.count, assignments.count)
     }
+
+    /// What a move by hand changed.
+    struct Move: Equatable {
+        /// The topic the lines are in now, which is new when none was given.
+        let destination: Int
+        /// The topics they came from.
+        let sources: Set<Int>
+        /// The sources left with no lines, which were removed.
+        let emptied: Set<Int>
+    }
+
+    /// Files these utterances under `destination`, or under a new closed
+    /// topic when it's nil, so the note writer writes that note next. An
+    /// aside stays an aside. A topic left with no lines is removed, as when
+    /// its lines are forgotten. Nil when there was nothing to move.
+    mutating func move(_ segmentIds: Set<UUID>, to destination: Int?, segmentTimes: [UUID: Date], now: Date = Date())
+        -> Move?
+    {
+        if let destination, !topics.contains(where: { $0.id == destination }) { return nil }
+        let moving = segmentIds.filter { segmentTimes[$0] != nil && assignments[$0.uuidString]?.topic != destination }
+        guard !moving.isEmpty else { return nil }
+        let sources = Set(moving.compactMap { assignments[$0.uuidString]?.topic })
+
+        let target: Int
+        if let destination {
+            target = destination
+        } else {
+            let times = moving.compactMap { segmentTimes[$0] }
+            let from = sources.sorted().compactMap { id in topics.first { $0.id == id } }
+                .map { "\($0.label) \"\($0.title)\"" }.joined(separator: ", ")
+            target = nextTopicId
+            nextTopicId += 1
+            topics.append(
+                Topic(
+                    id: target, title: "New note",
+                    description: from.isEmpty ? "A conversation filed by hand." : "A conversation moved out of \(from) by hand.",
+                    continues: nil, isClosed: true, firstLineAt: times.min() ?? now, lastLineAt: times.max() ?? now,
+                    createdAt: now, updatedAt: now))
+            topics.sort { $0.id < $1.id }
+        }
+        for id in moving {
+            let old = assignments[id.uuidString]
+            let isAside = old?.kind == .aside
+            assignments[id.uuidString] = TopicAssignment(
+                kind: isAside ? .aside : .topic, topic: target, note: isAside ? old?.note : nil, isManual: true)
+        }
+
+        let remaining = Set(assignments.values.compactMap(\.topic))
+        let emptied = sources.subtracting(remaining)
+        topics.removeAll { emptied.contains($0.id) }
+        for index in topics.indices {
+            if let earlier = topics[index].continues, emptied.contains(earlier) { topics[index].continues = nil }
+            if sources.contains(topics[index].id) || topics[index].id == target { topics[index].updatedAt = now }
+        }
+        refreshLineTimes(for: sources.union([target]), segmentTimes: segmentTimes)
+        return Move(destination: target, sources: sources, emptied: emptied)
+    }
+
+    /// Sets when these topics' first and last lines were said, from the lines filed in them.
+    mutating func refreshLineTimes(for ids: Set<Int>, segmentTimes: [UUID: Date]) {
+        var first: [Int: Date] = [:]
+        var last: [Int: Date] = [:]
+        for (key, assignment) in assignments {
+            guard let id = assignment.topic, ids.contains(id), let uuid = UUID(uuidString: key),
+                let time = segmentTimes[uuid]
+            else { continue }
+            first[id] = min(first[id] ?? time, time)
+            last[id] = max(last[id] ?? time, time)
+        }
+        for index in topics.indices {
+            let id = topics[index].id
+            if let time = first[id] { topics[index].firstLineAt = time }
+            if let time = last[id] { topics[index].lastLineAt = time }
+        }
+    }
 }

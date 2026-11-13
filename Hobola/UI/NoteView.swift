@@ -445,7 +445,7 @@ struct TranscriptPane: View {
                         collapsedRow(conversation)
                             .padding(.horizontal, 16)
                         if expanded.contains(conversation.id) {
-                            ConversationRows(model: model, conversation: conversation, focus: focus)
+                            ConversationRows(model: model, thread: thread, conversation: conversation, focus: focus)
                             Color.clear.frame(height: 16)
                         }
                     }
@@ -464,7 +464,7 @@ struct TranscriptPane: View {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
                         ConversationRows(
-                            model: model, conversation: conversation, focus: focus,
+                            model: model, thread: thread, conversation: conversation, focus: focus,
                             partialText: conversation.isLive ? model.partialText : nil)
                     }
                     Color.clear.frame(height: 24).id(Self.end)
@@ -550,6 +550,7 @@ private struct GapDivider: View {
 /// run of lines.
 private struct ConversationRows: View {
     let model: AppModel
+    let thread: Library.Thread
     let conversation: Library.Conversation
     var focus: Navigation.LineFocus?
     var partialText: String?
@@ -569,8 +570,7 @@ private struct ConversationRows: View {
                         .font(Theme.subheadlineBold)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    LinkButton("Move to…", font: Theme.subheadline) {}
-                        .disabled(true)
+                    MoveConversationMenu(model: model, thread: thread, conversation: conversation)
                 }
             }
             ForEach(Self.groups(conversation), id: \.first!.id) { group in
