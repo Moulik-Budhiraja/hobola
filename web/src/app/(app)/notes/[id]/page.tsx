@@ -8,7 +8,6 @@ export default async function NotePage({
 }) {
   const { id } = await params;
   void api.notes.get.prefetch({ id });
-  void api.notes.links.prefetch({ id });
   return (
     <HydrateClient>
       <NoteScreen id={id} />
