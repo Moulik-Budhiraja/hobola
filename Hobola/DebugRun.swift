@@ -20,6 +20,8 @@
     /// `30m`, `1h` or `tomorrow` for a while, `locked` or `asleep`.
     /// `HOBOLA_CALL=Zoom` pretends a call on that app is being recorded, and
     /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
+    /// In any debug run, `HOBOLA_BATTERY=15` pretends the Mac is on battery
+    /// at 15%, and `HOBOLA_BATTERY=15+` that it's plugged in.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 

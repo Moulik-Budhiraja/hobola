@@ -23,6 +23,8 @@ final class AppModel {
         case user
         case sleep
         case screenLocked
+        /// Running on a battery that's below the level chosen in Settings.
+        case battery
         /// The call going on isn't recorded: the owner stopped it, or it's on
         /// an app that's never recorded. Nothing is heard until it ends.
         case callNotRecorded
@@ -47,6 +49,26 @@ final class AppModel {
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
     private(set) var pauseReasons: Set<PauseReason> = AppModel.savedPause().paused ? [.user] : []
+    /// Stop listening when the battery is low, and how low that is, in percent.
+    var pausesOnLowBattery = UserDefaults.standard.object(forKey: AppModel.lowBatteryPauseKey) as? Bool ?? true {
+        didSet {
+            guard pausesOnLowBattery != oldValue else { return }
+            UserDefaults.standard.set(pausesOnLowBattery, forKey: Self.lowBatteryPauseKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    var lowBatteryThreshold =
+        UserDefaults.standard.object(forKey: AppModel.lowBatteryThresholdKey) as? Int ?? BatteryRule.defaultThreshold
+    {
+        didSet {
+            guard lowBatteryThreshold != oldValue else { return }
+            UserDefaults.standard.set(lowBatteryThreshold, forKey: Self.lowBatteryThresholdKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    /// What the Mac is running on, kept current by `powerMonitor`.
+    var power = PowerState.current()
+    @ObservationIgnored let powerMonitor = PowerMonitor()
     /// When a pause for a while ends by itself. Nil when paused until resumed.
     var pauseUntil: Date? = AppModel.savedPause().until
     @ObservationIgnored var pauseEndTask: Task<Void, Never>?
@@ -189,6 +211,7 @@ final class AppModel {
         observeSystemEvents()
         observeInputDevices()
         schedulePauseEnd()
+        watchPower()
         callMonitor.onEvent = { [weak self] event in self?.callChanged(event) }
         callMonitor.onProcessesChanged = { [weak self] in self?.retargetCall() }
         callMonitor.start()

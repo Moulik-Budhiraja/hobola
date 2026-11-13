@@ -45,3 +45,34 @@ struct NeverRecordApps: View {
         }
     }
 }
+
+/// "Battery is below 20%": the switch turns the rule off, and the menu picks
+/// how low. Not shown on a Mac with no battery.
+struct BatterySetting: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        if model.power.hasBattery {
+            SettingsRow(title: "Battery is below") {
+                ThemedMenu(width: 120, debugName: "battery") { close in
+                    VStack(spacing: 0) {
+                        ForEach(BatteryRule.thresholds, id: \.self) { percent in
+                            MenuRow(title: "\(percent)%", checked: percent == model.lowBatteryThreshold) {
+                                close()
+                                model.lowBatteryThreshold = percent
+                            }
+                        }
+                    }
+                } label: { isOpen in
+                    PillLabel(title: "\(model.lowBatteryThreshold)%", isOpen: isOpen)
+                }
+                .disabled(!model.pausesOnLowBattery)
+                .opacity(model.pausesOnLowBattery ? 1 : 0.4)
+                Toggle(isOn: $model.pausesOnLowBattery) { EmptyView() }
+                    .toggleStyle(.hobola)
+                    .fixedSize()
+                    .accessibilityLabel("Battery is below")
+            }
+        }
+    }
+}

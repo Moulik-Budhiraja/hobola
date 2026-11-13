@@ -204,10 +204,7 @@ private struct GeneralSettings: View {
                 SettingsToggle(title: "The screen is locked", isOn: $pausesWhenLocked)
                 SettingsToggle(title: "Another app is using the mic", isOn: .constant(false))
                     .unavailable()
-                SettingsRow(title: "Battery is below") {
-                    PillLabel(title: "20%", isOpen: false)
-                }
-                .unavailable()
+                BatterySetting(model: model)
             }
             SettingsGroup(title: "Notes") {
                 SettingsRow(title: "Summarize with") {

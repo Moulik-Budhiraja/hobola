@@ -128,6 +128,7 @@ extension AppModel {
             return ("Paused", pauseUntil.map { PauseSchedule.label(until: $0, now: Date()) })
         }
         if isSkippingCall { return ("Not recording this call", nil) }
+        if pauseReasons.contains(.battery) { return ("Paused", "Battery is low") }
         if pauseReasons.contains(.screenLocked) { return ("Paused", "Screen is locked") }
         return ("Paused", "Asleep")
     }
