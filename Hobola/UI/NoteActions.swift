@@ -84,6 +84,42 @@ struct NoteMoreMenu: View {
     }
 }
 
+/// Right-clicking a note's row: open it, rename it, copy it or a link to it,
+/// or delete it. Links for other people stay in the row's "…".
+struct NoteRowMenu: View {
+    let model: AppModel
+    let thread: Library.Thread
+    let open: () -> Void
+
+    @AppStorage("sharesTranscript") private var includesTranscript = true
+
+    var body: some View {
+        Button("Open", action: open)
+        if !thread.isUnsorted {
+            Button("Rename…") {
+                // After the menu has closed.
+                DispatchQueue.main.async {
+                    if let title = promptForTitle(thread.title) { model.renameNote(thread.id, to: title) }
+                }
+            }
+        }
+        Divider()
+        Button("Copy as Markdown") {
+            NoteDocument(thread: thread, model: model, includesTranscript: includesTranscript).copy()
+        }
+        if !thread.isUnsorted {
+            Button("Copy Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(AppModel.link(toNote: thread.id), forType: .string)
+            }
+            Divider()
+            Button("Delete…") {
+                DispatchQueue.main.async { model.confirmDeletingNote(thread) }
+            }
+        }
+    }
+}
+
 /// Asks for a note's new title, from a list where it can't be edited in
 /// place. Nil when cancelled.
 @MainActor
@@ -100,6 +136,9 @@ func promptForTitle(_ current: String) -> String? {
 }
 
 extension AppModel {
+    /// The link that opens a note here, as agents and other notes write it.
+    nonisolated static func link(toNote id: Int) -> String { "hobola://note/\(id)" }
+
     /// Asks, then deletes the note with its transcript and audio. True when
     /// it was deleted.
     @discardableResult
