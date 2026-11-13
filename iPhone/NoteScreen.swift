@@ -18,6 +18,8 @@ struct NoteScreen: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        // The copy on disk, before the first frame.
+        .onAppear { library.restoreNote(id) }
         .task {
             await library.loadNote(id)
         }

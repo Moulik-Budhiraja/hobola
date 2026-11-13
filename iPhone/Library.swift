@@ -36,8 +36,10 @@ struct Device: Decodable, Identifiable, Hashable {
 
 /// Everything the website shows, read from the same procedures with the same
 /// access rules, and kept in memory so going back to a page shows it at once
-/// while it refreshes. Changes show straight away and are undone if the
-/// server refuses them.
+/// while it refreshes. The account, the lists and the notes opened are also
+/// kept on disk (see `Offline`), so they show at launch and without a
+/// network. Changes show straight away and are undone if the server refuses
+/// them.
 @MainActor
 @Observable
 final class Library {
@@ -54,9 +56,21 @@ final class Library {
     /// Called with the account's beacon key when it's known, and nil after signing out.
     @ObservationIgnored var onBeaconKey: ((Data?) -> Void)?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// The copy on disk for the account signed in now.
+    @ObservationIgnored private var offline: Offline?
+    /// Lists shown since launch. Only these are refreshed, so the ones that
+    /// came from disk and haven't been looked at cost nothing.
+    @ObservationIgnored private var opened: Set<NoteScope> = []
 
     init(account: Account) {
         self.account = account
+        guard let store = store() else { return }
+        if let saved = store.account() {
+            me = saved.me
+            myCount = saved.myCount
+        }
+        lists = store.lists()
+        store.trim()
     }
 
     var spaces: [ServerSpace] { me?.spaces ?? [] }
@@ -74,19 +88,40 @@ final class Library {
         }
     }
 
-    /// Runs a request, signing out when the token stopped working and
-    /// showing anything else that went wrong.
-    @discardableResult
-    private func run<T>(_ work: (NotesServer) async throws -> T) async -> T? {
-        guard let server = account.server else { return nil }
+    /// Why a request gave nothing back.
+    private enum Stopped: Error {
+        case signedOut
+        case cancelled
+        /// The server refused, with its status, or with nil it wasn't reached.
+        case failed(status: Int?, message: String)
+    }
+
+    /// Runs a request, signing out when the token stopped working.
+    private func attempt<T>(_ work: (NotesServer) async throws -> T) async -> Result<T, Stopped> {
+        guard let server = account.server else { return .failure(.signedOut) }
         do {
-            return try await work(server)
+            return .success(try await work(server))
         } catch NotesServer.Failure.signedOut {
             account.signedOut()
+            return .failure(.signedOut)
         } catch is CancellationError {
+            return .failure(.cancelled)
         } catch let error as URLError where error.code == .cancelled {
+            return .failure(.cancelled)
+        } catch NotesServer.Failure.server(let status, let message) {
+            return .failure(.failed(status: status, message: message))
         } catch {
-            show(error.localizedDescription)
+            return .failure(.failed(status: nil, message: error.localizedDescription))
+        }
+    }
+
+    /// Runs a request and shows anything that went wrong.
+    @discardableResult
+    private func run<T>(_ work: (NotesServer) async throws -> T) async -> T? {
+        switch await attempt(work) {
+        case .success(let value): return value
+        case .failure(.failed(_, let message)): show(message)
+        case .failure: break
         }
         return nil
     }
@@ -100,6 +135,24 @@ final class Library {
         links = [:]
         myCount = nil
         devices = nil
+        opened = []
+        offline = nil
+        Offline.removeAll()
+    }
+
+    /// The copy on disk for the account signed in now. Nil when signed out.
+    private func store() -> Offline? {
+        guard let token = account.server?.token else {
+            offline = nil
+            return nil
+        }
+        if offline?.token != token { offline = Offline(token: token) }
+        return offline
+    }
+
+    private func saveAccount() {
+        guard let me else { return }
+        store()?.save(Offline.SavedAccount(me: me, myCount: myCount))
     }
 
     // MARK: - Reading
@@ -115,6 +168,7 @@ final class Library {
     func loadMe() async {
         guard let fresh: ServerMe = await run({ try await $0.get("/api/mac/me") }) else { return }
         me = fresh
+        saveAccount()
         // Kept in the keychain, for when the app starts in the background.
         if let server = account.server {
             onBeaconKey?(await BeaconKey.refresh(from: server))
@@ -122,22 +176,47 @@ final class Library {
     }
 
     private func loadCount() async {
-        if let count: Int = await run({ try await $0.query("notes.count", JSON.null) }) { myCount = count }
-    }
-
-    func load(_ scope: NoteScope) async {
-        if let list: [SharedNoteSummary] = await run({ try await $0.query("notes.list", scope.input) }) {
-            lists[scope] = list
+        if let count: Int = await run({ try await $0.query("notes.count", JSON.null) }) {
+            myCount = count
+            saveAccount()
         }
     }
 
-    func loadNote(_ id: String) async {
-        if let note: SharedNote = await run({ try await $0.get("/api/mac/notes/\(id)") }) { notes[id] = note }
+    func load(_ scope: NoteScope) async {
+        opened.insert(scope)
+        if let list: [SharedNoteSummary] = await run({ try await $0.query("notes.list", scope.input) }) {
+            lists[scope] = list
+            store()?.save(list, for: scope)
+        }
     }
 
-    /// Lists already loaded, refreshed after something moved.
+    /// Shows the copy of a note on disk, if there is one, until the server answers.
+    func restoreNote(_ id: String) {
+        guard notes[id] == nil, let saved = store()?.note(id) else { return }
+        notes[id] = saved
+    }
+
+    func loadNote(_ id: String) async {
+        restoreNote(id)
+        switch await attempt({ try await $0.get("/api/mac/notes/\(id)", as: SharedNote.self) }) {
+        case .success(let note):
+            notes[id] = note
+            store()?.save(note)
+        case .failure(.failed(let status, let message)):
+            // Deleted, or the viewer can no longer see it, so the copy goes too.
+            if status == 403 || status == 404 {
+                notes[id] = nil
+                store()?.remove(noteId: id)
+            }
+            show(message)
+        case .failure:
+            break
+        }
+    }
+
+    /// Lists shown since launch, refreshed after something moved.
     private func reloadLists() async {
-        for scope in lists.keys { await load(scope) }
+        for scope in opened { await load(scope) }
         await loadCount()
     }
 
