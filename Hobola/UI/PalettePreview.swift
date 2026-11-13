@@ -442,11 +442,21 @@ private struct SaidPreview: View {
     let line: SearchResults.LineHit
     let group: (title: String, date: Date, more: Int)?
 
+    /// Where the line is now: lines heard since the search move everything after them.
+    private func position(in lines: [SearchSource.Line]) -> Int? {
+        let plain = String(line.full.characters)
+        func isThisLine(_ index: Int) -> Bool {
+            guard lines.indices.contains(index) else { return false }
+            if let focus = line.focus { return lines[index].focus == focus }
+            return lines[index].time == line.time && lines[index].text == plain
+        }
+        return isThisLine(line.id) ? line.id : lines.indices.first(where: isThisLine)
+    }
+
     var body: some View {
         let lines = palette.search.source?.lines ?? []
-        let around = lines.indices.contains(line.id)
-            ? (max(line.id - 2, 0)...min(line.id + 2, lines.count - 1)).filter { lines[$0].note == lines[line.id].note }
-            : []
+        let at = position(in: lines)
+        let around = at.map { at in (max(at - 2, 0)...min(at + 2, lines.count - 1)).filter { lines[$0].note == lines[at].note } } ?? []
         VStack(alignment: .leading, spacing: 20) {
             if let group { PreviewTitle(title: group.title, detail: Format.dayAndTime(line.time)) }
             VStack(alignment: .leading, spacing: 14) {
@@ -454,8 +464,8 @@ private struct SaidPreview: View {
                     let other = lines[index]
                     PreviewLine(
                         time: other.time, name: other.speakerName, color: other.color,
-                        text: index == line.id ? line.full : AttributedString(other.text), isDim: index != line.id,
-                        isFound: index == line.id)
+                        text: index == at ? line.full : AttributedString(other.text), isDim: index != at,
+                        isFound: index == at)
                 }
                 if around.isEmpty {
                     PreviewLine(time: line.time, name: line.speakerName, color: line.color, text: line.full, isFound: true)
