@@ -148,7 +148,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const suggestions = (people.data ?? []).filter(
     (p) => !joined.some((j) => j.id === p.id),
   );
-  const error = invite.error ?? remove.error ?? setRole.error;
 
   return (
     <div className="flex flex-col gap-6">
@@ -175,7 +174,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
           </button>
         </form>
       )}
-      {error && <p className="text-danger px-2">{error.message}</p>}
       <ul className="flex flex-col gap-1">
         {joined.map((member) => {
           const name = member.name ?? member.email;
