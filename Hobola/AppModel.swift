@@ -1667,6 +1667,11 @@ final class AppModel {
     }
 
     #if DEBUG
+        /// Runs the language pass now, for scripted test runs.
+        func debugRunLanguagePass() async {
+            await runLanguagePass()
+        }
+
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the
         /// way live capture changes the model, without saving anything.
         private func feedTestSpeech() {

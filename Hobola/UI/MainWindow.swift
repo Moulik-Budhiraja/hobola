@@ -10,6 +10,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var navigation: Navigation?
 
+    #if DEBUG
+        /// For scripted test runs.
+        var debugWindow: NSWindow? { window }
+        var debugNavigation: Navigation? { navigation }
+    #endif
+
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
         let window = self.window ?? makeWindow(model)

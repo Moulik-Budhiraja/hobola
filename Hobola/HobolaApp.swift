@@ -117,9 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        HangWatch.start()
         #if DEBUG
-            DebugRun.watchForHangs()
-            if !DebugRun.isOffline { AgentAccess.refresh() }
+            if !DebugRun.isOffline && !DebugRun.usesTestData { AgentAccess.refresh() }
+            PerfRun.start(model)
         #else
             AgentAccess.refresh()
         #endif
