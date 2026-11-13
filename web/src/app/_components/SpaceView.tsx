@@ -31,6 +31,7 @@ import { useTitle } from "./Boundary";
 import { childrenOf } from "./folders";
 import { NoteList } from "./NoteList";
 import { Page } from "./Page";
+import { Missing } from "./Problem";
 import {
   Icon,
   IconCircle,
@@ -59,10 +60,7 @@ export function SpaceView({
   if (!space || (folderId && !folder)) {
     return (
       <Page>
-        <p className="text-text-2 pt-12 text-center">
-          This {folderId ? "folder" : "space"} doesn&apos;t exist, or you
-          can&apos;t see it.
-        </p>
+        <Missing />
       </Page>
     );
   }

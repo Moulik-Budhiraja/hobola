@@ -9,6 +9,7 @@ import { api } from "~/trpc/react";
 
 import { initial } from "./format";
 import { Page } from "./Page";
+import { Missing } from "./Problem";
 import { useToast } from "./Toast";
 import {
   Icon,
@@ -29,9 +30,7 @@ export function MembersView({ spaceId }: { spaceId: string }) {
   if (!space) {
     return (
       <Page>
-        <p className="text-text-2 pt-12 text-center">
-          This space doesn&apos;t exist, or you&apos;re not in it.
-        </p>
+        <Missing />
       </Page>
     );
   }

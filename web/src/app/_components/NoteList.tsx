@@ -10,6 +10,7 @@ import { placeOf, type NoteItem, type NoteScope } from "./cache";
 import { day, time } from "./format";
 import { CopyLinkItems } from "./LinkItems";
 import { MoveMenu, placeIcon } from "./MoveMenu";
+import { NoteRowsSkeleton } from "./Skeleton";
 import { Icon, MenuItem, MenuSeparator, NoteAvatar, Popover } from "./ui";
 import { useViewer } from "./Viewer";
 
@@ -34,7 +35,8 @@ export function NoteList({
   const mounted = useMounted();
   if (notes.length === 0)
     return <p className="text-text-2 px-2">No notes yet</p>;
-  if (!mounted) return null;
+  // Days are the reader's own, so the rows wait for the browser.
+  if (!mounted) return <NoteRowsSkeleton rows={Math.min(notes.length, 6)} />;
   const groups = new Map<string, NoteItem[]>();
   for (const note of notes) {
     const key = day(new Date(note.startedAt));

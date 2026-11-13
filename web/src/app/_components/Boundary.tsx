@@ -1,41 +1,67 @@
 "use client";
 
+import { useQueryErrorResetBoundary } from "@tanstack/react-query";
+import { TRPCClientError } from "@trpc/client";
 import { usePathname } from "next/navigation";
 import { Component, Suspense, useEffect } from "react";
 
 import { Page } from "./Page";
+import { Failed, Missing } from "./Problem";
+import { PageSkeleton } from "./Skeleton";
+
+/** Whether the server said there's no such thing for this person, as opposed to not answering. */
+function isMissing(error: unknown) {
+  return (
+    error instanceof TRPCClientError &&
+    ["NOT_FOUND", "FORBIDDEN"].includes(
+      (error.data as { code?: string } | undefined)?.code ?? "",
+    )
+  );
+}
 
 class ErrorBoundary extends Component<
-  { children: React.ReactNode },
-  { failed: boolean }
+  { children: React.ReactNode; onRetry: () => void },
+  { error: unknown }
 > {
-  state = { failed: false };
+  state = { error: null as unknown };
 
-  static getDerivedStateFromError() {
-    return { failed: true };
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error ?? new Error("Failed") };
   }
 
   render() {
-    if (!this.state.failed) return this.props.children;
+    const { error } = this.state;
+    if (!error) return this.props.children;
     return (
       <Page>
-        <p className="text-text-2 pt-12 text-center">
-          This doesn&apos;t exist, or you can&apos;t see it.
-        </p>
+        {isMissing(error) ? (
+          <Missing />
+        ) : (
+          <Failed
+            retry={() => {
+              // Lets the queries that failed run again.
+              this.props.onRetry();
+              this.setState({ error: null });
+            }}
+          />
+        )}
       </Page>
     );
   }
 }
 
 /**
- * Around each page: an empty page while its data loads, and a message if the
- * server won't show it. A new page starts afresh.
+ * Around each page: its skeleton while its data loads, and a message if the
+ * server won't show it or didn't answer. A new page starts afresh.
  */
 export function QueryBoundary({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { reset } = useQueryErrorResetBoundary();
   return (
-    <ErrorBoundary key={pathname}>
-      <Suspense fallback={<Page>{null}</Page>}>{children}</Suspense>
+    <ErrorBoundary key={pathname} onRetry={reset}>
+      <Suspense fallback={<PageSkeleton pathname={pathname} />}>
+        {children}
+      </Suspense>
     </ErrorBoundary>
   );
 }

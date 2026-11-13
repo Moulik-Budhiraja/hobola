@@ -1,6 +1,10 @@
-import { Page } from "~/app/_components/Page";
+"use client";
+
+import { usePathname } from "next/navigation";
+
+import { PageSkeleton } from "~/app/_components/Skeleton";
 
 /** Shown at once when a page the browser hasn't loaded yet is opened. */
 export default function Loading() {
-  return <Page>{null}</Page>;
+  return <PageSkeleton pathname={usePathname()} />;
 }
