@@ -44,8 +44,8 @@ final class ContactsBook {
     /// Asks for access the first time someone is being named.
     func requestAccess() {
         #if DEBUG
-            // A test run never puts the system's prompt on screen.
-            if DebugRun.isOffline { return }
+            // Test runs never ask for anything on the owner's screen.
+            if DebugRun.usesTestData || DebugRun.isOffline { return }
         #endif
         guard CNContactStore.authorizationStatus(for: .contacts) == .notDetermined else { return }
         Task {

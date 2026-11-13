@@ -1,21 +1,13 @@
-# Notes for agents working on this repo
+# Notes for agents
 
-## Debug builds never touch the keychain
+## Signing and the keychain
 
-A Debug build of the Mac app is signed ad hoc, so its identity changes on
-every rebuild and the real keychain items don't trust it. Any keychain read
-from one makes macOS ask the owner for their login password. This has
-happened, repeatedly, from test runs.
+The released app's keychain items, dev.moulik.hobola.beacon and dev.moulik.hobola.notes-server, trust only its designated requirement: identifier "dev.moulik.hobola", signed by "Developer ID Application: Moulik Budhiraja (242F463YCQ)". Check it with `codesign -dr - /Applications/Hobola.app`. Any other build that reads those items makes macOS show the owner a password prompt naming the app. Debug builds signed with Apple Development do, ad-hoc builds (whose requirement is a cdhash) do, and so do test variants with another bundle ID.
 
-- Every `SecItem*` call on macOS sits behind `#if DEBUG && os(macOS)` with an
-  in-memory stand-in: see `ServerToken` in `Hobola/Sharing/NotesServer.swift`
-  and `BeaconKey` in `Shared/Beacon.swift`. A new keychain item gets the same
-  guard.
-- A debug run takes its values from the environment instead:
-  `HOBOLA_SERVER_TOKEN` and `HOBOLA_BEACON_KEY` (base64).
-- A build that really needs the keychain must be signed
-  `Developer ID Application: Moulik Budhiraja (242F463YCQ)` with bundle ID
-  `dev.moulik.hobola`. Check with `codesign -dr - <app>` before launching
-  anything, and never launch an ad-hoc build that links `SecItemCopyMatching`:
-  `nm -u <app>/Contents/MacOS/* | grep SecItem` should print nothing.
-- Never ask the owner to approve a keychain prompt.
+Rules for every build you or your subagents launch:
+
+1. A build that may touch the real keychain items keeps bundle ID dev.moulik.hobola and is signed with "Developer ID Application: Moulik Budhiraja (242F463YCQ)" and Hobola/Hobola.entitlements, the way scripts/releases/build-app.sh signs a release. The identity is in the login keychain (`security find-identity -v -p codesigning`). Sign it again after any change to the bundle, such as an Info.plist or LSEnvironment edit, because the edit breaks the signature.
+2. Any other build (another bundle ID, ad-hoc, Apple Development, or the Debug configuration) must never call the keychain. An item a debug build saves trusts only that build, so other debug builds prompt on it too, and an ad-hoc build's identity changes with every build. Debug Mac builds therefore keep the token and beacon key in their own defaults (`Secrets` in Shared/Beacon.swift) and never call the keychain. Point test runs at a test server, or at `HOBOLA_SERVER=http://127.0.0.1:9` when there is none, with `HOBOLA_SERVER_TOKEN` set. Test runs with `HOBOLA_DATA_DIR` never ask for Contacts or make a process tap without permission.
+3. Before launching anything, run `scripts/check-launch.sh <app>`. It reads `codesign -dr -` and the keychain functions the main executable imports, and fails unless the build meets rule 1 or rule 2.
+
+Test runs also never take focus or show windows on the owner's screens. `HOBOLA_QUIET=1` hides the menu bar icon and opens windows off screen for an agent's own display.
