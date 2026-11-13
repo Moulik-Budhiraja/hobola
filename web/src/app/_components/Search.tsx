@@ -175,7 +175,7 @@ export function SearchProvider({ children }: { children: React.ReactNode }) {
 }
 
 /** The field: a magnifier, "Search" and the shortcut, like the Mac's. */
-export function SearchField({ className = "" }: { className?: string }) {
+export function SearchField({ className = "h-7" }: { className?: string }) {
   const search = useSearch();
   const [shortcut, setShortcut] = useState("⌘K");
   useEffect(() => {
@@ -183,7 +183,7 @@ export function SearchField({ className = "" }: { className?: string }) {
   }, []);
   return (
     <label
-      className={`bg-fill flex h-7 items-center gap-1.5 rounded-[7px] px-2 ${className}`}
+      className={`bg-fill flex items-center gap-1.5 rounded-[7px] px-2 ${className}`}
     >
       <Icon icon={SearchIcon} size={13} className="text-text-3 shrink-0" />
       <input

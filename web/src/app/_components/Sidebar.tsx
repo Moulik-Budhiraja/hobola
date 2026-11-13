@@ -39,8 +39,9 @@ export function Sidebar() {
 
   return (
     <nav className="bg-sidebar border-line flex h-full flex-col border-r px-2.5 pt-3 pb-3">
-      <SearchField />
-      <div className="mt-4 flex flex-col gap-0.5">
+      {/* On a phone the field is in the bar above the page. */}
+      <SearchField className="h-7 max-md:hidden" />
+      <div className="flex flex-col gap-0.5 md:mt-4">
         <Row
           href="/"
           icon={House}

@@ -63,7 +63,7 @@ export function MoveMenu({
         <button
           type="button"
           onClick={toggle}
-          className={`border-line text-text-2 hover:text-text flex h-7 max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 ${open ? "bg-fill text-text" : "bg-bg hover:bg-fill"}`}
+          className={`border-line text-text-2 hover:text-text flex h-7 max-w-[132px] items-center gap-1.5 rounded-full border px-2.5 sm:max-w-[200px] ${open ? "bg-fill text-text" : "bg-bg hover:bg-fill"}`}
         >
           <Icon icon={icon} size={13} className="shrink-0" />
           <span className="truncate">

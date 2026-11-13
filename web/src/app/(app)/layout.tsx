@@ -1,6 +1,6 @@
 import { QueryBoundary } from "~/app/_components/Boundary";
-import { SearchProvider, SearchSwitch } from "~/app/_components/Search";
-import { Sidebar } from "~/app/_components/Sidebar";
+import { SearchProvider } from "~/app/_components/Search";
+import { Shell } from "~/app/_components/Shell";
 import { ToastProvider } from "~/app/_components/Toast";
 import { ViewerProvider } from "~/app/_components/Viewer";
 import { requireUser } from "~/server/session";
@@ -23,14 +23,9 @@ export default async function AppLayout({
       <ViewerProvider viewer={user}>
         <ToastProvider>
           <SearchProvider>
-            <div className="flex h-dvh flex-col md:flex-row print:block print:h-auto">
-              <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px] print:hidden">
-                <Sidebar />
-              </div>
-              <SearchSwitch>
-                <QueryBoundary>{children}</QueryBoundary>
-              </SearchSwitch>
-            </div>
+            <Shell>
+              <QueryBoundary>{children}</QueryBoundary>
+            </Shell>
           </SearchProvider>
         </ToastProvider>
       </ViewerProvider>
