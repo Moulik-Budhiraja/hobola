@@ -12,7 +12,7 @@ One list model everywhere, a who/when query on ⌘K, and no search page.
 - The palette is always two panes, so nothing moves while arrowing: the list on the left, a preview of the selected row on the right.
 - Steps (name a voice, merge, a row's actions) happen in the same panel: the field shows the step as a chip and the list becomes that step's choices.
 
-Rejected: a system-wide floating panel, results that filter the current page only, results as one stitched transcript, a row-anchored ⌘J menu, a Raycast-style floating action panel.
+Rejected: a system-wide floating panel or shortcut, results that filter the current page only, results as one stitched transcript, a row-anchored ⌘J menu, a Raycast-style floating action panel.
 
 ## Layout
 
@@ -43,7 +43,7 @@ What the preview shows:
 
 ## Rows
 
-Every row is the same shape: a mark column, one line of text, right-aligned data. The mark column is two faces wide (42 pt) for every row, so there is one left text edge.
+Every row is the same shape: a mark column, one line of text, right-aligned data. The mark column is three faces wide (60 pt) for every row, the same as Home, so there is one left text edge.
 
 | Row | Mark | Text | Data | Return | ⌘J actions |
 |---|---|---|---|---|---|
@@ -57,7 +57,7 @@ Every row is the same shape: a mark column, one line of text, right-aligned data
 | Space, folder | Glyph | Name | — | Open | — |
 | Contact who isn't a person yet | Outlined circle, one letter | Name | Contact | Name | — |
 
-- Faces are one letter in the person's hue. Notes show their people everywhere, as in the rest of the app.
+- Faces are one letter in the person's hue. Notes show their people everywhere, as in the rest of the app: up to three faces, as on Home.
 - A said line's text is cut around the match with a leading "…", so the matched word is never cut off.
 - Said lines are grouped under their note's title and date.
 - Settings that do nothing today (another app using the mic, battery below 20%, summarize with Codex, keep audio forever) are not indexed.
@@ -298,7 +298,8 @@ Items that don't apply are disabled, not hidden.
 ## Global entry
 
 - **Popover:** ⌘K in the menu bar popover opens the main window with the palette. The popover is 410 wide and can't hold two panes.
-- **System-wide:** one configurable shortcut opens the window with the palette. Settings shows "Open Ebola ⌃⌥H" today, but nothing registers it.
+- **System-wide:** none. There is no global shortcut, and none is planned.
+- **The dead Settings row:** General shows "Open Ebola ⌃⌥H", but nothing registers that shortcut and nothing ever will. The row is removed in phase 2.
 
 ## Sidebar and the search page
 
@@ -342,7 +343,6 @@ Everything the palette and ⌘J can show.
 | Chips | None | A pure parser: text and today's date in, chips and remaining words out |
 | Day boundary | Calendar midnight in four places | One shared function, 6 am |
 | List selection | Arrow keys only in the search field and the name suggestions | A shared selection model: highlighted row, keys, and the highlighted row published to the menu bar |
-| Global shortcut | A settings row that does nothing | Registration, and a way to change it |
 
 Not available: calendar events (the app has no calendar access) and call participants (a call record holds only the app's name).
 
@@ -374,7 +374,7 @@ Each one ships on its own.
 | Phase | Builds | You can use | Deleted |
 |---|---|---|---|
 | 1. People | The list model on the People page; ⌘Z with snapshots and the hold-off; the panel with the naming and merge steps; audition; the Person, Controls and Edit menus | Arrow through voices and hear each; name, merge, discard and undo from the keyboard; Name Voices | The Name… popover on People cards |
-| 2. ⌘K | The palette's empty state and Recent log; both tiers; the preview pane; the ⌘J step; the Return rule; ⌘K from the popover and the global shortcut; the benchmark | Search everything, act on any row, jump to the live note | The sidebar field and the search results page |
+| 2. ⌘K | The palette's empty state and Recent log; both tiers; the preview pane; the ⌘J step; the Return rule; ⌘K from the popover; the benchmark | Search everything, act on any row, jump to the live note | The sidebar field, the search results page, and the "Open Ebola ⌃⌥H" row in Settings |
 | 3. Chips | The who/when parser, "said", chips-only results, no-results rows, the 6 am day on Home and in the palette | "what did Archie say about pricing last week" | The midnight day logic |
 | 4. Spellings | Heard as, the typo fallback, the learning tie-break | Finding names the transcriber misspelled | — |
 | 5. Every list | The list model and ⌘F on Home, My Notes and a note's transcript; the Note menu | The same keys on every page | — |
@@ -405,8 +405,7 @@ Each is recorded with its actual count in the phase's pull request, next to the 
 
 ## Open questions
 
-1. **Faces on notes:** the mark column is two faces wide, so a note with three or more people shows two. Home shows three. Widen the column to three, or keep two?
-2. **Global shortcut:** keep ⌃⌥H as the default, since Settings already shows it?
+None. The last two were settled: the mark column is three faces wide, and there is no system-wide shortcut.
 
 ## Screens
 
