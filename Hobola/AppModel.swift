@@ -872,6 +872,9 @@ final class AppModel {
             let wanted = corrected.lineText(turnIndex)
         else { return }
         segments[position] = corrected
+        let line = "\(segmentId.uuidString)/\(turnIndex)"
+        let turn = (lineCorrections[line] ?? 0) + 1
+        lineCorrections[line] = turn
         Task {
             do {
                 try await store.replace([corrected], on: corrected.start)
@@ -880,6 +883,9 @@ final class AppModel {
             }
             // The passes rewrite the same lines, so the rest takes its turn.
             while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            // The line was corrected again while this waited. That one
+            // finishes the job, and this one's copy is the older words.
+            guard lineCorrections[line] == turn else { return }
             isSpeakerPassRunning = true
             defer { isSpeakerPassRunning = false }
             // Deleted while it waited, or nothing touched it.
@@ -905,6 +911,10 @@ final class AppModel {
             if let position = segments.firstIndex(where: { $0.id == segmentId }) { segments[position] = final }
         }
     }
+
+    /// How many times each line has been corrected since launch, by
+    /// utterance and turn, so only the newest correction is saved last.
+    @ObservationIgnored private var lineCorrections: [String: Int] = [:]
 
     /// Sends what changed to the notes server now, not at the next check.
     private func syncSoon() {
