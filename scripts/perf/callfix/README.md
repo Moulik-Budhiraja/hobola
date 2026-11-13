@@ -7,6 +7,7 @@ instead of a pretend event.
 |---|---|
 | `Hobola Fake Call.app` | fakecall, bundle ID `dev.moulik.hobola.fakecall` |
 | `$PERF_DIR/callfix/bin/halcheck` | lists Core Audio process objects and their input/output flags |
+| `$PERF_DIR/callfix/bin/audiolog.dylib` | with `DYLD_INSERT_LIBRARIES`, logs each process tap and aggregate device Hobola makes or destroys, its time and thread, to `$HOBOLA_AUDIOLOG` |
 | `bin/titlecheck` | Hobola's own `MeetingPages.swift` compiled against page titles |
 | `web/`, `serve.sh` | meeting page, control page, 18 filler pages, 127.0.0.1 server |
 | `HELIUM-RUNBOOK.md` | opening the pages in Helium on the BCU display |
