@@ -248,11 +248,13 @@ final class AppModel {
         return lines
     }
 
-    /// Plays one line's audio.
-    func play(_ segmentId: UUID, turnIndex: Int) {
+    /// Plays one line's audio. `limit` stops a long line after that many seconds.
+    func play(_ segmentId: UUID, turnIndex: Int, limit: TimeInterval? = nil) {
         guard let segment = segments.first(where: { $0.id == segmentId }) else { return }
         let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
-        clips.play(store.audioURL(for: segment), from: turn?.start ?? 0, to: turn?.end)
+        let start = turn?.start ?? 0
+        let end = [turn?.end, limit.map { start + $0 }].compactMap { $0 }.min()
+        clips.play(store.audioURL(for: segment), from: start, to: end)
     }
 
     /// Runs the segmenter and note writer now instead of waiting for the next check.

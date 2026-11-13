@@ -131,7 +131,7 @@ private struct UnnamedCard: View {
 
             if let quote = stats.quote ?? sample {
                 HStack(alignment: .top, spacing: 8) {
-                    PlayButton { model.play(quote.segmentId, turnIndex: quote.turnIndex) }
+                    PlayButton { model.play(quote.segmentId, turnIndex: quote.turnIndex, limit: Library.sampleSeconds) }
                     Text("\"\(quote.text)\"")
                         .font(Theme.body)
                         .lineSpacing(3)
@@ -245,7 +245,7 @@ struct PersonView: View {
                 HStack(spacing: 8) {
                     Button {
                         if let quote = stats.quote ?? library.samples[speaker.id] {
-                            model.play(quote.segmentId, turnIndex: quote.turnIndex)
+                            model.play(quote.segmentId, turnIndex: quote.turnIndex, limit: Library.sampleSeconds)
                         }
                     } label: {
                         Label("Voice", systemImage: "play.fill")

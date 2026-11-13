@@ -99,6 +99,8 @@ struct Library {
     }
 
     static let unsortedId = -1
+    /// The most of a line the People page plays to let a voice be heard.
+    static let sampleSeconds: TimeInterval = 15
     /// Silence longer than this splits a conversation.
     static let conversationGap: TimeInterval = 15 * 60
     /// Unsorted speech this soon after the open topic is shown as part of it.
@@ -193,8 +195,8 @@ struct Library {
                 // Not shown anywhere, but its voices can still be heard on the People page.
                 for (index, turn) in (segment.turns ?? []).enumerated() where turn.end - turn.start >= 2 {
                     guard let profile = resolve(turn.speakerId).profile else { continue }
-                    // The longest thing they said, up to 15 s.
-                    let length = min(turn.end - turn.start, 15)
+                    // The longest thing they said, up to what a sample plays.
+                    let length = min(turn.end - turn.start, Self.sampleSeconds)
                     if let known = samples[profile.id], known.end.timeIntervalSince(known.start) >= length { continue }
                     samples[profile.id] = Line(
                         segmentId: segment.id, turnIndex: index, start: segment.start.addingTimeInterval(turn.start),
