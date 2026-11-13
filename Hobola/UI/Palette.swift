@@ -181,6 +181,14 @@ final class Palette {
         }
     }
 
+    /// While closed, the row that was selected last, which the hidden panel keeps showing.
+    var restingItem: PaletteItem? {
+        guard !isOpen, let item = list.selected.flatMap({ item($0.id) }) else { return nil }
+        // Not the conversation going on, which would go on updating out of sight.
+        if case .now = item.kind { return nil }
+        return item
+    }
+
     /// The instant tier, in the same event as the keystroke, then the slow tier asked for.
     private func typed() {
         guard let model else { return }
@@ -256,11 +264,24 @@ final class Palette {
         }
         typed()
         if !restored.isEmpty { selectsText += 1 }
-        // The search index is brought up to date after the panel is on screen.
-        DispatchQueue.main.async { [weak self] in
+        // The search index is brought up to date once the panel is on screen. Gathering
+        // what it holds takes about 10 ms here, so it waits for the first frame to be out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self, self.isOpen, let model = self.model else { return }
             self.search.prepare(model)
         }
+    }
+
+    /// Works out what ⌘K lists first, once, while the panel is still hidden,
+    /// so the first open has no more to build than any other.
+    func prime() {
+        guard let model, !isOpen, list.entries.isEmpty, !model.segments.isEmpty else { return }
+        _ = model.library
+        indexedVersion = model.libraryVersion
+        index = Self.index(model)
+        typed()
+        // The first row's voice is looked up now, not on the first open.
+        if let item = restingItem { _ = clip(for: item) }
     }
 
     /// ⌘J: the actions for the selected row, or with the palette closed, for the page.
@@ -665,7 +686,32 @@ final class Palette {
     /// A line to hear a voice by.
     func sample(_ id: UUID?) -> Library.Line? {
         guard let model, let id else { return nil }
-        return model.sample(for: id) ?? model.recentLines(for: id, limit: 1).first
+        return model.sample(for: id) ?? recentLines(id).first
+    }
+
+    @ObservationIgnored private var recentCache: [UUID: [Library.Line]] = [:]
+    @ObservationIgnored private var recentVersion = -1
+
+    /// The last few things a voice said, found once for each state of the
+    /// library: a row's preview, its Play item and ⌘Y all ask, and for a
+    /// voice that said little the search reads back through every line.
+    /// While the panel is closed what was found stays as it is.
+    func recentLines(_ id: UUID) -> [Library.Line] {
+        guard let model else { return [] }
+        let library = model.library
+        if let known = recentCache[id], !isOpen || model.libraryVersion == recentVersion { return known }
+        if model.libraryVersion != recentVersion {
+            recentVersion = model.libraryVersion
+            recentCache = [:]
+        }
+        // A voice the library has no lines for has none to find.
+        guard library.people[id] != nil else {
+            recentCache[id] = []
+            return []
+        }
+        let lines = model.recentLines(for: id, limit: 3)
+        recentCache[id] = lines
+        return lines
     }
 
     /// Whether ⌘Y or Space has anything to play here.
@@ -760,7 +806,8 @@ private struct PalettePanel: View {
     private var palette: Palette { model.palette }
 
     var body: some View {
-        let isRoot = palette.step == .root
+        // While closed the last search stays built, so opening lays out nothing new.
+        let isRoot = palette.step == .root || palette.step == nil
         let rows = palette.rows()
         let foot = palette.footRows()
         let line = palette.notice.map { ($0.text, false) } ?? model.undoLine.map { ($0.text, true) }
@@ -810,6 +857,7 @@ private struct PalettePanel: View {
         .shadow(color: .black.opacity(0.35), radius: 20, y: 12)
         // The library is read here so a change to it brings the rows up to date.
         .onChange(of: palette.isOpen ? libraryVersion : -1) { palette.refresh() }
+        .onChange(of: model.segments.isEmpty, initial: true) { _, isEmpty in if !isEmpty { palette.prime() } }
         .onChange(of: palette.stack) { focus() }
         .onChange(of: palette.selectsText) { selectText() }
     }
@@ -998,7 +1046,7 @@ private struct PalettePanel: View {
             .padding(.vertical, 24)
         } else if palette.step == .forget {
             PalettePreview(model: model, library: library, palette: palette, item: PaletteItem(kind: .command(.forget), section: "Commands"))
-        } else if let item = palette.selectedItem ?? palette.subject {
+        } else if let item = palette.selectedItem ?? palette.subject ?? palette.restingItem {
             PalettePreview(model: model, library: library, palette: palette, item: item)
         }
     }
@@ -1202,7 +1250,9 @@ struct VoiceCard: View {
             if let sample { SampleLine(model: model, line: sample, isDim: false) }
             let threads = Array(library.threads.filter { !$0.isUnsorted && $0.contains(voice.id) }.prefix(isPerson ? 3 : 2))
             if isPerson, !threads.isEmpty { HeardList(title: "Latest notes", threads: threads) }
-            let others = model.recentLines(for: voice.id, limit: 2, excluding: sample)
+            let others = model.palette.recentLines(voice.id)
+                .filter { !($0.segmentId == sample?.segmentId && $0.turnIndex == sample?.turnIndex) }
+                .prefix(2)
             if !others.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(isPerson ? "Recent lines" : "Also said").font(Theme.captionBold).foregroundStyle(.tertiary)
