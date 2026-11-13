@@ -167,3 +167,18 @@ final class RowFocusTests: XCTestCase {
         XCTAssertEqual(focus.row, cards[2])
     }
 }
+
+final class ChangeHoldOffRestartTests: XCTestCase {
+    /// A wait that began after one change has to start again when a second
+    /// change arrives during it: what's left is measured from the latest.
+    func testAChangeDuringTheWaitExtendsIt() {
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        var holdOff = ChangeHoldOff()
+        holdOff.touch(at: first)
+        let wokeAt = first.addingTimeInterval(10)
+        XCTAssertEqual(holdOff.remaining(at: wokeAt), 0)
+
+        holdOff.touch(at: first.addingTimeInterval(8))
+        XCTAssertEqual(holdOff.remaining(at: wokeAt), 8, accuracy: 0.001, "Waking at the first deadline, eight seconds are still owed")
+    }
+}

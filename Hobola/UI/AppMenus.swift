@@ -6,23 +6,29 @@ import SwiftUI
 // the way the Mac teaches shortcuts. The menu bar only exists while the
 // main window is open.
 
-/// Undo and Redo for changes made by hand. A field with text in it keeps
-/// its own undo; an empty one, as after a voice is named, doesn't.
+/// Undo and Redo for changes made by hand. A field being typed in keeps its
+/// own undo. The one exception is the panel's field while it is empty, as it
+/// is straight after a voice is named: there ⌘Z takes back the naming, not
+/// the typing that led to it.
 struct UndoMenuItems: View {
     let model: AppModel
 
+    private var field: NSTextView? { NSApp.keyWindow?.firstResponder as? NSTextView }
+
     var body: some View {
         Button(model.undoTitle) {
-            if let text = NSApp.keyWindow?.firstResponder as? NSTextView, !text.string.isEmpty, text.undoManager?.canUndo == true {
-                text.undoManager?.undo()
+            let isEmptyPanelField = model.palette.isOpen && field?.string.isEmpty == true
+            if let field, field.undoManager?.canUndo == true, !(isEmptyPanelField && !model.undoStack.isEmpty) {
+                field.undoManager?.undo()
             } else {
                 model.undo()
             }
         }
         .keyboardShortcut("z", modifiers: .command)
         Button(model.redoTitle) {
-            if let text = NSApp.keyWindow?.firstResponder as? NSTextView, !text.string.isEmpty, text.undoManager?.canRedo == true {
-                text.undoManager?.redo()
+            let isEmptyPanelField = model.palette.isOpen && field?.string.isEmpty == true
+            if let field, field.undoManager?.canRedo == true, !(isEmptyPanelField && !model.redoStack.isEmpty) {
+                field.undoManager?.redo()
             } else {
                 model.redo()
             }
@@ -50,10 +56,10 @@ struct PersonMenuItems: View {
         }
         .keyboardShortcut("l", modifiers: [.command, .shift])
         .disabled(person == nil || palette.isOpen)
-        Button("Mark as Me") {
-            if let person { model.setMe(person.id, true) }
+        Button(person?.isMe == true ? "Not Me" : "Mark as Me") {
+            if let person { model.setMe(person.id, !person.isMe) }
         }
-        .disabled(person == nil || person?.isMe == true || palette.isOpen)
+        .disabled(person == nil || palette.isOpen)
         // With text in the field, ⌘⌫ deletes text instead.
         Button("Discard Voice") {
             guard let person else { return }

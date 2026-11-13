@@ -245,6 +245,7 @@ struct PersonView: View {
     let library: Library
     let speaker: SpeakerProfile
 
+    @State private var isRenaming = false
     @Environment(Navigation.self) private var navigation
 
     var body: some View {
@@ -272,13 +273,11 @@ struct PersonView: View {
                         Label("Voice", systemImage: "play.fill")
                     }
                     .disabled(stats.quote == nil && library.samples[speaker.id] == nil)
-                    Button(speaker.name == nil && !speaker.isMe ? "Name…" : "Rename…") {
-                        if speaker.name == nil && !speaker.isMe {
-                            model.palette.openNaming(at: speaker.id)
-                        } else {
-                            model.palette.openRename(speaker.id)
+                    // The editor stays here: it also links an account and unsets "This is me".
+                    Button("Rename") { isRenaming = true }
+                        .popover(isPresented: $isRenaming, arrowEdge: .bottom) {
+                            SpeakerEditor(speaker: speaker, model: model)
                         }
-                    }
                     Button("Merge Into…") { model.palette.openMerge(speaker.id) }
                     if !speaker.isMe {
                         Button("Discard") {

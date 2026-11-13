@@ -383,9 +383,11 @@ Each one ships on its own.
 
 Built as specified, with these additions found while using it:
 
-- Renaming someone who already has a name is the naming step with a "Rename …" chip and no Skip or Discard rows.
+- Renaming someone who already has a name, from Person › Rename…, is the naming step with a "Rename …" chip and no Skip or Discard rows. The Rename button on a person's page keeps the old editor, because that is also where an account is linked and "This is me" is unset.
+- Person › Mark as Me reads "Not Me" for the owner and unsets it.
+- ⇧Tab in naming passes over voices already named, merged or discarded in that sweep.
 - A new name typed all in lower case gets its capitals.
-- ⌘Z in the panel undoes the last change to a voice whenever the field is empty. With text in the field it undoes typing.
+- ⌘Z in the panel undoes the last change to a voice while its field is empty. With text in the field, and in every other field, it undoes typing.
 - On the People page the cards are two across, so ← → move along a row of cards and ↑ ↓ move between rows.
 - Debug builds: `HOBOLA_MENUS=1` gives the test window its menu bar, and an offline run with a data copy can name, merge and discard.
 - With Audition While Browsing on, the voice the highlight leaves stops at once, including when the next one has nothing to play.

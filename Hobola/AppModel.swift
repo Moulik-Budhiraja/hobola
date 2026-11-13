@@ -685,7 +685,10 @@ final class AppModel {
                     print("Note writer: \(outcome)")
                 }
                 // A brief isn't written for a merge or rename that may still be undone.
-                if let wait = await self?.holdOff.remaining(), wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                // Checked again after each wait, since another change restarts it.
+                while let wait = await self?.holdOff.remaining(), wait > 0, !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(wait))
+                }
                 for outcome in await briefWriter.writeDueBriefs() {
                     print("Brief writer: \(outcome)")
                 }
@@ -836,7 +839,7 @@ final class AppModel {
     }
 
     func setMe(_ id: UUID, _ isMe: Bool) {
-        edit(.setMe(id, isMe), name: "Mark as Me", line: isMe ? "Marked as you" : nil)
+        edit(.setMe(id, isMe), name: isMe ? "Mark as Me" : "Not Me", line: isMe ? "Marked as you" : nil)
     }
 
     func merge(_ sourceId: UUID, into destinationId: UUID) {

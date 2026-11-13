@@ -234,21 +234,36 @@ final class Sharing {
     /// Building what's sent for every note took two seconds on the main
     /// thread, every two minutes. So each note is first compared by a cheap
     /// stamp of what it's built from, and only built when that changed.
+    /// Waits until no change made by hand can still be undone for free.
+    /// True when it had to wait, nil when the sync was cancelled meanwhile.
+    private func waitOutHoldOff(_ model: AppModel) async -> Bool? {
+        var waited = false
+        var wait = model.holdOff.remaining()
+        while wait > 0 {
+            waited = true
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return nil }
+            wait = model.holdOff.remaining()
+        }
+        return waited
+    }
+
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
         // A merge or rename may still be undone, and its notes shouldn't go out twice.
-        var wait = model.holdOff.remaining()
-        while wait > 0 {
-            try? await Task.sleep(for: .seconds(wait))
-            if Task.isCancelled { return }
-            wait = model.holdOff.remaining()
-        }
-        let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+        guard await waitOutHoldOff(model) != nil else { return }
+        var stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
         var stamped = false
         for candidate in model.library.threads
         where !candidate.isUnsorted && (candidate.parts.last?.note != nil || published[candidate.id] != nil) {
             // The note as it is now. Forget can run between two of these,
             // and a note it removed must not be sent from the earlier list.
+            // A change made while the last note was being sent waits too, and
+            // the stamps are made again so they describe the names being sent.
+            guard let waited = await waitOutHoldOff(model) else { return }
+            if waited {
+                stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+            }
             guard let thread = model.library.thread(candidate.id) else { continue }
             let entry = published[thread.id]
             let stamp = stamps.stamp(thread)

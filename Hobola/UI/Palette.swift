@@ -315,9 +315,16 @@ final class Palette {
 
     func skip() { advance() }
 
+    /// Back to the voice before this one that still needs a name. One that
+    /// was named, merged or discarded on the way is passed over: reopening
+    /// it would act on whoever it became.
     func back() {
-        guard case .naming(let queue, let index) = step, index > 0 else { return }
-        open(.naming(queue: queue, index: index - 1))
+        guard let model, case .naming(let queue, let index) = step else { return }
+        guard let previous = queue[..<index].lastIndex(where: { id in
+            guard let voice = model.speakers[id] else { return false }
+            return voice.mergedInto == nil && voice.name == nil && !voice.discarded && !voice.isMe
+        }) else { return }
+        open(.naming(queue: queue, index: previous))
     }
 
     func discard() {
