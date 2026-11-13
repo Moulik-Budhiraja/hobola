@@ -2,6 +2,8 @@
 
 import { Link as LinkIcon, Share } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect } from "react";
 
 import { api } from "~/trpc/react";
 
@@ -11,6 +13,7 @@ import { hrefOf, pathTo, placeOf } from "./cache";
 import { accessLabels, useCopyText } from "./links";
 import { MoveMenu, placeIcon } from "./MoveMenu";
 import { NoteView } from "./NoteView";
+import { focusedLine } from "./Transcript";
 import { Icon, MenuLabel, MenuSeparator, Popover, ToolbarButton } from "./ui";
 import { useViewer } from "./Viewer";
 
@@ -20,6 +23,13 @@ export function NoteScreen({ id }: { id: string }) {
   const [note] = api.notes.get.useSuspenseQuery({ id });
   const { data: spaces = [] } = api.spaces.list.useQuery();
   useTitle(note.title);
+  // A line found by search: `?at=` is when it started.
+  const at = useSearchParams().get("at");
+  useEffect(() => {
+    if (at) {
+      document.getElementById(focusedLine)?.scrollIntoView({ block: "center" });
+    }
+  }, [at, id]);
   const mine = note.ownerId === viewer.id;
   const place = placeOf(spaces, note);
   const crumbs =
@@ -44,6 +54,7 @@ export function NoteScreen({ id }: { id: string }) {
         note={note}
         viewerId={viewer.id}
         viewerName={viewer.name}
+        focus={at}
         header={
           <span className="flex min-w-0 items-center gap-1.5">
             <Icon

@@ -13,12 +13,15 @@ export function NoteView({
   viewerName,
   header,
   tools,
+  focus,
 }: {
   note: NoteDetail;
   viewerId: string | null;
   viewerName?: string;
   header?: React.ReactNode;
   tools?: React.ReactNode;
+  /** When a line started, to mark it: the one a search result opened. */
+  focus?: string | null;
 }) {
   return (
     <div className="flex min-h-full flex-col lg:h-full lg:flex-row">
@@ -57,7 +60,11 @@ export function NoteView({
             Transcript
           </div>
           <div className="px-6 pb-8">
-            <Transcript conversations={note.transcript} people={note.people} />
+            <Transcript
+              conversations={note.transcript}
+              people={note.people}
+              focus={focus}
+            />
           </div>
         </aside>
       )}

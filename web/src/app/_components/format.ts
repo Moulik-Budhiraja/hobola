@@ -44,6 +44,19 @@ export function day(date: Date) {
   return shortDay(date);
 }
 
+/** The time today, "Yesterday", the weekday this past week, or "Tue 6 Oct". */
+export function lastTalked(date: Date) {
+  const start = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(date)) / 86_400_000);
+  if (days === 0) return time(date);
+  if (days === 1) return "Yesterday";
+  if (days > 1 && days < 7) {
+    return date.toLocaleDateString(undefined, { weekday: "long" });
+  }
+  return shortDay(date);
+}
+
 /** "Today, 4:10 PM". */
 export function dayAndTime(date: Date) {
   return `${day(date)}, ${time(date)}`;

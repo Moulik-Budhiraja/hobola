@@ -20,12 +20,16 @@ import { api } from "~/trpc/react";
 import { useCreateSpace, type NoteScope, type Space } from "./cache";
 import { childrenOf } from "./folders";
 import { initial } from "./format";
+import { SearchField, useSearch } from "./Search";
 import { Icon, InlineName } from "./ui";
 import { useViewer } from "./Viewer";
 
-/** Like the Mac's: Home, then My notes and each space with its folders, then the account. */
+/** Like the Mac's: search, Home, then My notes and each space with its folders, then the account. */
 export function Sidebar() {
+  const search = useSearch();
+  // Nothing is selected while results are in place of the page.
   const pathname = usePathname();
+  const here = search.searching ? "" : pathname;
   const router = useRouter();
   const viewer = useViewer();
   const [spaces] = api.spaces.list.useSuspenseQuery();
@@ -35,12 +39,13 @@ export function Sidebar() {
 
   return (
     <nav className="bg-sidebar border-line flex h-full flex-col border-r px-2.5 pt-3 pb-3">
-      <div className="flex flex-col gap-0.5">
+      <SearchField />
+      <div className="mt-4 flex flex-col gap-0.5">
         <Row
           href="/"
           icon={House}
           label="Home"
-          selected={pathname === "/"}
+          selected={here === "/"}
           scope={{ kind: "recent" }}
         />
       </div>
@@ -62,7 +67,7 @@ export function Sidebar() {
           icon={Lock}
           label="My notes"
           trailing={mine.data}
-          selected={pathname === "/my"}
+          selected={here === "/my"}
           scope={{ kind: "mine" }}
         />
         {spaces.map((space) => (
@@ -72,8 +77,8 @@ export function Sidebar() {
               icon={Users}
               label={space.name}
               selected={
-                pathname === `/spaces/${space.id}` ||
-                pathname === `/spaces/${space.id}/members`
+                here === `/spaces/${space.id}` ||
+                here === `/spaces/${space.id}/members`
               }
               scope={{ kind: "folder", spaceId: space.id, folderId: null }}
             />
@@ -81,7 +86,7 @@ export function Sidebar() {
               space={space}
               parentId={null}
               depth={1}
-              pathname={pathname}
+              pathname={here}
             />
           </div>
         ))}
@@ -112,13 +117,14 @@ export function Sidebar() {
           href="/download"
           icon={Download}
           label="Download for Mac"
-          selected={pathname === "/download"}
+          selected={here === "/download"}
         />
       </div>
       <div className="bg-line my-2 h-px" />
       <Link
         href="/settings"
-        className={`flex h-8 items-center gap-2 rounded-md px-2 ${pathname === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
+        onClick={() => search.setQuery("")}
+        className={`flex h-8 items-center gap-2 rounded-md px-2 ${here === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
       >
         <span className="bg-bg flex size-[22px] items-center justify-center rounded-md text-[11px] font-semibold">
           {initial(viewer.name)}
@@ -185,9 +191,12 @@ function Row({
   scope?: NoteScope;
 }) {
   const utils = api.useUtils();
+  const search = useSearch();
   return (
     <Link
       href={href}
+      // Going somewhere from the sidebar ends a search.
+      onClick={() => search.setQuery("")}
       onMouseEnter={() => scope && void utils.notes.list.prefetch(scope)}
       className={`flex h-7 shrink-0 items-center gap-2 rounded-md pr-2 ${selected ? "bg-selection" : "hover:bg-fill"}`}
       style={{ paddingLeft: 8 + depth * 12 }}

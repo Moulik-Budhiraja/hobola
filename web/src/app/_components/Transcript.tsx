@@ -4,14 +4,23 @@ import type { Person } from "~/server/library";
 import { minutes, personHue } from "./format";
 import { When } from "./When";
 
+/** The element ID of the line a search result opened. */
+export const focusedLine = "said";
+
 /** Every conversation in the note, each person's run of lines under their name. */
 export function Transcript({
   conversations,
   people,
+  focus,
 }: {
   conversations: TranscriptConversation[];
   people: Person[];
+  /** When a line started, to mark the first one that started then. */
+  focus?: string | null;
 }) {
+  const focused = focus
+    ? conversations.flatMap((c) => c.lines).find((l) => l.start === focus)
+    : undefined;
   return (
     <div className="flex flex-col gap-8">
       {conversations.map((conversation) => {
@@ -48,7 +57,8 @@ export function Transcript({
                   {run.lines.map((line, i) => (
                     <p
                       key={i}
-                      className={`text-[13px] leading-[1.55] select-text ${line.aside ? "text-text-2" : ""}`}
+                      id={line === focused ? focusedLine : undefined}
+                      className={`text-[13px] leading-[1.55] select-text ${line.aside ? "text-text-2" : ""} ${line === focused ? "bg-accent/18 -mx-1.5 rounded-md px-1.5 print:bg-transparent" : ""}`}
                     >
                       {line.text}
                     </p>

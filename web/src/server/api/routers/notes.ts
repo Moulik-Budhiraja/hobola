@@ -16,6 +16,7 @@ import {
   requireRole,
   setClaim,
 } from "~/server/library";
+import { searchNotes } from "~/server/search";
 
 /** Which notes a list shows. */
 const scope = z.discriminatedUnion("kind", [
@@ -37,6 +38,14 @@ export const notesRouter = createTRPCRouter({
     if (input.kind === "mine") return myNotes(userId);
     return notesIn(userId, input.spaceId, input.folderId);
   }),
+
+  /**
+   * Notes the viewer can see that match, and the lines said in them that do.
+   * The iPhone calls this too.
+   */
+  search: protectedProcedure
+    .input(z.object({ query: z.string() }))
+    .query(({ ctx, input }) => searchNotes(ctx.session.user.id, input.query)),
 
   /** How many notes are in the viewer's My notes. */
   count: protectedProcedure.query(async ({ ctx }) => {
