@@ -37,11 +37,23 @@
             FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))
         }
 
+        /// `HOBOLA_MENU_ICON=1`: put the menu bar icon in even in a quiet
+        /// run, for opening the real panel from an agent's display.
+        static let showsMenuIcon = environment["HOBOLA_MENU_ICON"] == "1"
+
         /// What the next stall is blamed on.
         static var step: String {
             get { HangWatch.label }
             set { HangWatch.label = newValue }
         }
+    }
+
+    /// How often the menu bar panel's views did work, to show whether a
+    /// closed panel keeps redrawing. Only touched on the main thread.
+    @MainActor
+    enum DebugCounters {
+        static var panelBodies = 0
+        static var panelTextUpdates = 0
     }
 
     /// Plays an audio file into capture in place of the microphone, at the

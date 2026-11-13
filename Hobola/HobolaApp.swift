@@ -99,7 +99,7 @@ struct HobolaApp: App {
     /// Quiet test runs leave the owner's menu bar alone.
     private static var showsMenuBarIcon: Bool {
         #if DEBUG
-            !DebugRun.isQuiet
+            !DebugRun.isQuiet || DebugRun.showsMenuIcon
         #else
             true
         #endif

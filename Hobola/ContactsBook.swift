@@ -43,6 +43,10 @@ final class ContactsBook {
 
     /// Asks for access the first time someone is being named.
     func requestAccess() {
+        #if DEBUG
+            // Test runs never ask for anything on the owner's screen.
+            if DebugRun.usesTestData { return }
+        #endif
         guard CNContactStore.authorizationStatus(for: .contacts) == .notDetermined else { return }
         Task {
             _ = try? await CNContactStore().requestAccess(for: .contacts)

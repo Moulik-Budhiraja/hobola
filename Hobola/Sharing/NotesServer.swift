@@ -337,7 +337,7 @@ struct SharedNote: Codable, Hashable {
 
 // MARK: - Keychain
 
-/// The device's server token, in the keychain.
+/// The device's server token, kept with `Secrets`.
 enum ServerToken {
     private static let service = "dev.moulik.hobola.notes-server"
     private static let account = NotesServer.baseURL.host ?? "notes"
@@ -347,37 +347,14 @@ enum ServerToken {
             // Test runs against a local server, without touching the keychain.
             if let token = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"] { return token }
         #endif
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        return Secrets.load(service: service, account: account).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     static func save(_ token: String) {
-        delete()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: Data(token.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        SecItemAdd(query as CFDictionary, nil)
+        Secrets.save(Data(token.utf8), service: service, account: account)
     }
 
     static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        Secrets.delete(service: service, account: account)
     }
 }

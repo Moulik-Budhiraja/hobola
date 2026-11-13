@@ -91,6 +91,13 @@ final class ProcessTapCapture {
     }
 
     private func createTap(_ processes: [AudioObjectID], continuation: AsyncStream<[Float]>.Continuation) throws {
+        #if DEBUG
+            // A test run never asks for anything on the owner's screen, and
+            // making a tap without the permission asks for it.
+            if DebugRun.usesTestData && SystemAudioPermission.status() != .authorized {
+                throw TapError("test run without System Audio Recording permission; no tap made")
+            }
+        #endif
         let description = CATapDescription(monoMixdownOfProcesses: processes)
         description.name = "Ebola call audio"
         description.isPrivate = true

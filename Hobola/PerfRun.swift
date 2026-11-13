@@ -13,7 +13,10 @@
     /// Each step sets `HangWatch.label`, so stalls are counted against what was
     /// happening, and the run quits after writing the totals. `HOBOLA_SCENARIOS`
     /// is `all` or a comma list of step names. `HOBOLA_LIVE_MINUTES` sets how
-    /// long live speech runs (4 by default).
+    /// long live speech runs (4 by default), `HOBOLA_LANGUAGE_MINUTES` how
+    /// long language passes run back to back (one pass by default), and
+    /// `HOBOLA_IPHONE_CLIP` the recording the iPhone step imports (two
+    /// minutes of the speech file by default).
     @MainActor
     enum PerfRun {
         private static let environment = ProcessInfo.processInfo.environment
@@ -117,6 +120,9 @@
             case "iphone-recording": await iphoneRecording(model)
             case "forget": await forget(model)
             case "idle": await pause(Double(environment["HOBOLA_IDLE_SECONDS"] ?? "60") ?? 60)
+            case "recheck": await recheck(model)
+            case "real-panel": await realPanel(model)
+            case "real-call": await realCall(model)
             default: log("unknown scenario \(name)")
             }
         }
@@ -146,11 +152,20 @@
             }
         }
 
+        /// Counted without copying the lines, so choosing a note costs the run nothing.
+        private static func lineCount(_ thread: Library.Thread) -> Int {
+            thread.conversations.reduce(0) { $0 + $1.lines.count }
+        }
+
+        private static func longestThread(_ threads: [Library.Thread]) -> Library.Thread? {
+            threads.map { ($0, lineCount($0)) }.max { $0.1 < $1.1 }?.0
+        }
+
         private static func bigNote(_ model: AppModel) async {
             guard let navigation else { return }
             let threads = model.library.threads.filter { !$0.isUnsorted }
-            guard let longest = threads.max(by: { $0.lines.count < $1.lines.count }) else { return }
-            log("big-note: \(longest.lines.count) lines, \(longest.conversations.count) conversations")
+            guard let longest = longestThread(threads) else { return }
+            log("big-note: \(lineCount(longest)) lines, \(longest.conversations.count) conversations")
             navigation.select(.home)
             await pause(1.5)
             navigation.push(.note(longest.id))
@@ -191,7 +206,7 @@
         private static func scrollTranscript(_ model: AppModel) async {
             guard let navigation else { return }
             let threads = model.library.threads.filter { !$0.isUnsorted }
-            guard let longest = threads.max(by: { $0.lines.count < $1.lines.count }) else { return }
+            guard let longest = longestThread(threads) else { return }
             navigation.select(.note(longest.id))
             await pause(3)
             // The transcript is the narrow pane on the right.
@@ -306,15 +321,25 @@
             guard let navigation else { return }
             let minutes = Double(environment["HOBOLA_LIVE_MINUTES"] ?? "4") ?? 4
             let lines = model.segments.count
+            log("live: start, \(usage(model))")
             HangWatch.label = "live-home"
             navigation.select(.home)
-            await pause(minutes * 60 / 2)
+            await pauseLogging(minutes * 60 / 2, model)
             HangWatch.label = "live-note"
             if let live = model.library.live ?? model.library.threads.first {
                 navigation.select(.note(live.id))
             }
-            await pause(minutes * 60 / 2)
-            log("live: \(model.segments.count - lines) new lines")
+            await pauseLogging(minutes * 60 / 2, model)
+            log("live: \(model.segments.count - lines) new lines, \(usage(model))")
+        }
+
+        /// Waits, logging usage once a minute.
+        private static func pauseLogging(_ seconds: Double, _ model: AppModel) async {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                await pause(min(60, end.timeIntervalSinceNow))
+                log("usage: \(HangWatch.label) \(usage(model))")
+            }
         }
 
         // MARK: - Speakers
@@ -338,7 +363,7 @@
             model.merge(small.id, into: other.id)
             await pause(6)
             HangWatch.label = "speakers-assign"
-            let line = model.library.threads.lazy.flatMap(\.lines).first { $0.speaker?.id == big.id }
+            let line = model.library.threads.lazy.flatMap(\.conversations).lazy.flatMap(\.lines).first { $0.speaker?.id == big.id }
             if let line {
                 model.assign(segmentId: line.segmentId, turnIndex: line.turnIndex, to: other.id)
             }
@@ -398,9 +423,152 @@
 
         private static func languagePass(_ model: AppModel) async {
             let started = Date()
-            await model.debugRunLanguagePass()
-            log("language-pass: took \(Int(Date().timeIntervalSince(started))) s")
+            let minutes = Double(environment["HOBOLA_LANGUAGE_MINUTES"] ?? "0") ?? 0
+            let checked = { model.segments.filter { $0.language != nil }.count }
+            let before = checked()
+            var passes = 0
+            repeat {
+                await model.debugRunLanguagePass()
+                passes += 1
+                log("language-pass: pass \(passes) done, \(checked() - before) lines checked so far, \(usage(model))")
+            } while Date().timeIntervalSince(started) < minutes * 60
+            log("language-pass: \(passes) passes, \(checked() - before) lines checked in \(Int(Date().timeIntervalSince(started))) s")
             await pause(3)
+        }
+
+        // MARK: - Recheck
+
+        /// Settings' Recheck: speakers again across every recording, with
+        /// Settings showing its progress.
+        private static func recheck(_ model: AppModel) async {
+            guard let navigation else { return }
+            navigation.openSettings(.speakers)
+            await pause(2)
+            let started = Date()
+            model.recheckSpeakers()
+            guard await wait(10, { model.speakerRecheckProgress != nil }) else {
+                log("recheck: didn't start")
+                return
+            }
+            var lastLog = Date()
+            while model.speakerRecheckProgress != nil {
+                await pause(1)
+                if Date().timeIntervalSince(lastLog) >= 60, let progress = model.speakerRecheckProgress {
+                    log("recheck: \(progress.done) of \(progress.total) conversations, \(usage(model))")
+                    lastLog = Date()
+                }
+                if Date().timeIntervalSince(started) > 4 * 3600 {
+                    log("recheck: still running after 4 hours")
+                    return
+                }
+            }
+            log("recheck: \(model.speakerRecheckSummary ?? "done") in \(Int(Date().timeIntervalSince(started))) s")
+            await pause(10)
+            navigation.select(.home)
+            await pause(3)
+        }
+
+        // MARK: - A real call
+
+        /// A real process on a call, found by the real call detection: the
+        /// fake call app in HOBOLA_FAKECALL holds the built-in microphone and
+        /// plays near-silence to the built-in speakers. It's started from
+        /// here, so it shares this app's microphone permission and nothing
+        /// asks for anything. Its bundle ID has to be in
+        /// `extraCallAppBundleIDs`. The first call ends with the app quitting
+        /// and the second with it killed mid-call. Before that, Helium's tabs
+        /// are read through Accessibility the way call detection reads a
+        /// browser's, off the main thread, and only counted.
+        private static func realCall(_ model: AppModel) async {
+            log("real-call: system audio recording \(SystemAudioPermission.status())")
+            if let helium = NSRunningApplication.runningApplications(withBundleIdentifier: "net.imput.helium").first {
+                let pid = helium.processIdentifier
+                HangWatch.label = "real-call-tabs"
+                for _ in 0..<5 {
+                    let (count, ms) = await Task.detached {
+                        let started = Date()
+                        let tabs = BrowserTabs.tabs(pid: pid)
+                        return (tabs.count, Int(Date().timeIntervalSince(started) * 1000))
+                    }.value
+                    log("real-call: read \(count) Helium tabs in \(ms) ms")
+                    await pause(2)
+                }
+            }
+            guard let path = environment["HOBOLA_FAKECALL"] else {
+                log("real-call: no HOBOLA_FAKECALL")
+                return
+            }
+            for (round, signal) in [(1, SIGTERM), (2, SIGKILL)] {
+                HangWatch.label = "real-call-\(round)-start"
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = ["--seconds", "0"]
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                do {
+                    try process.run()
+                } catch {
+                    log("real-call: couldn't start the fake call: \(error)")
+                    return
+                }
+                let started = Date()
+                let detected = await wait(60) { model.isOnCall }
+                log("real-call: round \(round) on a call=\(detected) after \(Int(Date().timeIntervalSince(started))) s, \(usage(model))")
+                HangWatch.label = "real-call-\(round)-on"
+                await pause(60)
+                HangWatch.label = "real-call-\(round)-\(signal == SIGKILL ? "killed" : "quit")"
+                kill(process.processIdentifier, signal)
+                let ended = await wait(90) { !model.isOnCall }
+                log("real-call: round \(round) ended=\(ended) \(Int(Date().timeIntervalSince(started))) s after it began, \(usage(model))")
+                await pause(20)
+            }
+        }
+
+        // MARK: - The real menu bar panel
+
+        /// Waits while an agent opens and closes the real menu bar panel from
+        /// its own display (HOBOLA_MENU_ICON=1 puts the icon in), then writes
+        /// "panel-done" to the label file.
+        private static func realPanel(_ model: AppModel) async {
+            log("real-panel: waiting, \(usage(model))")
+            _ = await wait(900) { HangWatch.label == "panel-done" }
+            HangWatch.label = "real-panel"
+            log("real-panel: opened and closed, \(usage(model))")
+        }
+
+        // MARK: - Usage
+
+        /// The main thread's CPU time so far, in seconds. Called on the main thread.
+        private static func mainThreadSeconds() -> Double {
+            var info = thread_basic_info()
+            var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let thread = mach_thread_self()
+            defer { mach_port_deallocate(mach_task_self_, thread) }
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+                }
+            }
+            guard result == KERN_SUCCESS else { return 0 }
+            return Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000
+                + Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
+        }
+
+        /// Memory as Activity Monitor counts it.
+        private static func footprintMB() -> Int {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return result == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : 0
+        }
+
+        private static func usage(_ model: AppModel) -> String {
+            "lines=\(model.segments.count) mainCPU=\(Int(mainThreadSeconds() * 1000))ms footprint=\(footprintMB())MB "
+                + "panelBody=\(DebugCounters.panelBodies) panelText=\(DebugCounters.panelTextUpdates)"
         }
 
         // MARK: - Sharing
@@ -504,6 +672,18 @@
         /// Transcribes two minutes of the speech file as if the iPhone had
         /// recorded it an hour ago.
         private static func iphoneRecording(_ model: AppModel) async {
+            if let path = environment["HOBOLA_IPHONE_CLIP"] {
+                let url = URL(fileURLWithPath: path)
+                let duration = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.fileFormat.sampleRate } ?? 0
+                let started = Date()
+                log("iphone-recording: importing \(Int(duration / 60)) min, \(usage(model))")
+                let added = try? await model.transcribeRecording(
+                    at: url, id: "perf-\(UUID().uuidString)", startedAt: Date().addingTimeInterval(-duration - 900),
+                    duration: duration)
+                log("iphone-recording: added \(added ?? -1) lines in \(Int(Date().timeIntervalSince(started))) s, \(usage(model))")
+                await pause(10)
+                return
+            }
             guard let samples = DebugAudioFeed.samples else { return }
             let clip = Array(samples.prefix(Int(AudioCapture.sampleRate) * 120))
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("hobola-perf-iphone.wav")

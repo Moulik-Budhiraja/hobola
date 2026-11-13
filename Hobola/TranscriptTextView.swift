@@ -67,6 +67,9 @@ struct TranscriptTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        #if DEBUG
+            DebugCounters.panelTextUpdates += 1
+        #endif
         let coordinator = context.coordinator
         coordinator.lines = lines
         coordinator.menu = menu
