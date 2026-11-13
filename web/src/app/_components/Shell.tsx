@@ -13,7 +13,14 @@ import { Icon } from "./ui";
  * slim bar on top has a button that slides it in over the page, and it
  * closes on going somewhere, Escape, or a tap outside it.
  */
-export function Shell({ children }: { children: React.ReactNode }) {
+export function Shell({
+  collapsed,
+  children,
+}: {
+  /** The folders closed in the sidebar, from the cookie. */
+  collapsed: string[];
+  children: React.ReactNode;
+}) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [pathname]);
@@ -53,7 +60,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         }}
         className={`shrink-0 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[272px] max-md:max-w-[85vw] max-md:shadow-[0_8px_30px_rgb(0_0_0/0.18)] max-md:transition-[translate,visibility] max-md:duration-200 md:w-[240px] print:hidden ${open ? "" : "max-md:invisible max-md:-translate-x-full"}`}
       >
-        <Sidebar />
+        <Sidebar collapsed={collapsed} />
       </div>
       <SearchSwitch>{children}</SearchSwitch>
     </div>

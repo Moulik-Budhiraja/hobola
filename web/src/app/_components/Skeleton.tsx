@@ -36,9 +36,12 @@ export function NoteRowsSkeleton({ rows = 6 }: { rows?: number }) {
 /** A list page: its centred heading, unless it's Home, then rows. */
 export function ListSkeleton({
   header = true,
+  path = false,
   rows = 6,
 }: {
   header?: boolean;
+  /** The line above the title that says where it is, as on a folder. */
+  path?: boolean;
   rows?: number;
 }) {
   return (
@@ -49,7 +52,12 @@ export function ListSkeleton({
           aria-hidden
         >
           <Bar className="size-8 rounded-lg" />
-          <Bar className="mt-2 h-[39px] w-52 max-w-full" />
+          {path && (
+            <span className="mt-2 flex h-[18px] items-center">
+              <Bar className="h-3 w-24" />
+            </span>
+          )}
+          <Bar className={`h-[39px] w-52 max-w-full ${path ? "" : "mt-2"}`} />
           <span className="flex h-[18px] items-center">
             <Bar className="h-3 w-44" />
           </span>
@@ -130,6 +138,9 @@ export function PageSkeleton({ pathname }: { pathname: string }) {
   if (pathname === "/") return <ListSkeleton header={false} />;
   if (pathname === "/settings" || pathname.startsWith("/download")) {
     return <ListSkeleton rows={0} />;
+  }
+  if (pathname.includes("/folders/") || pathname.endsWith("/members")) {
+    return <ListSkeleton path />;
   }
   return <ListSkeleton />;
 }

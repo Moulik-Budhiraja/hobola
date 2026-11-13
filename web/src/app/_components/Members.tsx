@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { api } from "~/trpc/react";
 
+import { type Space } from "./cache";
 import { initial } from "./format";
 import { Page } from "./Page";
 import { Missing } from "./Problem";
@@ -26,7 +27,6 @@ import { useViewer } from "./Viewer";
 export function MembersView({ spaceId }: { spaceId: string }) {
   const [spaces] = api.spaces.list.useSuspenseQuery();
   const space = spaces.find((s) => s.id === spaceId);
-  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   if (!space) {
     return (
       <Page>
@@ -34,6 +34,13 @@ export function MembersView({ spaceId }: { spaceId: string }) {
       </Page>
     );
   }
+  return <MembersPage space={space} />;
+}
+
+/** A space this person is in, so its members can be asked for. */
+function MembersPage({ space }: { space: Space }) {
+  const spaceId = space.id;
+  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   const count = members.joined.length;
   return (
     <Page>
@@ -148,7 +155,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const suggestions = (people.data ?? []).filter(
     (p) => !joined.some((j) => j.id === p.id),
   );
-  const error = invite.error ?? remove.error ?? setRole.error;
 
   return (
     <div className="flex flex-col gap-6">
@@ -175,7 +181,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
           </button>
         </form>
       )}
-      {error && <p className="text-danger px-2">{error.message}</p>}
       <ul className="flex flex-col gap-1">
         {joined.map((member) => {
           const name = member.name ?? member.email;

@@ -9,7 +9,9 @@ export default async function MembersPage({
   params: Promise<{ spaceId: string }>;
 }) {
   const { spaceId } = await params;
-  void api.spaces.members.prefetch({ id: spaceId });
+  // Waited for: if it's refused, it stays here rather than reaching the
+  // browser as a failed request. The page says Not found from the spaces.
+  await api.spaces.members.prefetch({ id: spaceId });
   return (
     <HydrateClient>
       <MembersView spaceId={spaceId} />

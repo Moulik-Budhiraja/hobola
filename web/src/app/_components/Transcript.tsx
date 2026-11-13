@@ -40,8 +40,11 @@ export function Transcript({
         return (
           <section key={conversation.start} className="flex flex-col gap-3">
             <h3 className="text-text-2 text-[12px] font-semibold">
-              <When date={conversation.start} style="dayAndTime" /> ·{" "}
-              {minutes(Math.max(length, 60))}
+              <When
+                date={conversation.start}
+                style="dayAndTime"
+                after={` · ${minutes(Math.max(length, 60))}`}
+              />
             </h3>
             {runs.map((run, index) => {
               const person = people.find((p) => p.handle === run.speaker);
