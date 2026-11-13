@@ -1,6 +1,8 @@
 #if DEBUG
+    import AVFoundation
     import AppKit
     import CoreAudio
+    import SwiftUI
     import Foundation
 
     /// Scripted steps for timing the app, run with `HangWatch` on:
@@ -21,7 +23,7 @@
             let all = [
                 "window-reopen", "pages", "big-note", "scroll-transcript", "select-text", "search", "menu-panel",
                 "live", "speakers", "segmentation", "language-pass", "sync", "settings", "mic-switch",
-                "device-list", "sleep-wake",
+                "device-list", "call", "iphone-recording", "forget", "sleep-wake",
             ]
             let names = list == "all" ? all : list.split(separator: ",").map(String.init)
             Task { await run(names, model: model) }
@@ -56,6 +58,13 @@
             // The first library is built when the window next draws.
             await pause(3)
             log("launch: data loaded after \(Int(Date().timeIntervalSince(launched) * 1000)) ms")
+            if DebugRun.isQuiet {
+                // An agent moves the window to its own display, then writes
+                // "go" to HOBOLA_LABEL_FILE.
+                HangWatch.label = "await-display"
+                _ = await wait(900) { HangWatch.label == "go" }
+                log("display: main window on \(window?.screen?.localizedName ?? "nothing")")
+            }
             if !DebugRun.isOffline {
                 HangWatch.label = "models-load"
                 let listening = await wait(600) {
@@ -102,6 +111,9 @@
             case "mic-switch": await micSwitch(model)
             case "device-list": await deviceList(model)
             case "sleep-wake": await sleepWake(model)
+            case "call": await call(model)
+            case "iphone-recording": await iphoneRecording(model)
+            case "forget": await forget(model)
             case "idle": await pause(Double(environment["HOBOLA_IDLE_SECONDS"] ?? "60") ?? 60)
             default: log("unknown scenario \(name)")
             }
@@ -249,41 +261,41 @@
 
         // MARK: - Menu bar
 
-        /// Clicks Hobola's menu bar icon.
-        private static func clickStatusItem() -> Bool {
-            for window in NSApp.windows where String(describing: Swift.type(of: window)).contains("StatusBarWindow") {
-                if let button = allViews(NSStatusBarButton.self, in: window.contentView).first {
-                    button.performClick(nil)
-                    return true
-                }
-            }
-            return false
+        /// The menu bar panel's content, opened in the window that stands in
+        /// for the panel in quiet runs, the way the panel builds it each time
+        /// it opens.
+        private static func openPanel(_ model: AppModel) -> NSWindow? {
+            guard let window = MainWindowController.shared.debugPreview(model) else { return nil }
+            window.contentViewController = NSHostingController(rootView: MenuContentView(model: model))
+            window.setContentSize(NSSize(width: 410, height: 450))
+            return window
+        }
+
+        private static func closePanel(_ model: AppModel) {
+            MainWindowController.shared.debugPreview(model)?.contentViewController = NSViewController()
         }
 
         private static func menuPanel(_ model: AppModel) async {
-            for round in 0..<3 {
-                guard clickStatusItem() else {
-                    log("menu-panel: no status item")
+            closePanel(model)
+            await pause(2)
+            for _ in 0..<3 {
+                guard let panel = openPanel(model) else {
+                    log("menu-panel: no panel window")
                     return
                 }
-                await pause(2)
-                let panel = NSApp.windows.first { window in
-                    window.isVisible && window !== self.window && !String(describing: Swift.type(of: window)).contains("StatusBar")
+                await pause(3)
+                for scrollView in allViews(NSScrollView.self, in: panel.contentView) {
+                    await wheel(scrollView, pixels: 100, count: 90)
+                    await wheel(scrollView, pixels: -100, count: 90)
                 }
-                if round == 0 { log("menu-panel: \(NSApp.windows.filter(\.isVisible).map { String(describing: Swift.type(of: $0)) })") }
-                if let panel {
-                    for scrollView in allViews(NSScrollView.self, in: panel.contentView) {
-                        await wheel(scrollView, pixels: 100, count: 90)
-                        await wheel(scrollView, pixels: -100, count: 90)
-                    }
-                    for textView in allViews(NSTextView.self, in: panel.contentView) {
-                        await dragSelect(textView, steps: 40)
-                    }
+                for textView in allViews(NSTextView.self, in: panel.contentView) {
+                    await dragSelect(textView, steps: 40)
                 }
                 await pause(4)
-                _ = clickStatusItem()
+                closePanel(model)
                 await pause(2)
             }
+            _ = openPanel(model)
         }
 
         // MARK: - Live speech
@@ -433,15 +445,87 @@
 
         // MARK: - Devices and power
 
-        private static func micSwitch(_ model: AppModel) async {
-            let devices = model.inputDevices
-            log("mic-switch: \(devices.map(\.name))")
-            for device in devices + devices {
-                model.chooseInputDevice(device.uid)
-                await pause(4)
+        /// A second microphone: a private device made of the built-in one,
+        /// which comes and goes as plugging one in does.
+        private static func makeMicrophone(_ name: String) -> (AudioObjectID, String)? {
+            guard let builtIn = InputDevice.all().first(where: { $0.transport == kAudioDeviceTransportTypeBuiltIn }) else {
+                return nil
             }
+            let uid = "dev.moulik.hobola.perf.\(UUID().uuidString)"
+            let description: [String: Any] = [
+                kAudioAggregateDeviceNameKey: name,
+                kAudioAggregateDeviceUIDKey: uid,
+                kAudioAggregateDeviceIsPrivateKey: 1,
+                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: builtIn.uid]],
+                kAudioAggregateDeviceMainSubDeviceKey: builtIn.uid,
+            ]
+            var device = AudioObjectID(0)
+            guard AudioHardwareCreateAggregateDevice(description as CFDictionary, &device) == noErr else { return nil }
+            return (device, uid)
+        }
+
+        private static func micSwitch(_ model: AppModel) async {
+            guard let (device, uid) = makeMicrophone("Hobola Perf Mic") else {
+                log("mic-switch: couldn't make a second microphone")
+                return
+            }
+            await pause(3)
+            log("mic-switch: \(model.inputDevices.map(\.name))")
+            HangWatch.label = "mic-switch-choose"
+            for _ in 0..<2 {
+                model.chooseInputDevice(uid)
+                await pause(5)
+                model.chooseInputDevice(nil)
+                await pause(5)
+            }
+            // The chosen microphone goes away while it's recording.
+            HangWatch.label = "mic-switch-unplug"
+            model.chooseInputDevice(uid)
+            await pause(5)
+            AudioHardwareDestroyAggregateDevice(device)
+            await pause(8)
             model.chooseInputDevice(nil)
             await pause(4)
+        }
+
+        private static func call(_ model: AppModel) async {
+            for _ in 0..<2 {
+                HangWatch.label = "call-start"
+                model.debugCall(true)
+                await pause(20)
+                HangWatch.label = "call-end"
+                model.debugCall(false)
+                await pause(20)
+            }
+        }
+
+        /// Transcribes two minutes of the speech file as if the iPhone had
+        /// recorded it an hour ago.
+        private static func iphoneRecording(_ model: AppModel) async {
+            guard let samples = DebugAudioFeed.samples else { return }
+            let clip = Array(samples.prefix(Int(AudioCapture.sampleRate) * 120))
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("hobola-perf-iphone.wav")
+            do {
+                let format = AVAudioFormat(standardFormatWithSampleRate: AudioCapture.sampleRate, channels: 1)!
+                let file = try AVAudioFile(forWriting: url, settings: format.settings)
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(clip.count))!
+                clip.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: clip.count) }
+                buffer.frameLength = AVAudioFrameCount(clip.count)
+                try file.write(from: buffer)
+            } catch {
+                log("iphone-recording: couldn't write the clip: \(error)")
+                return
+            }
+            let started = Date()
+            let added = try? await model.transcribeRecording(
+                at: url, id: "perf-\(UUID().uuidString)", startedAt: Date().addingTimeInterval(-3600), duration: 120)
+            log("iphone-recording: added \(added ?? -1) lines in \(Int(Date().timeIntervalSince(started))) s")
+            await pause(3)
+        }
+
+        private static func forget(_ model: AppModel) async {
+            model.forget(last: 120)
+            await pause(8)
         }
 
         /// Adds and removes a private aggregate device, which tells every app

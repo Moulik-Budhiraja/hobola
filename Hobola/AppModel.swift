@@ -643,6 +643,7 @@ final class AppModel {
     /// Reads topics and notes from disk. The segmenter and note writer save
     /// them from their own background stores.
     func reloadNotes() async {
+        HangWatch.mark("reload notes")
         let topicData = await TopicStore().data
         let noteData = await NoteStore().data
         topics = topicData.topics
@@ -831,6 +832,7 @@ final class AppModel {
                 let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
                 let before = Dictionary(self.segments.map { ($0.id, $0.turns) }, uniquingKeysWith: { first, _ in first })
                 var labelledAll = true
+                HangWatch.mark("relabel calls")
                 for call in CallStore.load() where call.speakersSettled == true && call.startedAt > cutoff {
                     let labelled = await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
                     labelledAll = labelledAll && labelled
@@ -883,6 +885,7 @@ final class AppModel {
     private static let languageRewriteWindow: TimeInterval = 3 * 24 * 3600
 
     private func runLanguagePass(limit: Int = 20) async {
+        HangWatch.mark("language pass")
         // A line is left for a moment so the pass never races its saving.
         let settled = Date().addingTimeInterval(-20)
         // Whether a line reads as English is worked out once per line and off
@@ -971,6 +974,7 @@ final class AppModel {
 
     private func runSpeakerPasses() async {
         guard let speakerPass, speakerRecheckProgress == nil, !isSpeakerPassRunning else { return }
+        HangWatch.mark("speaker pass")
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
 
@@ -1075,6 +1079,7 @@ final class AppModel {
     /// turns. Returns how many lines changed.
     @discardableResult
     private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
+        HangWatch.mark("apply speakers: \(update.turns.count) lines")
         let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
         var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
         var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
@@ -1670,6 +1675,16 @@ final class AppModel {
         /// Runs the language pass now, for scripted test runs.
         func debugRunLanguagePass() async {
             await runLanguagePass()
+        }
+
+        /// Starts or ends a pretend Zoom call, the way call detection does.
+        func debugCall(_ start: Bool) {
+            let zoom = CallApp.catalog.first { $0.id == "zoom" }!
+            if start {
+                callChanged(.started(CallDetection.Call(startedAt: Date(), apps: [zoom], activeApps: [zoom])))
+            } else if let call = detectedCall {
+                callChanged(.ended(call, lastActive: Date()))
+            }
         }
 
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the

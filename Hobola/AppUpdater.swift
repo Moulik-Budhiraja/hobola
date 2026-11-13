@@ -24,6 +24,10 @@ final class AppUpdater {
             // HOBOLA_UPDATE_AVAILABLE=1 shows the update button, for screenshots.
             isUpdateAvailable = ProcessInfo.processInfo.environment["HOBOLA_UPDATE_AVAILABLE"] == "1"
         #endif
+        #if DEBUG
+            // Test runs are never updated, wherever they're copied.
+            if DebugRun.usesTestData { return }
+        #endif
         guard Self.isInstalled else { return }
         observation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
             let canCheck = updater.canCheckForUpdates

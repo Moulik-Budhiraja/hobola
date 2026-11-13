@@ -28,6 +28,10 @@
         static let isTour = environment["HOBOLA_TOUR"] == "1"
         /// Running on a copy of the data rather than the real thing.
         static let usesTestData = environment["HOBOLA_DATA_DIR"] != nil
+        /// `HOBOLA_QUIET=1`: never take focus, add a menu bar icon or show a
+        /// window on the owner's screens. Windows open off screen, for an
+        /// agent's private display to take.
+        static let isQuiet = environment["HOBOLA_QUIET"] == "1"
 
         static func log(_ message: String) {
             FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))

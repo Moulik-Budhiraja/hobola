@@ -175,6 +175,7 @@ final class Sharing {
     /// links people others claimed, and resends notes that changed here.
     func sync() async {
         guard let server, !isSyncing else { return }
+        HangWatch.mark("sync")
         isSyncing = true
         defer { isSyncing = false }
         do {

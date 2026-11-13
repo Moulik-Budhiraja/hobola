@@ -89,8 +89,29 @@ enum HangWatch {
             log?.write(data)
         }
 
+        /// `HOBOLA_LABEL_FILE`: a file whose text sets the label, so steps
+        /// driven from outside the app can be told apart in the log.
+        let labelFile = ProcessInfo.processInfo.environment["HOBOLA_LABEL_FILE"]
+        var labelChecked = DispatchTime.now().uptimeNanoseconds
+        var labelStamp: Date?
+
+        private func readLabelFile() {
+            guard let labelFile, DispatchTime.now().uptimeNanoseconds - labelChecked > 100_000_000 else { return }
+            labelChecked = DispatchTime.now().uptimeNanoseconds
+            let modified = (try? FileManager.default.attributesOfItem(atPath: labelFile))?[.modificationDate] as? Date
+            guard let modified, modified != labelStamp,
+                let text = try? String(contentsOfFile: labelFile, encoding: .utf8)
+            else { return }
+            labelStamp = modified
+            let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !label.isEmpty, label != HangWatch.label else { return }
+            HangWatch.label = label
+            write("MARK\t\(String(format: "%.3f", Date().timeIntervalSince1970))\tlabel \(label)\n")
+        }
+
         func run() {
             while true {
+                readLabelFile()
                 let label = HangWatch.label
                 let sent = DispatchTime.now().uptimeNanoseconds
                 let answered = DispatchSemaphore(value: 0)
