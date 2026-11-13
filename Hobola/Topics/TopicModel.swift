@@ -82,6 +82,10 @@ struct RunState: Codable {
     /// Topics this run may change: the one open at the start, and new ones.
     var editableTopicIds: Set<Int>
     var nextTopicId: Int
+    /// The first number this run could give a new topic, which is the
+    /// store's next number when the run began. Nil in runs from before this
+    /// was kept.
+    var baseTopicId: Int? = nil
     /// Whether the open topic has lines from before this run's context.
     var openTopicHasEarlierLines: Bool
     /// The topic that was open when the run started.

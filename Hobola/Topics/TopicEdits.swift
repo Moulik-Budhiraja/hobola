@@ -109,3 +109,34 @@ extension TopicStore.Stored {
         }
     }
 }
+
+extension RunState {
+    /// The run with the topics it made moved past numbers the store gave out
+    /// while it was going. A run copies the store's next number when it
+    /// begins, and "New Note" on a conversation takes that same number if
+    /// it's used before the run is saved. Without this the run's topic would
+    /// replace the one made by hand and the two conversations would be filed
+    /// together.
+    func renumbered(storeNext: Int) -> RunState {
+        guard let base = baseTopicId, storeNext > base, nextTopicId > base else { return self }
+        let shift = storeNext - base
+        func moved(_ id: Int) -> Int { id >= base ? id + shift : id }
+        var run = self
+        run.topics = topics.map { topic in
+            guard topic.id >= base || (topic.continues ?? 0) >= base else { return topic }
+            return Topic(
+                id: moved(topic.id), title: topic.title, description: topic.description,
+                continues: topic.continues.map(moved), isClosed: topic.isClosed, firstLineAt: topic.firstLineAt,
+                lastLineAt: topic.lastLineAt, createdAt: topic.createdAt, updatedAt: topic.updatedAt,
+                callId: topic.callId, manualTitle: topic.manualTitle)
+        }
+        for index in run.lines.indices {
+            if let id = run.lines[index].assignment?.topic { run.lines[index].assignment?.topic = moved(id) }
+        }
+        run.openTopicId = openTopicId.map(moved)
+        run.editableTopicIds = Set(editableTopicIds.map(moved))
+        run.nextTopicId = nextTopicId + shift
+        run.baseTopicId = storeNext
+        return run
+    }
+}

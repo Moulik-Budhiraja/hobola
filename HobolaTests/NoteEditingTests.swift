@@ -150,6 +150,41 @@ final class MoveConversationTests: XCTestCase {
         XCTAssertEqual(stored.assignments[ids[3].uuidString], TopicAssignment(kind: .aside, topic: 1, note: "coffee order", isManual: true))
     }
 
+    /// A run that began with T3 as the next number, opened T3 continuing T1
+    /// and then T4 continuing T3, with a line in each.
+    private func run(base: Int?) -> RunState {
+        func line(_ label: String, _ topic: Int?) -> RunLine {
+            RunLine(
+                label: label, segmentId: UUID(), start: t0, end: t0, region: .decide, text: "hello",
+                assignment: topic.map { TopicAssignment(kind: .topic, topic: $0) })
+        }
+        return RunState(
+            lines: [line("L1", 2), line("L2", 3), line("L3", 4), line("L4", nil)],
+            topics: [topic(1, at: 0), topic(2, at: 3600), topic(3, at: 7200, continues: 1), topic(4, at: 7300, continues: 3, closed: false)],
+            openTopicId: 4, editableTopicIds: [2, 3, 4], nextTopicId: 5, baseTopicId: base,
+            openTopicHasEarlierLines: false, initialOpenTopicId: 2, initialOpenTopicHasEarlierLines: false, createdAt: t0)
+    }
+
+    func testARunsNewTopicsMovePastOneMadeByHandMeanwhile() {
+        // "New Note" took T3 while the run was going, so the store's next is 4.
+        let moved = run(base: 3).renumbered(storeNext: 4)
+        XCTAssertEqual(moved.topics.map(\.id), [1, 2, 4, 5])
+        XCTAssertEqual(moved.topics.map(\.continues), [nil, nil, 1, 4])
+        XCTAssertEqual(moved.lines.map { $0.assignment?.topic }, [2, 4, 5, nil])
+        XCTAssertEqual(moved.openTopicId, 5)
+        XCTAssertEqual(moved.editableTopicIds, [2, 4, 5])
+        XCTAssertEqual(moved.nextTopicId, 6)
+        XCTAssertEqual(moved.topics[2].title, "Topic 3")
+    }
+
+    func testARunKeepsItsNumbersWhenNoneWereTaken() {
+        let same = run(base: 3).renumbered(storeNext: 3)
+        XCTAssertEqual(same.topics.map(\.id), [1, 2, 3, 4])
+        XCTAssertEqual(same.nextTopicId, 5)
+        // A run saved before the base was kept is left as it is.
+        XCTAssertEqual(run(base: nil).renumbered(storeNext: 9).topics.map(\.id), [1, 2, 3, 4])
+    }
+
     func testNothingMovesToTheSameTopicOrOneThatIsGone() {
         var (stored, ids, times) = library()
         let before = stored.assignments

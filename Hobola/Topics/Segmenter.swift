@@ -185,6 +185,7 @@ actor Segmenter {
             openTopicId: open?.id,
             editableTopicIds: open.map { [$0.id] } ?? [],
             nextTopicId: stored.nextTopicId,
+            baseTopicId: stored.nextTopicId,
             openTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,
             initialOpenTopicId: open?.id,
             initialOpenTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,

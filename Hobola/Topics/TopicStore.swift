@@ -36,6 +36,9 @@ actor TopicStore {
     /// Saves a finished run: its assignments, and every topic it created or changed.
     /// `segmentTimes` gives each utterance's start, used to refresh topic line times.
     func apply(_ run: RunState, segmentTimes: [UUID: Date]) throws {
+        // A note made by hand while the run was going took one of the
+        // numbers the run was also giving out.
+        let run = run.renumbered(storeNext: data.nextTopicId)
         for line in run.lines where line.region != .lookahead {
             // A line the owner filed by hand stays where they put it.
             if data.assignments[line.segmentId.uuidString]?.isManual == true { continue }
@@ -96,6 +99,12 @@ actor TopicStore {
         -> [(call: CallRecord, lines: [TranscriptSegment])]
     {
         let done = Set(existing.topics.compactMap(\.callId))
+        // A call whose lines are already filed had its topic. If that topic
+        // is gone, the owner moved the whole call into another note, and a
+        // new topic here would take the lines back out of it.
+        func isFiled(_ lines: [TranscriptSegment]) -> Bool {
+            lines.contains { existing.assignments[$0.id.uuidString] != nil }
+        }
         let byCall = Dictionary(grouping: segments.filter { $0.callId != nil }, by: { $0.callId! })
         return calls
             .filter { call in
@@ -104,7 +113,7 @@ actor TopicStore {
             }
             .sorted { $0.startedAt < $1.startedAt }
             .compactMap { call in
-                guard let lines = byCall[call.id], !lines.isEmpty else { return nil }
+                guard let lines = byCall[call.id], !lines.isEmpty, !isFiled(lines) else { return nil }
                 return (call, lines.sorted { $0.start < $1.start })
             }
     }
