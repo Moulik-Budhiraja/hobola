@@ -254,7 +254,20 @@ final class AppModel {
         let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
         let start = turn?.start ?? 0
         let end = [turn?.end, limit.map { start + $0 }].compactMap { $0 }.min()
-        clips.play(store.audioURL(for: segment), from: start, to: end)
+        clips.play(
+            ClipPlayer.Clip(segmentId: segmentId, turnIndex: turnIndex), at: store.audioURL(for: segment), from: start,
+            to: end)
+    }
+
+    /// The line whose audio is playing now.
+    var playingClip: ClipPlayer.Clip? { clips.playing }
+
+    func isPlaying(_ segmentId: UUID, turnIndex: Int) -> Bool {
+        clips.playing == ClipPlayer.Clip(segmentId: segmentId, turnIndex: turnIndex)
+    }
+
+    func stopClip() {
+        clips.stop()
     }
 
     /// Runs the segmenter and note writer now instead of waiting for the next check.
@@ -758,6 +771,50 @@ final class AppModel {
         #endif
         checkForNotesNow()
         return moved.destination
+    }
+
+    /// Corrects a line the transcriber misheard. It shows and is saved at
+    /// once, and saved again after any speaker or language pass that was
+    /// rewriting lines meanwhile, which worked from the old words.
+    func correctLine(_ segmentId: UUID, turnIndex: Int, to text: String) {
+        guard let position = segments.firstIndex(where: { $0.id == segmentId }),
+            let heard = segments[position].lineText(turnIndex),
+            let corrected = segments[position].correcting(turn: turnIndex, to: text),
+            let wanted = corrected.lineText(turnIndex)
+        else { return }
+        segments[position] = corrected
+        Task {
+            do {
+                try await store.replace([corrected], on: corrected.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            // The passes rewrite the same lines, so the rest takes its turn.
+            while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            isSpeakerPassRunning = true
+            defer { isSpeakerPassRunning = false }
+            // Deleted while it waited, or nothing touched it.
+            guard let now = segments.first(where: { $0.id == segmentId }), now != corrected else { return }
+            var final = corrected
+            if now.lineText(turnIndex) == wanted {
+                // Still corrected, perhaps with a speaker given by hand since.
+                final = now
+            } else if let turns = now.turns,
+                let index = turns.indices.contains(turnIndex) && turns[turnIndex].text == heard
+                    ? turnIndex : turns.firstIndex(where: { $0.text == heard }),
+                let redone = now.correcting(turn: index, to: text)
+            {
+                // A pass that finished meanwhile built the line from the old
+                // words. Its speakers are kept and the correction made again.
+                final = redone
+            }
+            do {
+                try await store.replace([final], on: final.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            if let position = segments.firstIndex(where: { $0.id == segmentId }) { segments[position] = final }
+        }
     }
 
     /// Sends what changed to the notes server now, not at the next check.
