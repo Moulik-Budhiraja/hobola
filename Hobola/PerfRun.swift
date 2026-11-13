@@ -22,8 +22,8 @@
             guard let list = environment["HOBOLA_SCENARIOS"] else { return }
             let all = [
                 "window-reopen", "pages", "big-note", "scroll-transcript", "select-text", "search", "menu-panel",
-                "live", "speakers", "segmentation", "language-pass", "sync", "settings", "mic-switch",
-                "device-list", "call", "iphone-recording", "forget", "sleep-wake",
+                "live", "speakers", "segmentation", "language-pass", "sync", "settings", "device-list", "call",
+                "iphone-recording", "forget", "sleep-wake", "mic-switch",
             ]
             let names = list == "all" ? all : list.split(separator: ",").map(String.init)
             Task { await run(names, model: model) }
