@@ -880,8 +880,11 @@ private struct PalettePanel: View {
 
     /// Selects a search that was brought back, so typing replaces it.
     private func selectText() {
+        let restored = palette.text
         Task {
             try? await Task.sleep(for: .milliseconds(100))
+            // Not what was typed in the meantime, which the next key would then replace.
+            guard palette.isOpen, palette.text == restored else { return }
             (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
         }
     }

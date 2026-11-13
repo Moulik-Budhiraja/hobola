@@ -19,8 +19,9 @@ struct PaletteRootList: View {
         let _ = palette.settingsChanged
         ScrollViewReader { proxy in
             ScrollView {
+                // Above the list's padding, so scrolling to the top shows the padding too.
+                Color.clear.frame(height: 0).id(Self.top)
                 VStack(alignment: .leading, spacing: 1) {
-                    Color.clear.frame(height: 0).id(Self.top)
                     if rows.isEmpty, !palette.list.text.isEmpty, palette.list.slowQuery == palette.list.text {
                         SectionLabel(title: "No results", isFirst: true)
                     }
