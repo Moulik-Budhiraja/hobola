@@ -53,7 +53,7 @@ export function NoteAvatar({
 }) {
   const shown = faces.length > 3 ? faces.slice(0, 2) : faces;
   return (
-    <span className="relative h-6 w-15 shrink-0">
+    <span className="relative block h-6 w-15 shrink-0">
       {faces.length === 0 && (
         <span className="bg-fill text-text-2 flex size-6 items-center justify-center rounded-full">
           <Icon icon={fallback} size={12} />
