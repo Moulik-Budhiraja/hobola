@@ -64,6 +64,8 @@ struct RecordingsView: View {
     @Environment(Recorder.self) private var recorder
     @Environment(Recordings.self) private var recordings
     @Environment(\.dismiss) private var dismiss
+    /// A recording the Mac hasn't transcribed, about to be deleted.
+    @State private var deleting: Recordings.Session?
 
     var body: some View {
         NavigationStack {
@@ -81,7 +83,13 @@ struct RecordingsView: View {
                             SessionRow(session: session, isLive: session.id == recorder.sessionId)
                                 .swipeActions {
                                     if session.id != recorder.sessionId {
-                                        Button("Delete", role: .destructive) { recordings.discard(session) }
+                                        if session.isDone {
+                                            Button("Delete", role: .destructive) { recordings.discard(session) }
+                                        } else {
+                                            // Its note doesn't exist yet, so it's asked about first.
+                                            Button("Delete") { deleting = session }
+                                                .tint(.red)
+                                        }
                                     }
                                 }
                         }
@@ -97,6 +105,14 @@ struct RecordingsView: View {
                 }
             }
             .refreshable { await recordings.check() }
+            .confirmationDialog(
+                "Delete this recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible, presenting: deleting
+            ) { session in
+                Button("Delete", role: .destructive) { recordings.discard(session) }
+            } message: { _ in
+                Text("It hasn't been transcribed yet.")
+            }
         }
         .presentationDragIndicator(.visible)
     }

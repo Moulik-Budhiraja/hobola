@@ -42,8 +42,8 @@ struct AccountView: View {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
         }
         .refreshable {
-            await library.loadDevices()
-            await library.loadMe()
+            await library.loadDevices(announce: true)
+            await library.loadMe(announce: true)
         }
         .task { await library.loadDevices() }
         .confirmationDialog(
@@ -106,6 +106,8 @@ struct AccountView: View {
                     Button("Disconnect", systemImage: "xmark", role: .destructive) { disconnecting = device }
                 }
             }
+        } else if library.failed.contains(.devices) {
+            LoadFailed { await library.loadDevices(announce: true) }
         } else {
             ProgressView().frame(maxWidth: .infinity)
         }

@@ -159,6 +159,23 @@ struct IconCircle: View {
     }
 }
 
+/// Where a page would wait, once its load has failed and there's nothing
+/// saved to show.
+struct LoadFailed: View {
+    let retry: () async -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("Couldn't load")
+                .foregroundStyle(.secondary)
+            Button("Retry") { Task { await retry() } }
+                .foregroundStyle(Theme.live)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+}
+
 /// "3 notes", "1 person".
 func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
     "\(count) \(count == 1 ? one : many ?? one + "s")"

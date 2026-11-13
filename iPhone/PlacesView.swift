@@ -48,7 +48,7 @@ struct PlacesView: View {
                 Task { _ = await library.createSpace(named: value) }
             }
         }
-        .refreshable { await library.refresh() }
+        .refreshable { await library.refresh(announce: true) }
         .task { await library.refresh() }
     }
 
@@ -79,7 +79,11 @@ struct SpaceView: View {
         if let space = library.space(spaceId), folderId == nil || folder(in: space) != nil {
             contents(space)
         } else if library.me == nil {
-            ProgressView()
+            if library.failed.contains(.me) {
+                LoadFailed { await library.loadMe(announce: true) }
+            } else {
+                ProgressView()
+            }
         } else {
             ContentUnavailableView(
                 folderId == nil ? "No such space" : "No such folder", systemImage: "questionmark.folder")
@@ -169,8 +173,8 @@ struct SpaceView: View {
             if let folder { FolderAccessView(space: space, folderId: folder.id) }
         }
         .refreshable {
-            await library.loadMe()
-            await library.load(scope)
+            await library.loadMe(announce: true)
+            await library.load(scope, announce: true)
         }
         .task { await library.load(scope) }
     }
@@ -206,6 +210,7 @@ struct MembersView: View {
 
     @Environment(Library.self) private var library
     @State private var members: ServerMembers?
+    @State private var failed = false
     @State private var inviting = false
 
     var body: some View {
@@ -260,6 +265,8 @@ struct MembersView: View {
                         }
                     }
                 }
+            } else if failed {
+                LoadFailed { await load() }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }
@@ -275,17 +282,27 @@ struct MembersView: View {
         }
         .sheet(isPresented: $inviting) {
             InviteSheet(spaceId: spaceId, joined: Set(members?.joined.map(\.email) ?? [])) {
-                Task { members = await library.members(of: spaceId) }
+                Task { await load() }
             }
         }
-        .refreshable { members = await library.members(of: spaceId) }
-        .task { members = await library.members(of: spaceId) }
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    /// Keeps the list already shown when a refresh fails.
+    private func load() async {
+        failed = false
+        if let fresh = await library.members(of: spaceId) {
+            members = fresh
+        } else if members == nil {
+            failed = true
+        }
     }
 
     private func change(_ work: @escaping () async -> Void) {
         Task {
             await work()
-            members = await library.members(of: spaceId)
+            await load()
         }
     }
 }

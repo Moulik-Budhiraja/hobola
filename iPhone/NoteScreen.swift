@@ -13,6 +13,8 @@ struct NoteScreen: View {
         Group {
             if let note = library.notes[id] {
                 page(note)
+            } else if library.failed.contains(.note(id)) {
+                LoadFailed { await library.loadNote(id, announce: true) }
             } else {
                 ProgressView()
             }
@@ -74,7 +76,7 @@ struct NoteScreen: View {
             .padding(.top, 8)
             .padding(.bottom, 48)
         }
-        .refreshable { await library.loadNote(id) }
+        .refreshable { await library.loadNote(id, announce: true) }
         .background(Theme.background)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {

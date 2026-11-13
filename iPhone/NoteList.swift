@@ -8,7 +8,7 @@ struct HomeView: View {
         Feed(title: "Home") {
             NoteSections(scope: .recent)
         }
-        .refreshable { await library.load(.recent) }
+        .refreshable { await library.load(.recent, announce: true) }
         .task { await library.load(.recent) }
     }
 }
@@ -22,7 +22,7 @@ struct MyNotesView: View {
         Feed(title: "My notes", meta: notes.map(summary) ?? []) {
             NoteSections(scope: .mine)
         }
-        .refreshable { await library.load(.mine) }
+        .refreshable { await library.load(.mine, announce: true) }
         .task { await library.load(.mine) }
     }
 
@@ -126,6 +126,9 @@ struct NoteSections: View {
                     NoteRow(note: note, here: here)
                 }
             }
+        } else if library.failed.contains(.list(scope)) {
+            LoadFailed { await library.load(scope, announce: true) }
+                .padding(.top, 40)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity)
