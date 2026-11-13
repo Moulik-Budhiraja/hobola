@@ -7,9 +7,11 @@ import SwiftUI
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
 
-    private var window: NSWindow?
-    private var navigation: Navigation?
+    private(set) var window: NSWindow?
+    private(set) var navigation: Navigation?
     private var undoManager: UndoManager?
+    /// Escape, swipes and the mouse's side buttons, for moving between pages.
+    private var input: NavigationInput?
 
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
@@ -62,6 +64,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         undoManager = model.speakerHistory.manager
         let navigation = Navigation()
         self.navigation = navigation
+        input = NavigationInput(window: window, navigation: navigation, model: model)
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -127,6 +130,12 @@ final class Navigation {
 
     /// The search to go back to after opening one of its results.
     private var savedQuery = ""
+    /// Pages Back has left, nearest last, for Forward to return to.
+    var ahead: [Route] = []
+    /// Goes up each time the search field should take the keyboard.
+    private(set) var searchRequests = 0
+    /// Find in the transcript of the note on screen, which Escape closes first.
+    @ObservationIgnored weak var find: TranscriptFind?
 
     var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
@@ -136,6 +145,7 @@ final class Navigation {
         path = [route]
         query = ""
         focus = nil
+        ahead = []
     }
 
     /// Opens a page. From search results, Back returns to the search.
@@ -147,6 +157,7 @@ final class Navigation {
         if path.last != route { path.append(route) }
         self.focus = focus
         query = ""
+        ahead = []
     }
 
     /// Opens Settings on top of the page being shown, or changes its section.
@@ -154,10 +165,19 @@ final class Navigation {
         if case .settings = current { path.removeLast() }
         path.append(.settings(section))
         query = ""
+        ahead = []
+    }
+
+    /// Jumps to the search field, out of Settings first, which has none.
+    func focusSearch() {
+        if case .settings = current { back() }
+        searchRequests += 1
     }
 
     func back() {
         focus = nil
+        let left = current
+        defer { if current != left || !query.isEmpty { ahead.append(left) } }
         if path.count > 1 {
             path.removeLast()
         } else {
@@ -187,6 +207,7 @@ struct MainView: View {
                 .background(Theme.windowBackground)
         }
         .ignoresSafeArea()
+        .importsDroppedRecordings(model, navigation: navigation)
         .environment(navigation)
         .environment(model)
         .environment(search)
@@ -366,6 +387,8 @@ private struct Sidebar: View {
             }
             .hidden()
         }
+        // Search from the Go menu.
+        .onChange(of: navigation.searchRequests) { DispatchQueue.main.async { isSearching = true } }
     }
 
     /// Settings in place of the notes sidebar: a way back, then its pages.

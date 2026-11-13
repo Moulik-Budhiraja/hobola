@@ -408,6 +408,14 @@ private struct AdvancedSettings: View {
                 SettingsRow(title: "Sort and write notes") {
                     PillButton("Check now") { model.checkForNotesNow() }
                 }
+                SettingsRow(title: "Import recording") {
+                    if model.imports.isImporting { ProgressView().controlSize(.small) }
+                    if let summary = model.imports.summary {
+                        SettingsNote(text: summary)
+                            .monospacedDigit()
+                    }
+                    PillButton("Choose…") { model.imports.choose(for: model) }
+                }
             }
             SettingsGroup(title: "Ebola") {
                 SettingsRow(title: "Version \(AppUpdater.version)") {

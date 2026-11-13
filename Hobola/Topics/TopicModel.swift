@@ -16,6 +16,9 @@ struct Topic: Codable, Identifiable, Hashable {
     /// The call this topic is, for a call's note. A call is its own topic
     /// and the segmenter never sees its lines.
     var callId: String? = nil
+    /// The title the owner gave it by hand. The segmenter and note writer
+    /// keep it when they write the topic and its note again.
+    var manualTitle: String? = nil
 
     var label: String { "T\(id)" }
 }
@@ -36,6 +39,9 @@ struct TopicAssignment: Codable, Hashable {
     var topic: Int?
     /// What an aside was about, or what the noise was.
     var note: String?
+    /// Set when the owner moved the line here by hand, so a segmenter run
+    /// that began before the move doesn't put it back.
+    var isManual: Bool? = nil
 }
 
 /// Rules shared by the `topics` command the agent runs and the app's final check.

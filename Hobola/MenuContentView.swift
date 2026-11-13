@@ -268,7 +268,11 @@ func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -
     }
 
     menu.addItem(.separator())
-    menu.addItem(ClosureMenuItem("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) })
+    if model.isPlaying(line.segmentId, turnIndex: line.turnIndex) {
+        menu.addItem(ClosureMenuItem("Stop Clip") { model.stopClip() })
+    } else {
+        menu.addItem(ClosureMenuItem("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) })
+    }
     menu.addItem(
         ClosureMenuItem("Copy Line") {
             NSPasteboard.general.clearContents()

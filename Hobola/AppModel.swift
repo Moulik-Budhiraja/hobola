@@ -292,7 +292,20 @@ final class AppModel {
         let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
         let start = turn?.start ?? 0
         let end = [turn?.end, limit.map { start + $0 }].compactMap { $0 }.min()
-        clips.play(store.audioURL(for: segment), from: start, to: end)
+        clips.play(
+            ClipPlayer.Clip(segmentId: segmentId, turnIndex: turnIndex), at: store.audioURL(for: segment), from: start,
+            to: end)
+    }
+
+    /// The line whose audio is playing now.
+    var playingClip: ClipPlayer.Clip? { clips.playing }
+
+    func isPlaying(_ segmentId: UUID, turnIndex: Int) -> Bool {
+        clips.playing == ClipPlayer.Clip(segmentId: segmentId, turnIndex: turnIndex)
+    }
+
+    func stopClip() {
+        clips.stop()
     }
 
     /// Runs the segmenter and note writer now instead of waiting for the next check.
@@ -455,36 +468,58 @@ final class AppModel {
         forgottenRanges.append(cutoff...now)
         hidesPartials = status == .hearingSpeech
         partialText = nil
-        let gone = segments.filter { $0.end > cutoff }
-        let ids = Set(gone.map(\.id))
-        // Notes already written from these lines are written again without them.
-        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
-        let written = filed.filter { notes[$0] != nil }
-        segments.removeAll { ids.contains($0.id) }
+        let removal = takeOut(segments.filter { $0.end > cutoff })
         forgotten = (seconds, now)
         Task {
             // Notes and briefs being written now read the lines before they went.
             await noteWriter.forgot()
             await forgetCallAudio(since: cutoff, at: now)
             sharing.inbox.removeLeftovers()
-            do {
-                try await store.removeSegments(ids, on: gone.map(\.start))
-                try await segmenter.topics.forget(ids)
-                try await noteWriter.notes.remove(written)
-            } catch {
-                print("Failed to forget: \(error)")
-            }
-            await briefWriter.forget(noteIds: written)
-            Vocabulary.forget(topics: written)
-            await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: !filed.isEmpty) }.value
-            await reloadNotes()
-            // A note with no lines left isn't built here any more, so its
-            // published copy has to be taken down by name.
-            let library = library
-            await sharing.unpublish(filed.filter { library.thread($0) == nil })
+            await finishRemoving(removal)
             try? await Task.sleep(for: .seconds(4))
             if forgotten?.at == now { forgotten = nil }
         }
+    }
+
+    /// Lines taken out of the transcript, and what was made from them.
+    private struct Removal {
+        let ids: Set<UUID>
+        let days: [Date]
+        /// The topics they were filed in, and the ones of those with a note.
+        var filed: Set<Int>
+        var written: Set<Int>
+    }
+
+    /// Takes lines off every page at once. `finishRemoving` deletes them.
+    private func takeOut(_ gone: [TranscriptSegment]) -> Removal {
+        let ids = Set(gone.map(\.id))
+        // Notes already written from these lines are written again without them.
+        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
+        let written = filed.filter { notes[$0] != nil }
+        segments.removeAll { ids.contains($0.id) }
+        return Removal(ids: ids, days: gone.map(\.start), filed: filed, written: written)
+    }
+
+    /// Deletes lines that were taken out: their audio, where they were filed,
+    /// the notes, briefs and words made from them, the copies the agents were
+    /// given to read, and the published copy of any note left with nothing.
+    private func finishRemoving(_ removal: Removal) async {
+        do {
+            try await store.removeSegments(removal.ids, on: removal.days)
+            try await segmenter.topics.forget(removal.ids)
+            try await noteWriter.notes.remove(removal.written)
+        } catch {
+            print("Failed to forget: \(error)")
+        }
+        await briefWriter.forget(noteIds: removal.written)
+        Vocabulary.forget(topics: removal.written)
+        let (ids, anyFiled) = (removal.ids, !removal.filed.isEmpty)
+        await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: anyFiled) }.value
+        await reloadNotes()
+        // A note with no lines left isn't built here any more, so its
+        // published copy has to be taken down by name.
+        let library = library
+        await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
     }
 
     /// Deletes the recordings of calls that ran into the forgotten stretch.
@@ -692,6 +727,141 @@ final class AppModel {
             uniquingKeysWith: { first, _ in first })
     }
 
+    // MARK: - Changes by hand
+
+    /// Gives a note the owner's title. It's kept on the topic, so the
+    /// segmenter and note writer leave it alone when they write again.
+    func renameNote(_ id: Int, to title: String) {
+        let title = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return }
+        Task {
+            do {
+                try await segmenter.topics.rename(id, to: title)
+                try await noteWriter.notes.rename(id, to: title)
+            } catch {
+                print("Failed to rename the note: \(error)")
+            }
+            await reloadNotes()
+            syncSoon()
+        }
+    }
+
+    /// Deletes a note with everything it was written from: its lines and
+    /// their audio, a call's recordings, and the published copy. The topic
+    /// goes too, so nothing writes the note again. It can't be undone.
+    func deleteNote(_ id: Int) {
+        guard id != Library.unsortedId, let thread = library.thread(id) else { return }
+        // Its lines as its page shows them, which for the open topic
+        // includes speech that hasn't been sorted yet.
+        var ids = Set(thread.lines.map(\.segmentId))
+        for (segment, assignment) in topicAssignments where assignment.topic == id { ids.insert(segment) }
+        let gone = segments.filter { ids.contains($0.id) }
+        let callIds = Set(gone.compactMap(\.callId))
+        var removal = takeOut(gone)
+        removal.filed.insert(id)
+        if notes[id] != nil { removal.written.insert(id) }
+        Task {
+            // A note being written now read these lines.
+            await noteWriter.forgot()
+            // A call that has ended and has no lines left loses its recordings.
+            for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
+                if !segments.contains(where: { $0.callId == call.id }) { try? await callStore.remove(call) }
+            }
+            do {
+                try await segmenter.topics.remove(id)
+            } catch {
+                print("Failed to delete the note's topic: \(error)")
+            }
+            await finishRemoving(removal)
+        }
+    }
+
+    /// Moves a conversation's lines to another note, or to a new one when
+    /// `destination` is nil, and has both notes written again. A note left
+    /// with no lines goes, with its published copy. Returns the note the
+    /// lines are in now, or nil when nothing moved.
+    @discardableResult
+    func move(_ segmentIds: Set<UUID>, to destination: Int?) async -> Int? {
+        let times = Dictionary(segments.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first })
+        let moved: TopicStore.Stored.Move
+        do {
+            guard let result = try await segmenter.topics.move(segmentIds, to: destination, segmentTimes: times) else {
+                return nil
+            }
+            moved = result
+            // A note being written now read the lines where they were.
+            await noteWriter.forgot()
+            try await noteWriter.notes.remove(moved.sources.union([moved.destination]))
+        } catch {
+            print("Failed to move the conversation: \(error)")
+            await reloadNotes()
+            return nil
+        }
+        await briefWriter.forget(noteIds: moved.emptied)
+        Vocabulary.forget(topics: moved.emptied)
+        await reloadNotes()
+        let library = library
+        await sharing.unpublish(moved.emptied.filter { library.thread($0) == nil })
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return moved.destination }
+        #endif
+        checkForNotesNow()
+        return moved.destination
+    }
+
+    /// Corrects a line the transcriber misheard. It shows and is saved at
+    /// once, and saved again after any speaker or language pass that was
+    /// rewriting lines meanwhile, which worked from the old words.
+    func correctLine(_ segmentId: UUID, turnIndex: Int, to text: String) {
+        guard let position = segments.firstIndex(where: { $0.id == segmentId }),
+            let heard = segments[position].lineText(turnIndex),
+            let corrected = segments[position].correcting(turn: turnIndex, to: text),
+            let wanted = corrected.lineText(turnIndex)
+        else { return }
+        segments[position] = corrected
+        Task {
+            do {
+                try await store.replace([corrected], on: corrected.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            // The passes rewrite the same lines, so the rest takes its turn.
+            while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            isSpeakerPassRunning = true
+            defer { isSpeakerPassRunning = false }
+            // Deleted while it waited, or nothing touched it.
+            guard let now = segments.first(where: { $0.id == segmentId }), now != corrected else { return }
+            var final = corrected
+            if now.lineText(turnIndex) == wanted {
+                // Still corrected, perhaps with a speaker given by hand since.
+                final = now
+            } else if let turns = now.turns,
+                let index = turns.indices.contains(turnIndex) && turns[turnIndex].text == heard
+                    ? turnIndex : turns.firstIndex(where: { $0.text == heard }),
+                let redone = now.correcting(turn: index, to: text)
+            {
+                // A pass that finished meanwhile built the line from the old
+                // words. Its speakers are kept and the correction made again.
+                final = redone
+            }
+            do {
+                try await store.replace([final], on: final.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            if let position = segments.firstIndex(where: { $0.id == segmentId }) { segments[position] = final }
+        }
+    }
+
+    /// Sends what changed to the notes server now, not at the next check.
+    private func syncSoon() {
+        #if DEBUG
+            if DebugRun.isOffline { return }
+        #endif
+        Task { await sharing.sync() }
+    }
+
     // MARK: - iPhone recordings
 
     enum RecordingError: LocalizedError {
@@ -711,9 +881,17 @@ final class AppModel {
     /// Mac, or the other device, already has is kept and the new copy dropped.
     /// Transcribing the same recording again replaces what it added before.
     /// Returns how many utterances it added.
+    ///
+    /// `progress` hears how far through the audio it is, from 0 to 1.
     @discardableResult
-    func transcribeRecording(at url: URL, id: String, startedAt: Date, duration: TimeInterval) async throws -> Int {
+    func transcribeRecording(
+        at url: URL, id: String, startedAt: Date, duration: TimeInterval, progress: (@MainActor (Double) -> Void)? = nil
+    ) async throws -> Int {
         guard let recordingTranscriber else { throw RecordingError.modelsLoading }
+        // One at a time: an import and an iPhone recording share the transcriber.
+        while isTranscribingRecording { try? await Task.sleep(for: .milliseconds(500)) }
+        isTranscribingRecording = true
+        defer { isTranscribingRecording = false }
         let samples: [Float]
         do {
             samples = try await Task.detached { try AudioConverter().resampleAudioFile(url) }.value
@@ -749,6 +927,7 @@ final class AppModel {
             if chunk.count < size { chunk += [Float](repeating: 0, count: size - chunk.count) }
             try await keep(await recordingTranscriber.process(chunk))
             offset += size
+            progress?(min(Double(offset) / Double(samples.count), 1))
         }
         try await keep(await recordingTranscriber.flush())
         if added > 0 {
@@ -756,6 +935,11 @@ final class AppModel {
         }
         return added
     }
+
+    @ObservationIgnored private var isTranscribingRecording = false
+
+    /// Recordings brought in by hand, from Settings or dropped on the window.
+    let imports = RecordingImports()
 
     /// Whether there's already a line saying mostly the same words at the same
     /// time, heard by this Mac or in another recording, which happens when the

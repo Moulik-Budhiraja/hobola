@@ -37,14 +37,18 @@ actor TopicStore {
     /// `segmentTimes` gives each utterance's start, used to refresh topic line times.
     func apply(_ run: RunState, segmentTimes: [UUID: Date]) throws {
         for line in run.lines where line.region != .lookahead {
+            // A line the owner filed by hand stays where they put it.
+            if data.assignments[line.segmentId.uuidString]?.isManual == true { continue }
             if let assignment = line.assignment {
                 data.assignments[line.segmentId.uuidString] = assignment
             } else {
                 data.assignments.removeValue(forKey: line.segmentId.uuidString)
             }
         }
-        for topic in run.topics where run.editableTopicIds.contains(topic.id) {
+        for var topic in run.topics where run.editableTopicIds.contains(topic.id) {
             if let index = data.topics.firstIndex(where: { $0.id == topic.id }) {
+                // A title given by hand stays, even one given while the run was going.
+                topic.keepManualTitle(of: data.topics[index])
                 data.topics[index] = topic
             } else {
                 data.topics.append(topic)
@@ -131,6 +135,24 @@ actor TopicStore {
         try save()
     }
 
+    /// Gives a topic the owner's title, which later runs keep.
+    func rename(_ id: Int, to title: String) throws {
+        if data.rename(id, to: title) { try save() }
+    }
+
+    /// Files these utterances under another topic, or a new one when
+    /// `destination` is nil. Nil when there was nothing to move.
+    func move(_ segmentIds: Set<UUID>, to destination: Int?, segmentTimes: [UUID: Date]) throws -> Stored.Move? {
+        guard let move = data.move(segmentIds, to: destination, segmentTimes: segmentTimes) else { return nil }
+        try save()
+        return move
+    }
+
+    /// Deletes a topic and where its lines were filed, for a note deleted by hand.
+    func remove(_ id: Int) throws {
+        if data.removeTopic(id) { try save() }
+    }
+
     /// Drops where forgotten utterances were filed, and what the topics
     /// they were in say about them. A topic left with no lines is removed. One
     /// that keeps some loses its title and description, which were written
@@ -150,6 +172,7 @@ actor TopicStore {
             }
             guard touched.contains(data.topics[index].id) else { continue }
             data.topics[index].title = "Conversation"
+            data.topics[index].manualTitle = nil
             data.topics[index].description = "Part of this conversation was forgotten."
             data.topics[index].updatedAt = Date()
         }
@@ -157,20 +180,7 @@ actor TopicStore {
     }
 
     private func refreshLineTimes(for ids: Set<Int>, segmentTimes: [UUID: Date]) {
-        var first: [Int: Date] = [:]
-        var last: [Int: Date] = [:]
-        for (key, assignment) in data.assignments {
-            guard let id = assignment.topic, ids.contains(id), let uuid = UUID(uuidString: key),
-                let time = segmentTimes[uuid]
-            else { continue }
-            first[id] = min(first[id] ?? time, time)
-            last[id] = max(last[id] ?? time, time)
-        }
-        for index in data.topics.indices {
-            let id = data.topics[index].id
-            if let time = first[id] { data.topics[index].firstLineAt = time }
-            if let time = last[id] { data.topics[index].lastLineAt = time }
-        }
+        data.refreshLineTimes(for: ids, segmentTimes: segmentTimes)
     }
 
     private func save() throws {

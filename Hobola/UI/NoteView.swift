@@ -7,16 +7,15 @@ struct NoteView: View {
 
     @Environment(Navigation.self) private var navigation
     @AppStorage("showsTranscript") private var showsTranscript = true
+    @State private var isRenaming = false
+    @State private var find = TranscriptFind()
 
     var body: some View {
         let part = thread.parts.last
         HStack(spacing: 0) {
             Page(showsBack: true, backTitle: navigation.backTitle(library, model), centered: true) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(thread.title)
-                        .font(Theme.pageTitle)
-                        .tracking(-0.68)
-                        .textSelection(.enabled)
+                    NoteTitle(model: model, thread: thread, isEditing: $isRenaming)
                     MetaLine(
                         date: span, people: thread.people,
                         continues: part?.topic.continues.flatMap { id in
@@ -41,6 +40,9 @@ struct NoteView: View {
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 16) {
                     ShareMenu(model: model, thread: thread)
+                    if !thread.isUnsorted {
+                        NoteMoreMenu(model: model, thread: thread, rename: { isRenaming = true })
+                    }
                     if !showsTranscript {
                         TranscriptToggle(isShown: $showsTranscript)
                     }
@@ -50,12 +52,34 @@ struct NoteView: View {
             }
 
             if showsTranscript {
-                TranscriptPane(model: model, library: library, thread: thread, isShown: $showsTranscript)
+                TranscriptPane(model: model, library: library, thread: thread, find: find, isShown: $showsTranscript)
                     .frame(width: 380)
             }
         }
+        .background {
+            // ⌘F finds in the transcript, showing it first if it was hidden.
+            Button("") {
+                showsTranscript = true
+                find.open()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .hidden()
+        }
         // A line opened from search shows the transcript even if it was hidden.
-        .onAppear { if navigation.focus != nil { showsTranscript = true } }
+        .onAppear {
+            if navigation.focus != nil { showsTranscript = true }
+            navigation.find = find
+        }
+        #if DEBUG
+            // HOBOLA_FIND=<words> opens find in the transcript with them, for screenshots.
+            .task {
+                guard let words = ProcessInfo.processInfo.environment["HOBOLA_FIND"] else { return }
+                try? await Task.sleep(for: .seconds(2))
+                showsTranscript = true
+                find.open()
+                find.query = words
+            }
+        #endif
         .onChange(of: navigation.focus) { _, focus in if focus != nil { showsTranscript = true } }
     }
 
@@ -409,6 +433,7 @@ struct TranscriptPane: View {
     let model: AppModel
     let library: Library
     let thread: Library.Thread
+    let find: TranscriptFind
     @Binding var isShown: Bool
 
     @Environment(Navigation.self) private var navigation
@@ -423,17 +448,39 @@ struct TranscriptPane: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Transcript")
-                    .font(Theme.headline)
-                Spacer()
-                TranscriptToggle(isShown: $isShown)
-                    .padding(.trailing, 12)
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.quaternary)
+                if find.isOpen {
+                    TranscriptFindField(find: find)
+                } else {
+                    Text("Transcript")
+                        .font(Theme.headline)
+                    Spacer()
+                    TranscriptToggle(isShown: $isShown)
+                        .padding(.trailing, 12)
+                    Button {
+                        find.open()
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Find")
+                }
             }
             .padding(.horizontal, 24)
             .frame(height: 52)
+            .background {
+                // ⌘G and ⇧⌘G step through what was found.
+                Group {
+                    Button("") { find.step(1) }
+                        .keyboardShortcut("g", modifiers: .command)
+                    Button("") { find.step(-1) }
+                        .keyboardShortcut("g", modifiers: [.command, .shift])
+                }
+                .hidden()
+                .disabled(!find.isOpen)
+            }
 
             ScrollViewReader { proxy in
             ScrollView {
@@ -444,7 +491,8 @@ struct TranscriptPane: View {
                         collapsedRow(conversation)
                             .padding(.horizontal, 16)
                         if expanded.contains(conversation.id) {
-                            ConversationRows(model: model, conversation: conversation, focus: focus)
+                            ConversationRows(
+                                model: model, thread: thread, conversation: conversation, focus: focus, find: find)
                             Color.clear.frame(height: 16)
                         }
                     }
@@ -463,7 +511,7 @@ struct TranscriptPane: View {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
                         ConversationRows(
-                            model: model, conversation: conversation, focus: focus,
+                            model: model, thread: thread, conversation: conversation, focus: focus, find: find,
                             partialText: conversation.isLive ? model.partialText : nil)
                     }
                     Color.clear.frame(height: 24).id(Self.end)
@@ -476,7 +524,26 @@ struct TranscriptPane: View {
                 // After the first layout, or the offset is lost when text wraps.
                 if focus == nil { DispatchQueue.main.async { proxy.scrollTo(Self.end, anchor: .bottom) } }
             }
-            .onChange(of: thread.lines.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
+            .onChange(of: thread.lines.count) { if !find.isOpen { proxy.scrollTo(Self.end, anchor: .bottom) } }
+            // What's being looked for is found again as it's typed, and when
+            // lines are added or corrected.
+            .onChange(of: find.query) { find.search(thread.conversations) }
+            .onChange(of: model.libraryVersion) { if find.isActive { find.search(thread.conversations) } }
+            // Earlier conversations with a match open.
+            .onChange(of: find.matchedConversations) { _, matched in
+                expanded.formUnion(matched.intersection(earlier.map(\.id)))
+            }
+            .task(id: find.current) {
+                guard let match = find.current else { return }
+                // Not for every letter typed: only once the match has settled.
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(match.rowId, anchor: .center)
+                // Then the line itself, which is only there once its row is built.
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(TranscriptFind.anchor(match.lineId), anchor: .center)
+            }
             // A line opened from search: open its conversation and bring it into view.
             .task(id: focus) {
                 guard let focus,
@@ -547,10 +614,12 @@ private struct GapDivider: View {
 
 /// One conversation as rows of a lazy stack: when it was, then each person's
 /// run of lines.
-private struct ConversationRows: View {
+struct ConversationRows: View {
     let model: AppModel
+    let thread: Library.Thread
     let conversation: Library.Conversation
     var focus: Navigation.LineFocus?
+    var find: TranscriptFind?
     var partialText: String?
 
     var body: some View {
@@ -568,12 +637,11 @@ private struct ConversationRows: View {
                         .font(Theme.subheadlineBold)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    LinkButton("Move to…", font: Theme.subheadline) {}
-                        .disabled(true)
+                    MoveConversationMenu(model: model, thread: thread, conversation: conversation)
                 }
             }
             ForEach(Self.groups(conversation), id: \.first!.id) { group in
-                UtteranceView(model: model, lines: group, focus: focus)
+                UtteranceView(model: model, lines: group, focus: focus, find: find)
             }
             if let partialText, !partialText.isEmpty {
                 Text(partialText)
@@ -604,33 +672,68 @@ private struct ConversationRows: View {
     }
 }
 
-/// One person's run of lines: their name, then what they said.
+/// One person's run of lines: their name and when they started, then what
+/// they said.
 struct UtteranceView: View {
     let model: AppModel
     let lines: [Library.Line]
     /// The line a search result opened, which is marked.
     var focus: Navigation.LineFocus?
+    /// Words being looked for in the transcript, which are marked.
+    var find: TranscriptFind?
+
+    /// The line being corrected.
+    @State private var editing: String?
 
     var body: some View {
         let speaker = lines[0].speaker
+        let finding = find?.isActive == true ? find : nil
+        let playing = model.playingClip
         VStack(alignment: .leading, spacing: 2) {
-            Text(speaker?.shortName ?? "Unknown")
-                .font(Theme.subheadlineBold)
-                .foregroundStyle(Theme.nameColor(for: speaker))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(speaker?.shortName ?? "Unknown")
+                    .font(Theme.subheadlineBold)
+                    .foregroundStyle(Theme.nameColor(for: speaker))
+                Spacer(minLength: 8)
+                if let playing, lines.contains(where: { $0.segmentId == playing.segmentId && $0.turnIndex == playing.turnIndex }) {
+                    Button {
+                        model.stopClip()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(Theme.live)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop Clip")
+                }
+                Text(Format.time(lines[0].start))
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+            }
             ForEach(lines) { line in
-                Text(line.text)
-                    .font(Theme.body)
-                    .lineSpacing(3)
-                    .foregroundStyle(line.isAside ? .secondary : .primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    .background(
-                        focus?.segmentId == line.segmentId ? Theme.highlight : .clear,
-                        in: RoundedRectangle(cornerRadius: 4)
-                    )
-                    .padding(.horizontal, -4)
-                    .contentShape(Rectangle())
-                    .contextMenu { LineMenu(model: model, line: line) }
+                if editing == line.id {
+                    LineEditor(
+                        text: line.text,
+                        save: { model.correctLine(line.segmentId, turnIndex: line.turnIndex, to: $0) },
+                        done: { editing = nil })
+                } else {
+                    (finding.map { Text($0.marked(line)) } ?? Text(line.text))
+                        .font(Theme.body)
+                        .lineSpacing(3)
+                        .foregroundStyle(line.isAside ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                        .background(
+                            focus?.segmentId == line.segmentId ? Theme.highlight : .clear,
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                        .padding(.horizontal, -4)
+                        .contentShape(Rectangle())
+                        .contextMenu { LineMenu(model: model, line: line, edit: { editing = line.id }) }
+                        .id(TranscriptFind.anchor(line.id))
+                }
             }
         }
     }
@@ -640,6 +743,8 @@ struct UtteranceView: View {
 struct LineMenu: View {
     let model: AppModel
     let line: Library.Line
+    /// Starts correcting the line where it's shown.
+    var edit: (() -> Void)?
 
     var body: some View {
         let speakers = model.activeSpeakers.filter { !$0.isProvisional }
@@ -669,7 +774,14 @@ struct LineMenu: View {
             }
         }
         Divider()
-        Button("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) }
+        if model.isPlaying(line.segmentId, turnIndex: line.turnIndex) {
+            Button("Stop Clip") { model.stopClip() }
+        } else {
+            Button("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) }
+        }
+        if let edit {
+            Button("Edit Line…", action: edit)
+        }
         Button("Copy Line") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(line.text, forType: .string)
