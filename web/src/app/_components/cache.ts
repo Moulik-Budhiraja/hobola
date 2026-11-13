@@ -299,6 +299,32 @@ export function useRenameFolder() {
   );
 }
 
+/**
+ * Moves a folder under another one in its space, or to the top. The sidebar
+ * and the folder's own page change at once. Lists of notes, which hold the
+ * folders inside them, follow when the server has answered.
+ */
+export function useMoveFolder() {
+  const utils = api.useUtils();
+  const handlers = patchSpaces(
+    utils,
+    useToast(),
+    "Couldn't move the folder",
+    (spaces, input: { id: string; parentId: string | null }) =>
+      updateFolder(spaces, input.id, (f) => ({
+        ...f,
+        parentId: input.parentId,
+      })),
+  );
+  return api.folders.move.useMutation({
+    ...handlers,
+    onSettled: () => {
+      void handlers.onSettled();
+      void utils.notes.list.invalidate();
+    },
+  });
+}
+
 /** Deletes a folder. What was in it moves up to its parent. */
 export function useDeleteFolder() {
   const utils = api.useUtils();

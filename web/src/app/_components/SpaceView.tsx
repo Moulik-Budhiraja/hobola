@@ -3,6 +3,7 @@
 import {
   FileText,
   Folder,
+  FolderInput,
   FolderLock,
   FolderPlus,
   Lock,
@@ -29,6 +30,7 @@ import {
 } from "./cache";
 import { useTitle } from "./Boundary";
 import { childrenOf } from "./folders";
+import { MoveFolderList } from "./MoveMenu";
 import { NoteList } from "./NoteList";
 import { Page } from "./Page";
 import { Missing } from "./Problem";
@@ -81,6 +83,8 @@ function Contents({
   const [notes] = api.notes.list.useSuspenseQuery(scope);
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The More menu turns into the list of places while a folder is being moved.
+  const [moving, setMoving] = useState(false);
   const createFolder = useCreateFolder();
   const renameFolder = useRenameFolder();
   const renameSpace = useRenameSpace();
@@ -122,7 +126,8 @@ function Contents({
           />
           {canEdit && (
             <Popover
-              width={200}
+              width={moving ? 300 : 200}
+              onOpenChange={(open) => !open && setMoving(false)}
               trigger={({ open, toggle }) => (
                 <ToolbarButton
                   icon={MoreHorizontal}
@@ -132,46 +137,62 @@ function Contents({
                 />
               )}
             >
-              {(close) => (
-                <>
-                  <MenuItem
-                    icon={Pencil}
-                    onClick={() => {
-                      close();
-                      setRenaming(true);
-                    }}
-                  >
-                    Rename…
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem
-                    icon={Trash2}
-                    danger
-                    onClick={() => {
-                      close();
-                      if (folder) {
-                        if (
+              {(close) =>
+                moving && folder ? (
+                  <MoveFolderList
+                    space={space}
+                    folderId={folder.id}
+                    close={close}
+                  />
+                ) : (
+                  <>
+                    <MenuItem
+                      icon={Pencil}
+                      onClick={() => {
+                        close();
+                        setRenaming(true);
+                      }}
+                    >
+                      Rename…
+                    </MenuItem>
+                    {folder && (
+                      <MenuItem
+                        icon={FolderInput}
+                        onClick={() => setMoving(true)}
+                      >
+                        Move…
+                      </MenuItem>
+                    )}
+                    <MenuSeparator />
+                    <MenuItem
+                      icon={Trash2}
+                      danger
+                      onClick={() => {
+                        close();
+                        if (folder) {
+                          if (
+                            confirm(
+                              `Delete “${folder.name}”? Its notes and folders move up a level.`,
+                            )
+                          ) {
+                            router.push(parentHref);
+                            deleteFolder.mutate({ id: folder.id });
+                          }
+                        } else if (
                           confirm(
-                            `Delete “${folder.name}”? Its notes and folders move up a level.`,
+                            `Delete “${space.name}” for everyone? Its notes go back to their owners' My notes.`,
                           )
                         ) {
-                          router.push(parentHref);
-                          deleteFolder.mutate({ id: folder.id });
+                          router.push("/");
+                          deleteSpace.mutate({ id: space.id });
                         }
-                      } else if (
-                        confirm(
-                          `Delete “${space.name}” for everyone? Its notes go back to their owners' My notes.`,
-                        )
-                      ) {
-                        router.push("/");
-                        deleteSpace.mutate({ id: space.id });
-                      }
-                    }}
-                  >
-                    Delete {folder ? "Folder" : "Space"}…
-                  </MenuItem>
-                </>
-              )}
+                      }}
+                    >
+                      Delete {folder ? "Folder" : "Space"}…
+                    </MenuItem>
+                  </>
+                )
+              }
             </Popover>
           )}
         </>

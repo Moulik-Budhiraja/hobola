@@ -14,8 +14,15 @@ import { useMemo, useState } from "react";
 
 import { api } from "~/trpc/react";
 
-import { placeOf, useCreateFolder, useMoveNote, type Place } from "./cache";
-import { folderOptions } from "./folders";
+import {
+  placeOf,
+  useCreateFolder,
+  useMoveFolder,
+  useMoveNote,
+  type Place,
+  type Space,
+} from "./cache";
+import { folderDestinations, folderOptions } from "./folders";
 import { Icon, InlineName, MenuItem, MenuSeparator, Popover } from "./ui";
 
 type Option = {
@@ -90,9 +97,7 @@ function MoveList({
   const { data: spaces = [] } = api.spaces.list.useQuery();
   const move = useMoveNote();
   const createFolder = useCreateFolder();
-  const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<string | null>(null);
   const [newIn, setNewIn] = useState(place.spaceId ?? spaces[0]?.id ?? "");
 
   const options = useMemo(() => {
@@ -106,42 +111,15 @@ function MoveList({
       },
     ];
     for (const space of spaces) {
-      all.push({
-        key: space.id,
-        label: space.name,
-        icon: Users,
-        depth: 0,
-        place: { spaceId: space.id, folderId: null },
-        count: space.noteCount,
-      });
-      for (const { folder, depth } of folderOptions(space.folders)) {
-        all.push({
-          key: folder.id,
-          label: folder.name,
-          icon: folder.restricted ? FolderLock : Folder,
-          depth: depth + 1,
-          place: { spaceId: space.id, folderId: folder.id },
-          count: folder.noteCount,
-        });
+      all.push(spaceOption(space));
+      for (const each of folderOptions(space.folders)) {
+        all.push(folderOption(space, each));
       }
     }
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    if (words.length === 0) return all;
-    return all
-      .filter((o) => words.every((w) => o.label.toLowerCase().includes(w)))
-      .map((o) => ({ ...o, depth: 0 }));
-  }, [spaces, query]);
+    return all;
+  }, [spaces]);
 
-  const isCurrent = (o: Place) =>
-    o.spaceId === place.spaceId && o.folderId === place.folderId;
-
-  const choose = (option: Option | undefined) => {
-    if (!option) return;
-    close();
-    if (!isCurrent(option.place)) move.mutate({ id: noteId, ...option.place });
-  };
-
-  if (creating) {
+  if (creating !== null) {
     return (
       <div className="flex flex-col gap-2 p-2">
         <div className="text-text-2 text-[11px] font-semibold">New folder</div>
@@ -161,8 +139,8 @@ function MoveList({
         )}
         <InlineName
           placeholder="Folder name"
-          initialValue={query}
-          onCancel={() => setCreating(false)}
+          initialValue={creating}
+          onCancel={() => setCreating(null)}
           onSubmit={(name) => {
             const id = crypto.randomUUID();
             close();
@@ -178,6 +156,111 @@ function MoveList({
       </div>
     );
   }
+
+  return (
+    <PlaceList
+      options={options}
+      current={place}
+      close={close}
+      onChoose={(to) => move.mutate({ id: noteId, ...to })}
+      onNewFolder={spaces.length > 0 ? setCreating : undefined}
+    />
+  );
+}
+
+function spaceOption(space: Space): Option {
+  return {
+    key: space.id,
+    label: space.name,
+    icon: Users,
+    depth: 0,
+    place: { spaceId: space.id, folderId: null },
+    count: space.noteCount,
+  };
+}
+
+function folderOption(
+  space: Space,
+  { folder, depth }: ReturnType<typeof folderOptions>[number],
+): Option {
+  return {
+    key: folder.id,
+    label: folder.name,
+    icon: folder.restricted ? FolderLock : Folder,
+    depth: depth + 1,
+    place: { spaceId: space.id, folderId: folder.id },
+    count: folder.noteCount,
+  };
+}
+
+/**
+ * The places a folder can go, in the same list a note is moved with: the top
+ * of its space and the folders in it, without itself and what's inside it.
+ */
+export function MoveFolderList({
+  space,
+  folderId,
+  close,
+}: {
+  space: Space;
+  folderId: string;
+  close: () => void;
+}) {
+  const move = useMoveFolder();
+  const folder = space.folders.find((f) => f.id === folderId);
+  const options = useMemo(
+    () => [
+      spaceOption(space),
+      ...folderDestinations(space.folders, folderId).map((each) =>
+        folderOption(space, each),
+      ),
+    ],
+    [space, folderId],
+  );
+  return (
+    <PlaceList
+      options={options}
+      current={{ spaceId: space.id, folderId: folder?.parentId ?? null }}
+      close={close}
+      onChoose={(to) => move.mutate({ id: folderId, parentId: to.folderId })}
+    />
+  );
+}
+
+/** A searchable list of places. The one something is in now is ticked. */
+function PlaceList({
+  options: all,
+  current,
+  close,
+  onChoose,
+  onNewFolder,
+}: {
+  options: Option[];
+  current: Place;
+  close: () => void;
+  /** Called with the place chosen, unless it's the current one. */
+  onChoose: (place: Place) => void;
+  /** Shows New folder, which is handed what was typed. */
+  onNewFolder?: (typed: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const options = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return all;
+    return all
+      .filter((o) => words.every((w) => o.label.toLowerCase().includes(w)))
+      .map((o) => ({ ...o, depth: 0 }));
+  }, [all, query]);
+
+  const isCurrent = (o: Place) =>
+    o.spaceId === current.spaceId && o.folderId === current.folderId;
+
+  const choose = (option: Option | undefined) => {
+    if (!option) return;
+    close();
+    if (!isCurrent(option.place)) onChoose(option.place);
+  };
 
   return (
     <div className="flex flex-col">
@@ -228,10 +311,10 @@ function MoveList({
           <div className="text-text-2 px-2 py-1.5">No matches</div>
         )}
       </div>
-      {spaces.length > 0 && (
+      {onNewFolder && (
         <>
           <MenuSeparator />
-          <MenuItem icon={FolderPlus} onClick={() => setCreating(true)}>
+          <MenuItem icon={FolderPlus} onClick={() => onNewFolder(query)}>
             New folder
           </MenuItem>
         </>
