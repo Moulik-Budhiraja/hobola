@@ -191,6 +191,21 @@ final class PaletteReturnTests: XCTestCase {
         list.jumpSection(-1)
         XCTAssertEqual(list.selected?.id, "new")
     }
+
+    func testTheSectionUnderTheTopHitIsNotJumpedOver() {
+        var list = PaletteList()
+        let other = PaletteList.Entry(id: "other", section: "People")
+        let setting = PaletteList.Entry(id: "setting", section: "Settings")
+        list.type("a", instant: [person, other, setting], topHit: person)
+        list.jumpSection(1)
+        XCTAssertEqual(list.selected?.id, "other")
+        list.jumpSection(1)
+        XCTAssertEqual(list.selected?.id, "setting")
+        list.jumpSection(-1)
+        XCTAssertEqual(list.selected?.id, "other")
+        list.jumpSection(-1)
+        XCTAssertEqual(list.selected?.id, "person")
+    }
 }
 
 final class SnippetTests: XCTestCase {

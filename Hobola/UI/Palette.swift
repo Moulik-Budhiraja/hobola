@@ -1169,7 +1169,8 @@ struct VoiceCard: View {
     var body: some View {
         let stats = library.people[voice.id]
         let seconds = max(stats?.seconds ?? 0, voice.speechSeconds)
-        let heard = sample?.start ?? voice.lastSeen
+        // The same moment the row shows.
+        let heard = stats?.lastHeard ?? sample?.start ?? voice.lastSeen
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 14) {
                 Avatar(speaker: voice, size: 44, fontSize: voice.name == nil && !voice.isMe ? 15 : 17)
@@ -1177,7 +1178,7 @@ struct VoiceCard: View {
                     Text(voice.displayName)
                         .font(.system(size: 26, design: .serif))
                         .tracking(-0.5)
-                    Text("\(Format.minutes(seconds)) · \(Format.lastTalked(heard)) \(Format.time(heard))")
+                    Text("\(isPerson ? Format.duration(seconds) : Format.minutes(seconds)) · \(Format.day(heard)) \(Format.time(heard))")
                         .font(Theme.subheadline)
                         .foregroundStyle(.secondary)
                 }

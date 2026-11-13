@@ -171,7 +171,10 @@ struct PaletteList {
     mutating func jumpSection(_ step: Int) {
         let entries = entries
         guard let index = selectedIndex else { return }
-        let starts = entries.indices.filter { $0 == 0 || entries[$0].section != entries[$0 - 1].section }
+        // The top hit has no heading, so the row after it starts a section even when it is the same one.
+        let starts = entries.indices.filter {
+            $0 == 0 || entries[$0].section != entries[$0 - 1].section || ($0 == 1 && entries[0].id == topHit?.id && !text.isEmpty)
+        }
         let target = step > 0 ? starts.first { $0 > index } : starts.last { $0 < index }
         guard let target else { return }
         selection = .pinned(id: entries[target].id, index: target)

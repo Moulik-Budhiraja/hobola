@@ -69,11 +69,12 @@ private struct SaidHeading: View {
     let more: Int
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Text(title)
                 .font(Theme.subheadlineBold)
                 .lineLimit(1)
-            Text("· \(Format.lastTalked(date))" + (more > 0 ? " · \(more) more" : ""))
+            Spacer(minLength: 0)
+            Text(Format.lastTalked(date) + (more > 0 ? " · \(more) more" : ""))
                 .font(Theme.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -170,8 +171,9 @@ struct PaletteItemRow: View {
         case .now(let thread):
             HStack(spacing: 6) {
                 Circle().fill(Theme.live).frame(width: 6, height: 6)
-                Text(Format.minutes(thread.conversations.last?.duration ?? 0))
+                Text(Format.duration(thread.conversations.last?.duration ?? 0))
             }
+            .foregroundStyle(Theme.live)
         case .note(let thread):
             Text(Format.lastTalked(thread.lastStarted))
         case .shared(let note):
@@ -245,21 +247,35 @@ struct PalettePreview: View {
     }
 }
 
+/// When, the title, then who.
 private struct PreviewTitle: View {
     let title: String
     let detail: String?
+    /// The conversation going on now: the line of when is blue, with the dot.
+    var isLive = false
+    var people: [String] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 22, design: .serif))
-                .tracking(-0.4)
-                .lineLimit(2)
+        VStack(alignment: .leading, spacing: 6) {
             if let detail {
-                Text(detail)
+                HStack(spacing: 6) {
+                    if isLive { Circle().fill(Theme.live).frame(width: 6, height: 6) }
+                    Text(detail)
+                        .font(Theme.subheadline)
+                        .foregroundStyle(isLive ? AnyShapeStyle(Theme.live) : AnyShapeStyle(.secondary))
+                        .lineLimit(1)
+                }
+            }
+            Text(title)
+                .font(.system(size: 26, design: .serif))
+                .tracking(-0.5)
+                .lineLimit(2)
+            if !people.isEmpty {
+                Text(people.joined(separator: ", "))
                     .font(Theme.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .padding(.top, 2)
             }
         }
     }
@@ -272,9 +288,11 @@ private struct PreviewLine: View {
     let color: Color
     let text: AttributedString
     var isDim = false
+    /// The line that was found, among the lines around it.
+    var isFound = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(Format.time(time))
                 .font(Theme.caption)
                 .monospacedDigit()
@@ -292,6 +310,10 @@ private struct PreviewLine: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, isFound ? 8 : 0)
+        .background(isFound ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, -10)
     }
 }
 
@@ -304,10 +326,15 @@ private struct LivePreview: View {
     var body: some View {
         let conversation = thread.conversations.last
         let lines = Array((conversation?.lines ?? []).suffix(12))
-        VStack(alignment: .leading, spacing: 16) {
-            PreviewTitle(title: thread.title, detail: "Now · \(Format.minutes(conversation?.duration ?? 0))")
+        let people = thread.people.compactMap { $0?.displayName }
+        VStack(alignment: .leading, spacing: 20) {
+            PreviewTitle(
+                title: thread.title, detail: "Now · started \(Format.time(conversation?.start ?? thread.lastStarted))", isLive: true,
+                people: people)
+            // The first lines sit under the title; once they fill the pane, the newest stay in view.
+            GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(lines) { line in
                         PreviewLine(
                             time: line.start, name: line.speaker?.displayName ?? "Unknown",
@@ -318,12 +345,14 @@ private struct LivePreview: View {
                             .font(Theme.body)
                             .foregroundStyle(.tertiary)
                             .lineLimit(3)
-                            .padding(.leading, 68)
+                            .padding(.leading, 64)
                     }
                 }
+                .frame(minHeight: geometry.size.height, alignment: .top)
             }
             .scrollIndicators(.never)
             .defaultScrollAnchor(.bottom)
+            }
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
@@ -337,23 +366,14 @@ private struct NotePreview: View {
 
     var body: some View {
         let people = thread.people.compactMap { $0 }
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 20) {
             PreviewTitle(
-                title: thread.title, detail: "\(Format.dayAndTime(thread.lastStarted)) · \(Format.duration(thread.duration))")
-            if !people.isEmpty {
-                HStack(spacing: 10) {
-                    FaceStack(faces: people.map(FaceStack.Face.init))
-                        .fixedSize()
-                    Text(people.map(\.displayName).joined(separator: ", "))
-                        .font(Theme.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+                title: thread.title, detail: "\(Format.dayAndTime(thread.lastStarted)) · \(Format.duration(thread.duration))",
+                people: people.map(\.displayName))
             if let body = thread.parts.last?.note?.body, !body.isEmpty {
                 Opening(text: model.resolvingHandles(body) { _, title in title })
             } else {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(Array(thread.lines.prefix(5))) { line in
                         PreviewLine(
                             time: line.start, name: line.speaker?.displayName ?? "Unknown",
@@ -425,17 +445,18 @@ private struct SaidPreview: View {
         let around = lines.indices.contains(line.id)
             ? (max(line.id - 2, 0)...min(line.id + 2, lines.count - 1)).filter { lines[$0].note == lines[line.id].note }
             : []
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 20) {
             if let group { PreviewTitle(title: group.title, detail: Format.dayAndTime(line.time)) }
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 ForEach(around, id: \.self) { index in
                     let other = lines[index]
                     PreviewLine(
                         time: other.time, name: other.speakerName, color: other.color,
-                        text: index == line.id ? line.full : AttributedString(other.text), isDim: index != line.id)
+                        text: index == line.id ? line.full : AttributedString(other.text), isDim: index != line.id,
+                        isFound: index == line.id)
                 }
                 if around.isEmpty {
-                    PreviewLine(time: line.time, name: line.speakerName, color: line.color, text: line.full)
+                    PreviewLine(time: line.time, name: line.speakerName, color: line.color, text: line.full, isFound: true)
                 }
             }
             Spacer(minLength: 0)
