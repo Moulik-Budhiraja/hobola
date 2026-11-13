@@ -21,6 +21,9 @@ final class AudioCapture {
     private var deviceRate: Double = 0
     private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var reportedChange = false
+    #if DEBUG
+        private var feed: DebugAudioFeed?
+    #endif
 
     /// Called on the main queue when the microphone disconnects or changes
     /// sample rate, such as when a call app switches AirPods into call mode.
@@ -44,9 +47,19 @@ final class AudioCapture {
         else { throw CaptureError.failed("no audio unit") }
 
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
+        var readerContinuation = continuation
+        #if DEBUG
+            // HOBOLA_AUDIO_FILE: the microphone still runs, but what it hears
+            // is thrown away and the file is heard instead.
+            var feed: DebugAudioFeed?
+            if let samples = DebugAudioFeed.samples {
+                readerContinuation = AsyncStream<[Float]>.makeStream().continuation
+                feed = DebugAudioFeed(samples: samples, chunkSize: chunkSize, continuation: continuation)
+            }
+        #endif
         let reader: Unmanaged<Reader>
         do {
-            reader = try Self.configure(unit, device: device, chunkSize: chunkSize, continuation: continuation)
+            reader = try Self.configure(unit, device: device, chunkSize: chunkSize, continuation: readerContinuation)
         } catch {
             AudioComponentInstanceDispose(unit)
             continuation.finish()
@@ -66,6 +79,10 @@ final class AudioCapture {
 
         self.unit = unit
         self.reader = reader
+        #if DEBUG
+            self.feed = feed
+            feed?.start()
+        #endif
         self.device = device
         deviceRate = Self.nominalRate(device)
         reportedChange = false
@@ -154,6 +171,10 @@ final class AudioCapture {
         reader?.takeUnretainedValue().resampler.finish()
         reader?.release()
         reader = nil
+        #if DEBUG
+            feed?.stop()
+            feed = nil
+        #endif
     }
 
     /// Reports the microphone disconnecting or changing sample rate. These
