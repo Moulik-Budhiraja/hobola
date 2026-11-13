@@ -16,11 +16,16 @@
     /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
     /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
     /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.
+    /// `HOBOLA_NOW=2026-11-12T18:00:00Z` is the time the palette's "Not named
+    /// yet" rows count a day back from, for a copy of data that has aged.
+    /// `HOBOLA_PALETTE=<words>` opens ⌘K with them typed, and
+    /// `HOBOLA_BENCH=palette` times it and quits (see `PaletteBenchmark`).
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
         static let isOffline = environment["HOBOLA_OFFLINE"] == "1" || environment["HOBOLA_NO_CAPTURE"] == "1"
         static let isTour = environment["HOBOLA_TOUR"] == "1"
+        static let now = environment["HOBOLA_NOW"].flatMap { ISO8601DateFormatter().date(from: $0) }
 
         static func log(_ message: String) {
             FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))

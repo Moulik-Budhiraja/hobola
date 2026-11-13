@@ -188,15 +188,6 @@ private struct GeneralSettings: View {
                     title: "Launch at login",
                     isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
                 SettingsToggle(title: "Live transcript in menu bar", isOn: $showsLiveTranscript)
-                SettingsRow(title: "Open Ebola") {
-                    Text("⌃⌥H")
-                        .font(Theme.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6))
-                }
-                .unavailable()
             }
             CallSettings(model: model)
             SettingsGroup(title: "Stop listening when") {

@@ -109,6 +109,16 @@ struct MenuContentView: View {
                 dismiss()
                 MainWindowController.shared.show(model)
             }
+            // ⌘K here opens the main window with the palette: this is too narrow for its two panes.
+            .background {
+                Button("") {
+                    dismiss()
+                    MainWindowController.shared.show(model)
+                    model.palette.openRoot()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .hidden()
+            }
         }
         .padding(.leading, 18)
         .padding(.trailing, 12)
