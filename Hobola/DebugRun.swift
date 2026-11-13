@@ -20,6 +20,8 @@
     /// `30m`, `1h` or `tomorrow` for a while, `locked` or `asleep`.
     /// `HOBOLA_CALL=Zoom` pretends a call on that app is being recorded, and
     /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
+    /// Speakers can be edited in an offline run, and the edits undone, but
+    /// only in memory: nothing is saved and voices aren't learned.
     /// In any debug run, `HOBOLA_BATTERY=15` pretends the Mac is on battery
     /// at 15%, and `HOBOLA_BATTERY=15+` that it's plugged in.
     enum DebugRun {

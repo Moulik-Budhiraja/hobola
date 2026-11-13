@@ -133,6 +133,8 @@ final class AppModel {
     /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
     private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
+    /// Undo and redo for edits to speakers, in the order they were made.
+    @ObservationIgnored let speakerHistory = SpeakerHistory()
     /// Decides speakers again with the whole conversation. Nil if its model couldn't load.
     private var speakerPass: SpeakerPass?
     private var speakerPassTask: Task<Void, Never>?
@@ -802,22 +804,71 @@ final class AppModel {
     /// Hides a voice that isn't a person worth knowing, such as music or a
     /// film, or brings one back. Its lines stay in the transcript with no speaker.
     func setDiscarded(_ id: UUID, _ discarded: Bool) {
-        Task { await registry?.setDiscarded(id, discarded) }
+        editSpeaker(discarded ? "Discard Voice" : "Restore Voice") { $0.setDiscarded(id, discarded) }
     }
 
     /// The speaker marked as the owner.
     var owner: SpeakerProfile? { activeSpeakers.first(where: \.isMe) }
 
     func rename(_ id: UUID, to name: String, contactId: String? = nil) {
-        Task { await registry?.rename(id, to: name, contactId: contactId) }
+        editSpeaker("Rename Speaker") { $0.rename(id, to: name, contactId: contactId) }
     }
 
     func setMe(_ id: UUID, _ isMe: Bool) {
-        Task { await registry?.setMe(id, isMe) }
+        editSpeaker(isMe ? "Mark as Me" : "Unmark as Me") { $0.setMe(id, isMe) }
     }
 
-    func merge(_ sourceId: UUID, into destinationId: UUID) {
-        Task { await registry?.merge(sourceId, into: destinationId) }
+    /// Runs an edit by hand on the speaker list and shows the result straight
+    /// away, without waiting for the registry to report it. Nil when the
+    /// speakers haven't loaded yet.
+    func editSpeakers<T: Sendable>(_ edit: @escaping @Sendable (inout SpeakerBook) -> T) async -> T? {
+        if let registry {
+            let (result, profiles) = await registry.edit(edit)
+            speakers = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return result
+        }
+        #if DEBUG
+            if DebugRun.isOffline {
+                // An offline run has no registry: the edit is made to the
+                // speakers on screen and nothing is saved.
+                var book = SpeakerBook(profiles: speakers, nextNumber: (speakers.values.compactMap(\.number).max() ?? 0) + 1)
+                let result = edit(&book)
+                speakers = book.profiles
+                return result
+            }
+        #endif
+        return nil
+    }
+
+    /// Saves new speaker turns for these lines and shows them.
+    func setTurns(_ updates: [UUID: [SpeakerTurn]]) async {
+        guard !updates.isEmpty else { return }
+        var saved = updates
+        #if DEBUG
+            let saves = !DebugRun.isOffline
+        #else
+            let saves = true
+        #endif
+        if saves {
+            let days = Dictionary(grouping: segments.filter { updates[$0.id] != nil }) {
+                Calendar.current.startOfDay(for: $0.start)
+            }
+            for (day, lines) in days {
+                do {
+                    try await store.updateTurns(
+                        Dictionary(lines.map { ($0.id, updates[$0.id] ?? []) }, uniquingKeysWith: { first, _ in first }), on: day)
+                } catch {
+                    print("Failed to save speaker change: \(error)")
+                    for line in lines { saved[line.id] = nil }
+                }
+            }
+        }
+        // One change to the list, so what's built from it is rebuilt once.
+        var changed = segments
+        for index in changed.indices {
+            if let turns = saved[changed[index].id] { changed[index].turns = turns }
+        }
+        segments = changed
     }
 
     /// Links a voice to a notes server account, or unlinks it with nil.
@@ -1036,7 +1087,7 @@ final class AppModel {
     /// recording transcribed after its conversation was already labelled.
     /// False when a conversation couldn't be labelled.
     @discardableResult
-    private func relabelSpeakers(from start: Date, to end: Date) async -> Bool {
+    func relabelSpeakers(from start: Date, to end: Date) async -> Bool {
         guard let speakerPass else { return false }
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
         isSpeakerPassRunning = true
@@ -1113,7 +1164,7 @@ final class AppModel {
     /// how much each speaker says. Lines given a speaker by hand keep their
     /// turns. Returns how many lines changed.
     @discardableResult
-    private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
+    func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
         let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
         var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
         var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
@@ -1172,10 +1223,8 @@ final class AppModel {
     /// Gives one transcript line to another speaker, or to a new speaker when
     /// `speakerId` is nil. The line's audio also teaches the registry that voice.
     func assign(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) {
-        Task {
-            guard let registry,
-                let segment = segments.first(where: { $0.id == segmentId })
-            else { return }
+        speakerHistory.perform { [self] in
+            guard let segment = segments.first(where: { $0.id == segmentId }) else { return }
             var turns = segment.turns ?? [
                 SpeakerTurn(
                     speakerId: nil, start: 0, end: segment.end.timeIntervalSince(segment.start),
@@ -1186,30 +1235,35 @@ final class AppModel {
             let seconds = turn.end - turn.start
             let sourceId = speaker(for: turn.speakerId)?.id
 
-            var embedding: [Float]?
-            if let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
-                embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
+            var voice: [Float]?
+            if let registry, let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
+                voice = await registry.embedding(for: Self.clip(of: turn, in: samples))
             }
+            let embedding = voice
 
             let destinationId: UUID
+            let change: SpeakerChange?
             if let speakerId {
-                destinationId = speakerId
-                await registry.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+                guard
+                    let made = await editSpeakers({
+                        $0.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+                    })
+                else { return }
+                (destinationId, change) = (speakerId, made)
             } else {
-                destinationId = await registry.createSpeaker(
-                    embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+                guard
+                    let made = await editSpeakers({
+                        $0.createSpeaker(embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+                    })
+                else { return }
+                (destinationId, change) = made
             }
 
-            turns[turnIndex] = SpeakerTurn(
+            let assigned = SpeakerTurn(
                 speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text, isManual: true)
-            do {
-                try await store.updateTurns([segmentId: turns], on: segment.start)
-            } catch {
-                print("Failed to save speaker change: \(error)")
-            }
-            if let index = segments.firstIndex(where: { $0.id == segmentId }) {
-                segments[index].turns = turns
-            }
+            turns[turnIndex] = assigned
+            await setTurns([segmentId: turns])
+            recordAssignment(segmentId: segmentId, turnIndex: turnIndex, from: turn, to: assigned, change: change)
         }
     }
 

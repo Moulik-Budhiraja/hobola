@@ -9,6 +9,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var navigation: Navigation?
+    private var undoManager: UndoManager?
 
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
@@ -58,6 +59,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
 
+        undoManager = model.speakerHistory.manager
         let navigation = Navigation()
         self.navigation = navigation
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
@@ -66,6 +68,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         return window
+    }
+
+    /// Edit › Undo and Redo in this window work on edits to speakers. A text
+    /// field being typed in keeps its own undo here until it's done, so ⌘Z
+    /// there still undoes typing.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        undoManager
     }
 
     func windowWillClose(_ notification: Notification) {
