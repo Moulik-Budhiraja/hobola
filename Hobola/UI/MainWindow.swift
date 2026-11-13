@@ -64,6 +64,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             if case .settings(let section) = route { navigation?.openSettings(section) } else { navigation?.push(route) }
         }
         #if DEBUG
+            // Test runs beside the owner's own work never take focus or show on
+            // their screens: the window opens off screen, for an agent's private
+            // display to take, and the menu bar panel opens as a window beside it.
+            if DebugRun.isQuiet {
+                window.orderFront(nil)
+                return
+            }
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
@@ -87,6 +94,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     #if DEBUG
         private var preview: NSWindow?
+
+        /// The window that stands in for the menu bar panel in quiet runs,
+        /// made on the main window's display when first asked for.
+        func debugPreview(_ model: AppModel) -> NSWindow? {
+            if let preview { return preview }
+            guard let main = window, let screen = main.screen else { return nil }
+            let window = NSWindow(contentViewController: NSViewController())
+            window.title = "popover"
+            window.isReleasedWhenClosed = false
+            window.setFrame(
+                NSRect(x: screen.visibleFrame.maxX - 420, y: screen.visibleFrame.maxY - 470, width: 410, height: 450),
+                display: false)
+            window.orderFront(nil)
+            preview = window
+            return window
+        }
 
         /// The popover in a plain window, for screenshots.
         private func showPreview(_ model: AppModel) {
@@ -116,6 +139,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
+        #if DEBUG
+            if DebugRun.isQuiet {
+                window.center()
+                return window
+            }
+        #endif
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in

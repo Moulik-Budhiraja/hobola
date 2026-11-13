@@ -15,6 +15,13 @@ import SwiftUI
 @main
 enum Entry {
     static func main() {
+        #if DEBUG
+            // Test runs started through Launch Services keep their output here.
+            if let path = ProcessInfo.processInfo.environment["HOBOLA_STDIO_LOG"] {
+                freopen(path, "a", stdout)
+                freopen(path, "a", stderr)
+            }
+        #endif
         // Log lines as they happen, even when output goes to a file.
         setlinebuf(stdout)
         let arguments = Array(CommandLine.arguments.dropFirst())
@@ -86,8 +93,17 @@ enum Entry {
 struct HobolaApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
+    /// Quiet test runs leave the owner's menu bar alone.
+    private static var showsMenuBarIcon: Bool {
+        #if DEBUG
+            !DebugRun.isQuiet
+        #else
+            true
+        #endif
+    }
+
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(Self.showsMenuBarIcon)) {
             MenuContentView(model: delegate.model)
         } label: {
             Image(systemName: delegate.model.menuBarSymbol)
