@@ -104,9 +104,15 @@ struct RootView: View {
                 }
         }
         .environment(navigation)
-        .overlay(alignment: .bottom) {
-            FloatingRecorder { sheet = .recordings }
-                // Stays put when the keyboard comes up, as in search.
+        .overlay {
+            // Stays put when the keyboard comes up, as in search, so it never
+            // floats over what was typed for. The full-height frame is what
+            // reaches under the keyboard; the button alone can't.
+            Color.clear
+                .allowsHitTesting(false)
+                .overlay(alignment: .bottom) {
+                    FloatingRecorder { sheet = .recordings }
+                }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .sheet(item: $sheet) { sheet in
