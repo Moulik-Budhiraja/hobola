@@ -428,24 +428,24 @@ Walkthroughs, on a debug build with a copy of real data. The keys were played th
 |---|---|---|---|
 | Jump to the note being written | 2 | 2 | ⌘K Return |
 | Turn a working setting on | 8 | 8 | ⌘K r e c o r d Return |
-| Name a voice not named yet, something live | 8 | 7 | ⌘K ↓ Return a r l Return |
+| Name a voice not named yet, something live | 8 | 7 | ⌘K ↓ Return a r l Return (8 with the fourth letter typed) |
 | Name a voice not named yet, nothing live | 8 | 6 | ⌘K Return a r l Return |
 | Merge Speaker 44 into Jeffrey | 7 | 7 | ⌘K 4 4 ⇧⌘L j e Return |
 
-After the naming and the merge, ⌘Z put every profile back exactly.
+After the naming and the merge, ⌘Z put every profile back exactly. All four were run again on the last commit before merging, with the same counts.
 
 The benchmark, three runs, medians (worst):
 
 | What | Budget | Measured |
 |---|---|---|
-| ⌘K to first frame, warm | 16 ms | 22–23 ms (29 ms): over |
-| ⌘K to first frame, first time | 50 ms | 70–110 ms: over |
+| ⌘K to first frame, warm | 16 ms | 18–23 ms (31 ms): over |
+| ⌘K to first frame, first time | 50 ms | 66–123 ms: over |
 | Instant tier, per keystroke | 4 ms | 0.1 ms (0.8 ms) |
 | Slow tier, one letter | 33 ms | 18–22 ms (30 ms) |
 | Slow tier, two letters or more | 16 ms | 6–7 ms (39 ms) |
 | Preview after the selection moves | 16 ms | 9–12 ms (25 ms) |
 
-The two open budgets are missed. The runs were on a busy machine with the window behind others, so they need repeating with the window in front; what is left in the warm open is SwiftUI's own update and the move of focus to the field.
+The two open budgets are missed, in six runs out of six. The runs were on a busy machine and the window may have been behind others; what is left in the warm open is SwiftUI's own update and the move of focus to the field. Getting under 16 ms is still open work.
 
 Screens from that run are in `command-palette/phase-2/`.
 
