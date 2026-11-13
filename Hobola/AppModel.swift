@@ -112,9 +112,11 @@ final class AppModel {
     private var segmenterTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     let clips = ClipPlayer()
-    /// The naming and merge steps, and what the keyboard is on.
+    /// The ⌘K palette and its steps, and what the keyboard is on.
     let palette = Palette()
     let focus = RowFocus()
+    /// The notes opened most recently, for the palette's Recent rows.
+    @ObservationIgnored var opens = OpensLog()
     /// The notes server: signing in, spaces and published notes.
     let sharing = Sharing()
     /// Tells the owner's iPhone and Apple Watch nearby that this Mac is listening.
@@ -865,7 +867,9 @@ final class AppModel {
     /// The voice the menu bar's Person items act on: the one a step is about,
     /// the highlighted row on People, or the person whose page is open.
     var focusedSpeaker: SpeakerProfile? {
-        (palette.voiceId ?? focus.row ?? focus.page).flatMap { speaker(for: $0) }
+        // With the palette open, only what it has in hand: not the page behind it.
+        let id = palette.isOpen ? palette.voiceId ?? palette.selectedItem?.speakerId : focus.row ?? focus.page
+        return id.flatMap { speaker(for: $0) }
     }
 
     private(set) var undoStack: [UndoEntry] = []

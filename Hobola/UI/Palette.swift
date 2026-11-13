@@ -1,10 +1,10 @@
 import Observation
 import SwiftUI
 
-// The panel that names and merges voices, from design/command-palette.md.
-// It is the first part of the ⌘K palette: a fixed two-pane panel over the
-// main window, where a step shows as a chip in the field, the list holds
-// that step's choices and the preview stays on the voice in hand.
+// The ⌘K palette, from design/command-palette.md: a fixed two-pane panel over
+// the main window. A step (naming a voice, merging, a row's actions) shows as
+// a chip in the field; the list holds that step's choices and the preview
+// stays on the row in hand. What ⌘K lists is in PaletteRoot.swift.
 
 /// What the keyboard is on, for the menu bar: the highlighted row on People,
 /// or the person whose page is open.
@@ -50,11 +50,19 @@ final class RowFocus {
 @Observable
 final class Palette {
     enum Step: Equatable {
+        /// ⌘K itself: the list over everything.
+        case root
+        /// ⌘J: the actions for one row, which `subject` holds.
+        case actions(String)
         /// Going through the voices not named yet, at `index`.
         case naming(queue: [UUID], index: Int)
         /// Giving one person a different name.
         case rename(UUID)
         case merge(UUID)
+        /// Giving one line to someone else.
+        case speaker(Navigation.LineFocus)
+        /// Choosing how much to forget.
+        case forget
     }
 
     struct Row: Identifiable {
@@ -64,6 +72,8 @@ final class Palette {
             case new(String)
             case skip
             case discard
+            case action(PaletteAction)
+            case duration(String, TimeInterval)
         }
 
         let kind: Kind
@@ -77,15 +87,30 @@ final class Palette {
             case .new: "new"
             case .skip: "skip"
             case .discard: "discard"
+            case .action(let action): "action-\(action.rawValue)"
+            case .duration(_, let seconds): "duration-\(Int(seconds))"
             }
         }
     }
 
-    private(set) var step: Step?
+    /// A line that says what just happened and can't be undone, such as "Copied".
+    struct Notice: Equatable {
+        let text: String
+        let at: Date
+    }
+
+    /// The steps open, the newest last. Empty while the palette is closed.
+    /// A step opened from ⌘K sits on top of `.root` and returns to it.
+    private(set) var stack: [Step] = []
+    var step: Step? { stack.last }
+
     var text = "" {
         didSet {
             guard text != oldValue else { return }
             model?.focus.fieldHasText = !text.isEmpty
+            guard !isSettingText else { return }
+            typedAt = Date()
+            if step == .root { return typed() }
             let previous = highlightedPerson?.id
             isFiltering = true
             highlight = defaultHighlight()
@@ -94,30 +119,225 @@ final class Palette {
             if case .merge = step, highlightedPerson?.id != previous { playCandidate() }
         }
     }
-    /// The highlighted row, counting the list's rows and then Skip and Discard.
+    /// In a step, the highlighted row, counting the list's rows and then Skip and Discard.
     var highlight: Int? {
         didSet { if highlight != oldValue, !isFiltering, case .merge = step { playCandidate() } }
     }
+    /// When the field was last typed in, for telling what ⌘Z should take back.
+    @ObservationIgnored private(set) var typedAt = Date.distantPast
     @ObservationIgnored private var isFiltering = false
+    @ObservationIgnored private var isSettingText = false
     /// In the merge step, whether the voice being merged is the one playing.
     private(set) var playsSource = false
 
+    /// ⌘K's rows and which one is selected.
+    private(set) var list = PaletteList()
+    /// The row a ⌘J step, and any step opened from it, is about.
+    private(set) var subject: PaletteItem?
+    private(set) var notice: Notice?
+    /// Goes up when a setting is flipped, which nothing else here would notice.
+    var settingsChanged = 0
+    /// Goes up when the field's text should be selected, so typing replaces it.
+    private(set) var selectsText = 0
+
+    @ObservationIgnored private var instantItems: [String: PaletteItem] = [:]
+    @ObservationIgnored private var slowItems: [String: PaletteItem] = [:]
+    @ObservationIgnored private var index = PaletteIndex()
+    @ObservationIgnored private var indexedVersion = ""
+    @ObservationIgnored let search = PaletteSearch()
+    /// ⌘K's text while a step is open over it.
+    @ObservationIgnored private var rootText = ""
+    @ObservationIgnored private var closedAt: Date?
+    @ObservationIgnored private var lastQuery = ""
+    @ObservationIgnored private var audition: Task<Void, Never>?
+    /// Whether the Return that is waiting for results was ⌘Return.
+    @ObservationIgnored private var waitingKeepsOpen = false
+
     @ObservationIgnored weak var model: AppModel?
 
-    var isOpen: Bool { step != nil }
+    var isOpen: Bool { !stack.isEmpty }
 
     /// The voice the step is about.
     var voiceId: UUID? {
         switch step {
         case .naming(let queue, let index): queue.indices.contains(index) ? queue[index] : nil
         case .rename(let id), .merge(let id): id
-        case nil: nil
+        default: nil
         }
     }
 
     var voice: SpeakerProfile? { voiceId.flatMap { model?.speaker(for: $0) } }
 
+    // MARK: - ⌘K's rows
+
+    func item(_ id: String) -> PaletteItem? { instantItems[id] ?? slowItems[id] }
+
+    var rootRows: [PaletteItem] { list.entries.compactMap { item($0.id) } }
+
+    /// The row the keys act on: the selected one in ⌘K, or the one a ⌘J step is about.
+    var selectedItem: PaletteItem? {
+        switch step {
+        case .root: list.selected.flatMap { item($0.id) }
+        case .actions: subject
+        default: nil
+        }
+    }
+
+    /// While closed, the row that was selected last, which the hidden panel keeps showing.
+    var restingItem: PaletteItem? {
+        guard !isOpen, let item = list.selected.flatMap({ item($0.id) }) else { return nil }
+        // Not the conversation going on, which would go on updating out of sight.
+        if case .now = item.kind { return nil }
+        return item
+    }
+
+    /// The instant tier, in the same event as the keystroke, then the slow tier asked for.
+    private func typed() {
+        guard let model else { return }
+        let query = text.trimmingCharacters(in: .whitespaces)
+        if model.clips.clip != nil { model.clips.stop() }
+        audition?.cancel()
+        let (top, rows) = query.isEmpty ? (nil, Self.emptyRows(model, now: Self.now)) : index.match(query)
+        instantItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        list.type(query, instant: rows.map(\.entry), topHit: top?.entry)
+        if !query.isEmpty { ask(query) }
+    }
+
+    /// Asks the slow tier, after this event, so building its data is never part of a keystroke.
+    private func ask(_ query: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let model = self.model, self.isOpen, self.list.text == query else { return }
+            self.search.search(query, model: model) { [weak self] results in self?.land(results, for: query) }
+        }
+    }
+
+    private func land(_ results: SearchResults, for query: String) {
+        guard let model, isOpen, list.text == query else { return }
+        let rows = Self.rows(results, model)
+        slowItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A Return pressed before these landed acts now.
+        if let entry = list.land(rows.map(\.entry), for: query), step == .root, let item = item(entry.id) {
+            run(item, keepsOpen: waitingKeepsOpen)
+        }
+    }
+
+    /// Changes whenever anything ⌘K lists does: the library, the workspace's
+    /// notes, or its spaces and folders.
+    func dataVersion(_ model: AppModel) -> String {
+        _ = model.library
+        var hasher = Hasher()
+        for space in model.sharing.me?.spaces ?? [] {
+            hasher.combine(space.id)
+            hasher.combine(space.name)
+            for folder in space.folders {
+                hasher.combine(folder.id)
+                hasher.combine(folder.name)
+            }
+        }
+        return "\(model.libraryVersion)|\(model.sharing.copiesVersion)|\(hasher.finalize())"
+    }
+
+    /// The same query over data that changed: a voice named, a line heard, a note shared.
+    func refresh() {
+        guard let model, isOpen else { return }
+        let version = dataVersion(model)
+        guard version != indexedVersion else { return }
+        indexedVersion = version
+        index = Self.index(model)
+        guard stack.first == .root else { return }
+        let query = list.text
+        let (top, rows) = query.isEmpty ? (nil, Self.emptyRows(model, now: Self.now)) : index.match(query)
+        instantItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        list.refresh(instant: rows.map(\.entry), topHit: top?.entry)
+        if !query.isEmpty { ask(query) }
+        if let subject, let current = item(subject.id) { self.subject = current }
+    }
+
+    private static var now: Date {
+        #if DEBUG
+            DebugRun.now ?? Date()
+        #else
+            Date()
+        #endif
+    }
+
     // MARK: - Opening and closing
+
+    /// ⌘K: opens the palette, or closes it and gives the focus back.
+    func toggleRoot() {
+        if isOpen { close() } else { openRoot() }
+    }
+
+    func openRoot() {
+        guard let model, !isOpen else { return }
+        MainWindowController.shared.rememberFocus()
+        stack = [.root]
+        subject = nil
+        highlight = nil
+        // Opened again within 30 seconds, the last search is back, selected so typing replaces it.
+        let restored = closedAt.map { Date().timeIntervalSince($0) < 30 } == true ? lastQuery : ""
+        setText(restored)
+        let version = dataVersion(model)
+        if version != indexedVersion {
+            indexedVersion = version
+            index = Self.index(model)
+        }
+        typed()
+        if !restored.isEmpty { selectsText += 1 }
+        // The search index is brought up to date once the panel is on screen. Gathering
+        // what it holds takes about 10 ms here, so it waits for the first frame to be out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, self.isOpen, let model = self.model else { return }
+            self.search.prepare(model)
+        }
+    }
+
+    /// Works out what ⌘K lists first, once, while the panel is still hidden,
+    /// so the first open has no more to build than any other.
+    func prime() {
+        guard let model, !isOpen, list.entries.isEmpty, !model.segments.isEmpty else { return }
+        indexedVersion = dataVersion(model)
+        index = Self.index(model)
+        typed()
+        // The first row's voice is looked up now, not on the first open.
+        if let item = restingItem { _ = clip(for: item) }
+    }
+
+    /// ⌘J: the actions for the selected row, or with the palette closed, for the page.
+    func openActions() {
+        if step == .root, let item = selectedItem, !actions(for: item).isEmpty {
+            subject = item
+            push(.actions(item.id))
+        } else if !isOpen, let item = pageItem, !actions(for: item).isEmpty {
+            subject = item
+            push(.actions(item.id))
+        }
+    }
+
+    /// The note or person the page behind the palette is showing.
+    var pageItem: PaletteItem? {
+        guard let model else { return nil }
+        switch MainWindowController.shared.currentRoute {
+        case .note(let id):
+            return model.library.thread(id).map { PaletteItem(kind: $0.isLive ? .now($0) : .note($0), section: "Notes") }
+        case .person(let id):
+            return model.speaker(for: id).map(Self.personItem)
+        case .people:
+            return model.focus.row.flatMap { model.speaker(for: $0) }.map(Self.personItem)
+        default:
+            return nil
+        }
+    }
+
+    private static func personItem(_ person: SpeakerProfile) -> PaletteItem {
+        PaletteItem(kind: person.name == nil && !person.isMe ? .voice(person) : .person(person), section: "People")
+    }
+
+    private func setText(_ text: String) {
+        isSettingText = true
+        self.text = text
+        isSettingText = false
+    }
 
     /// The voices not named yet, most heard first, as the People page shows them.
     static func unnamed(_ model: AppModel, _ library: Library) -> [SpeakerProfile] {
@@ -131,21 +351,26 @@ final class Palette {
         guard let model else { return }
         let queue = Self.unnamed(model, model.library).map(\.id)
         if let id, let index = queue.firstIndex(of: id) {
-            open(.naming(queue: queue, index: index))
+            push(.naming(queue: queue, index: index))
         } else if let id {
-            open(.naming(queue: [id], index: 0))
+            push(.naming(queue: [id], index: 0))
         } else if !queue.isEmpty {
-            open(.naming(queue: queue, index: 0))
+            push(.naming(queue: queue, index: 0))
         }
     }
 
-    func openRename(_ id: UUID) { open(.rename(id)) }
+    func openRename(_ id: UUID) { push(.rename(id)) }
 
-    func openMerge(_ id: UUID) { open(.merge(id)) }
+    func openMerge(_ id: UUID) { push(.merge(id)) }
 
-    private func open(_ step: Step) {
-        self.step = step
-        text = ""
+    /// Opens a step on top of whatever is open. One voice's naming replaces the last one's.
+    func push(_ step: Step) {
+        if stack.isEmpty { MainWindowController.shared.rememberFocus() }
+        if self.step == .root { rootText = text }
+        if case .naming = self.step, case .naming = step { stack.removeLast() }
+        audition?.cancel()
+        stack.append(step)
+        setText("")
         playsSource = false
         highlight = defaultHighlight()
         switch step {
@@ -156,26 +381,85 @@ final class Palette {
             if highlight == nil { playVoice() } else { playCandidate() }
         case .rename:
             ContactsBook.shared.requestAccess()
+        case .root, .actions, .speaker, .forget:
+            break
+        }
+    }
+
+    /// Esc, or Backspace on an empty field: back one step, to the same row.
+    func leaveStep() {
+        guard stack.count > 1 else { return close() }
+        model?.clips.stop()
+        stack.removeLast()
+        if step == .root {
+            subject = nil
+            highlight = nil
+            setText(rootText)
+        } else {
+            setText("")
+            highlight = defaultHighlight()
+        }
+    }
+
+    /// A step did what it was for. Opened from ⌘K, that goes back to the
+    /// results: the same row, or the next one when the row is gone.
+    func finish() {
+        guard stack.first == .root else { return close() }
+        // Straight from a row of ⌘K, nothing was opened and the text is as it was.
+        if stack.count > 1 {
+            stack = [.root]
+            setText(rootText)
+        }
+        subject = nil
+        highlight = nil
+        refresh()
+        // A clip goes on only while its row is the selected one: a voice that was merged or discarded stops.
+        if let model, model.clips.clip != nil {
+            let line = selectedItem.flatMap { clip(for: $0) }?.line
+            if line.map({ model.clips.isPlaying($0.segmentId, $0.turnIndex) }) != true { model.clips.stop() }
         }
     }
 
     func close() {
-        step = nil
-        text = ""
+        guard isOpen else { return }
+        if stack.first == .root {
+            closedAt = Date()
+            lastQuery = step == .root ? text : rootText
+        }
+        stack = []
+        subject = nil
+        setText("")
         highlight = nil
+        audition?.cancel()
         model?.clips.stop()
+        MainWindowController.shared.restoreFocus()
     }
 
-    // MARK: - Rows
+    /// Makes a row the one the open step is about.
+    func keep(_ item: PaletteItem) { subject = item }
+
+    /// Shows one line for two seconds.
+    func show(_ text: String) {
+        let notice = Notice(text: text, at: Date())
+        self.notice = notice
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if self.notice == notice { self.notice = nil }
+        }
+    }
+
+    // MARK: - A step's rows
 
     var isNaming: Bool {
-        if case .merge = step { return false }
-        return step != nil
+        switch step {
+        case .naming, .rename: true
+        default: false
+        }
     }
 
     /// The rows above Skip and Discard.
     func rows() -> [Row] {
-        guard let model, let voice else { return [] }
+        guard let model else { return [] }
         let typed = text.trimmingCharacters(in: .whitespaces)
         let words = typed.lowercased().split(separator: " ")
         func matches(_ name: String) -> Bool {
@@ -184,7 +468,22 @@ final class Palette {
         }
 
         switch step {
+        case .actions:
+            guard let subject else { return [] }
+            return actions(for: subject).filter { typed.isEmpty || matches($0.title) }.map { Row(kind: .action($0), section: nil) }
+
+        case .forget:
+            let choices: [(String, TimeInterval)] = [("5 Minutes", 5 * 60), ("15 Minutes", 15 * 60), ("Hour", 60 * 60)]
+            return choices.filter { typed.isEmpty || matches($0.0) }.map { Row(kind: .duration($0.0, $0.1), section: nil) }
+
+        case .speaker:
+            return model.activeSpeakers
+                .filter { $0.number != nil && (typed.isEmpty || matches($0.displayName)) }
+                .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+                .map { Row(kind: .person($0, distance: nil), section: "Everyone") }
+
         case .merge:
+            guard let voice else { return [] }
             let everyone = model.activeSpeakers.filter { $0.number != nil && $0.id != voice.id }
             let ranked = VoiceRanking.nearest(to: voice, among: everyone).filter { typed.isEmpty || matches($0.person.displayName) }
             let alike = ranked.filter { ($0.distance ?? 1) < VoiceRanking.alike }.prefix(5)
@@ -195,6 +494,7 @@ final class Palette {
                 + rest.map { Row(kind: .person($0.person, distance: nil), section: "Everyone") }
 
         case .naming, .rename:
+            guard let voice else { return [] }
             let people = model.activeSpeakers.filter { $0.number != nil && ($0.name != nil || $0.isMe) && $0.id != voice.id }
             let ranked = VoiceRanking.nearest(to: voice, among: people)
             guard !typed.isEmpty else {
@@ -216,7 +516,7 @@ final class Palette {
             if !isKnown { rows.append(Row(kind: .new(name), section: "Name as")) }
             return rows
 
-        case nil:
+        case .root, nil:
             return []
         }
     }
@@ -231,18 +531,23 @@ final class Palette {
 
     /// What Return does on the highlighted row, for the field's right end.
     var verb: String? {
+        if step == .root { return selectedItem.flatMap { verb(for: $0) } }
         guard let highlight, let row = allRows()[safe: highlight] else { return nil }
         switch row.kind {
-        case .person: return "Merge"
+        case .person:
+            if case .speaker = step { return nil }
+            return "Merge"
         case .contact, .new: return isNaming ? "Name" : nil
-        case .skip, .discard: return nil
+        case .skip, .discard, .action, .duration: return nil
         }
     }
 
-    /// With text, the first row. With none, only a strong voice match, so Return can't name by accident.
+    /// With text, the first row. With none, only a strong voice match, so
+    /// Return can't name by accident; and never a length of time to forget.
     private func defaultHighlight() -> Int? {
         let rows = rows()
         guard let first = rows.first else { return nil }
+        if case .actions = step { return 0 }
         if !text.trimmingCharacters(in: .whitespaces).isEmpty { return 0 }
         if case .person(_, let distance?) = first.kind {
             if case .merge = step { return 0 }
@@ -252,6 +557,10 @@ final class Palette {
     }
 
     func move(_ step: Int) {
+        if self.step == .root {
+            list.move(step)
+            return selectionMoved()
+        }
         let count = allRows().count
         guard count > 0 else { return }
         guard let highlight else {
@@ -259,6 +568,41 @@ final class Palette {
             return
         }
         self.highlight = min(max(highlight + step, 0), count - 1)
+    }
+
+    /// ⌘↑ and ⌘↓: to the next section's first row.
+    func jumpSection(_ step: Int) {
+        guard self.step == .root else { return }
+        list.jumpSection(step)
+        selectionMoved()
+    }
+
+    func select(_ item: PaletteItem) {
+        guard step == .root else { return }
+        list.select(item.id)
+    }
+
+    /// ⌘1 to ⌘9: Return on that row.
+    func runRow(_ number: Int) {
+        guard step == .root, let item = rootRows[safe: number - 1] else { return }
+        list.select(item.id)
+        commit()
+    }
+
+    /// The row that was playing is no longer the selected one, so it stops.
+    /// With Audition While Browsing on, the new row plays after a pause.
+    private func selectionMoved() {
+        guard let model else { return }
+        audition?.cancel()
+        if model.clips.clip != nil { model.clips.stop() }
+        guard UserDefaults.standard.bool(forKey: AppModel.auditionKey), let item = selectedItem, let clip = clip(for: item)
+        else { return }
+        let id = item.id
+        audition = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, selectedItem?.id == id else { return }
+            model.play(clip.line.segmentId, turnIndex: clip.line.turnIndex, limit: clip.limit)
+        }
     }
 
     // MARK: - Names said
@@ -295,19 +639,41 @@ final class Palette {
 
     // MARK: - Acting
 
-    func commit() {
-        guard let model, let voice, let highlight, let row = allRows()[safe: highlight] else { return }
+    /// Return. `keepsOpen` is ⌘Return in ⌘K, which opens the row behind the palette.
+    func commit(keepsOpen: Bool = false) {
+        guard let model else { return }
+        if step == .root {
+            waitingKeepsOpen = keepsOpen
+            if let entry = list.pressReturn(), let item = item(entry.id) { run(item, keepsOpen: keepsOpen) }
+            return
+        }
+        guard let highlight, let row = allRows()[safe: highlight] else { return }
         switch row.kind {
+        case .action(let action):
+            if let subject { perform(action, on: subject) }
+            return
+        case .duration(_, let seconds):
+            model.forget(last: seconds)
+            return close()
         case .person(let person, _):
+            if case .speaker(let focus) = step {
+                model.assign(segmentId: focus.segmentId, turnIndex: focus.turnIndex, to: person.id)
+                show("Changed to \(person.displayName)")
+                return finish()
+            }
+            guard let voice else { return }
             model.merge(voice.id, into: person.id)
-            if case .merge = step { return close() }
+            if case .merge = step { return finish() }
         case .contact(let contact):
+            guard let voice else { return }
             model.rename(voice.id, to: contact.name, contactId: contact.id)
         case .new(let name):
+            guard let voice else { return }
             model.rename(voice.id, to: name)
         case .skip:
             break
         case .discard:
+            guard let voice else { return }
             model.setDiscarded(voice.id, true)
         }
         advance()
@@ -324,7 +690,7 @@ final class Palette {
             guard let voice = model.speakers[id] else { return false }
             return voice.mergedInto == nil && voice.name == nil && !voice.discarded && !voice.isMe
         }) else { return }
-        open(.naming(queue: queue, index: previous))
+        push(.naming(queue: queue, index: previous))
     }
 
     func discard() {
@@ -334,8 +700,8 @@ final class Palette {
     }
 
     private func advance() {
-        guard case .naming(let queue, let index) = step, index + 1 < queue.count else { return close() }
-        open(.naming(queue: queue, index: index + 1))
+        guard case .naming(let queue, let index) = step, index + 1 < queue.count else { return finish() }
+        push(.naming(queue: queue, index: index + 1))
     }
 
     // MARK: - Playing
@@ -343,13 +709,46 @@ final class Palette {
     /// A line to hear a voice by.
     func sample(_ id: UUID?) -> Library.Line? {
         guard let model, let id else { return nil }
-        return model.sample(for: id) ?? model.recentLines(for: id, limit: 1).first
+        return model.sample(for: id) ?? recentLines(id).first
     }
 
-    /// ⌘Y: in the merge step, the other voice from its start; otherwise the voice in hand, or stop.
+    @ObservationIgnored private var recentCache: [UUID: [Library.Line]] = [:]
+    @ObservationIgnored private var recentVersion = -1
+
+    /// The last few things a voice said, found once for each state of the
+    /// library: a row's preview, its Play item and ⌘Y all ask, and for a
+    /// voice that said little the search reads back through every line.
+    /// While the panel is closed what was found stays as it is.
+    func recentLines(_ id: UUID) -> [Library.Line] {
+        guard let model else { return [] }
+        let library = model.library
+        if let known = recentCache[id], !isOpen || model.libraryVersion == recentVersion { return known }
+        if model.libraryVersion != recentVersion {
+            recentVersion = model.libraryVersion
+            recentCache = [:]
+        }
+        // A voice the library has no lines for has none to find.
+        guard library.people[id] != nil else {
+            recentCache[id] = []
+            return []
+        }
+        let lines = model.recentLines(for: id, limit: 3)
+        recentCache[id] = lines
+        return lines
+    }
+
+    /// Whether ⌘Y or Space has anything to play here.
+    var canPlay: Bool {
+        if let item = selectedItem { return clip(for: item) != nil }
+        return voiceId != nil
+    }
+
+    /// ⌘Y: in the merge step, the other voice from its start; otherwise the row or voice in hand, or stop.
     func playOrFlip() {
         guard let model else { return }
-        if case .merge = step, highlightedPerson != nil {
+        if let item = selectedItem {
+            if let clip = clip(for: item) { model.togglePlay(clip.line, limit: clip.limit) }
+        } else if case .merge = step, highlightedPerson != nil {
             playsSource.toggle()
             if let line = sample(playsSource ? voiceId : highlightedPerson?.id) {
                 model.play(line.segmentId, turnIndex: line.turnIndex, limit: Library.sampleSeconds)
@@ -382,13 +781,14 @@ final class Palette {
     }
 }
 
-private extension Array {
+extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
 // MARK: - Panel
 
-/// The panel over the main window, with the page dimmed behind it.
+/// The panel over the main window, with the page dimmed behind it. It is
+/// built with the window and kept hidden, so opening it draws nothing new.
 struct PaletteOverlay: View {
     let model: AppModel
     let library: Library
@@ -399,6 +799,7 @@ struct PaletteOverlay: View {
     static let size = CGSize(width: 880, height: 520)
 
     var body: some View {
+        let isOpen = model.palette.isOpen
         GeometryReader { geometry in
             let width = min(Self.size.width, geometry.size.width - sidebarWidth - 80)
             ZStack(alignment: .topLeading) {
@@ -413,6 +814,9 @@ struct PaletteOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .opacity(isOpen ? 1 : 0)
+        .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
     }
 }
 
@@ -425,37 +829,25 @@ private struct PalettePanel: View {
     private var palette: Palette { model.palette }
 
     var body: some View {
+        // While closed the last search stays built, so opening lays out nothing new.
+        let isRoot = palette.step == .root || palette.step == nil
         let rows = palette.rows()
         let foot = palette.footRows()
+        let line = palette.notice.map { ($0.text, false) } ?? model.undoLine.map { ($0.text, true) }
         VStack(spacing: 0) {
             field
             Theme.separator.frame(height: 1)
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 1) {
-                                if rows.isEmpty, !palette.text.isEmpty { SectionLabel(title: "No results", isFirst: true) }
-                                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                                    if row.section != (index > 0 ? rows[index - 1].section : nil), let section = row.section {
-                                        SectionLabel(title: section, isFirst: index == 0)
-                                    }
-                                    PaletteRow(row: row, text: palette.text, selected: palette.highlight == index) {
-                                        palette.highlight = index
-                                        palette.commit()
-                                    }
-                                    .id(index)
-                                }
-                            }
-                            .padding(8)
+                    Group {
+                        if isRoot {
+                            PaletteRootList(model: model, palette: palette, inset: line == nil ? 0 : 44)
+                        } else {
+                            stepList(rows, inset: line == nil ? 0 : 44)
                         }
-                        .scrollIndicators(.never)
-                        // Room for the undo line, so it never hides the last row.
-                        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: model.undoLine == nil ? 0 : 44) }
-                        .onChange(of: palette.highlight) { _, index in if let index { proxy.scrollTo(index) } }
                     }
                     .overlay(alignment: .bottom) {
-                        if let line = model.undoLine { UndoLineView(text: line.text).padding(8) }
+                        if let line { UndoLineView(text: line.0, canUndo: line.1).padding(8) }
                     }
                     if !foot.isEmpty {
                         Theme.separator.frame(height: 1).padding(.horizontal, 16)
@@ -473,42 +865,119 @@ private struct PalettePanel: View {
                 }
                 .frame(width: 360)
                 Theme.separator.frame(width: 1)
-                preview
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(Theme.paneBackground)
+                // Always there, so the list keeps its place when nothing is selected.
+                ZStack(alignment: .topLeading) {
+                    Theme.paneBackground
+                    preview
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
             }
         }
         .background(Theme.menuBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1) }
         .shadow(color: .black.opacity(0.35), radius: 20, y: 12)
-        .task {
-            // Once the panel is in the window: asked for any sooner, the focus goes elsewhere.
-            isTyping = true
+        // The library is read here so a change to it brings the rows up to date.
+        .onChange(of: palette.isOpen ? dataVersion : "") { palette.refresh() }
+        .onChange(of: model.segments.isEmpty, initial: true) { _, isEmpty in if !isEmpty { palette.prime() } }
+        .onChange(of: palette.stack) { focus() }
+        .onChange(of: palette.selectsText) { selectText() }
+    }
+
+    private var dataVersion: String {
+        _ = library
+        return palette.dataVersion(model)
+    }
+
+    /// Puts the typing in the panel's field. Asked for again a moment later:
+    /// straight after the panel shows, the focus can still go elsewhere.
+    private func focus() {
+        guard palette.isOpen else { return }
+        isTyping = true
+        Task {
             try? await Task.sleep(for: .milliseconds(80))
-            isTyping = true
+            if palette.isOpen { isTyping = true }
         }
-        .onChange(of: palette.step) { isTyping = true }
+    }
+
+    /// Selects a search that was brought back, so typing replaces it.
+    private func selectText() {
+        let restored = palette.text
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            // Not what was typed in the meantime, which the next key would then replace.
+            guard palette.isOpen, palette.text == restored else { return }
+            (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+        }
+    }
+
+    private func stepList(_ rows: [Palette.Row], inset: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    if rows.isEmpty, !palette.text.isEmpty { SectionLabel(title: "No results", isFirst: true) }
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if row.section != (index > 0 ? rows[index - 1].section : nil), let section = row.section {
+                            SectionLabel(title: section, isFirst: index == 0)
+                        }
+                        PaletteRow(
+                            row: row, text: palette.text, selected: palette.highlight == index, isPlaying: isPlaying(row)
+                        ) {
+                            palette.highlight = index
+                            palette.commit()
+                        }
+                        .id(index)
+                    }
+                }
+                .padding(8)
+            }
+            .scrollIndicators(.never)
+            // Room for the undo line, so it never hides the last row.
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: inset) }
+            .onChange(of: palette.highlight) { _, index in if let index { proxy.scrollTo(index) } }
+        }
+    }
+
+    /// Whether a Play row's clip is the one playing, so the row can show it.
+    private func isPlaying(_ row: Palette.Row) -> Bool {
+        guard case .action(let action) = row.kind, action == .playVoice || action == .playClip,
+            let subject = palette.subject, let clip = palette.clip(for: subject)
+        else { return false }
+        return model.clips.isPlaying(clip.line.segmentId, clip.line.turnIndex)
     }
 
     // MARK: Field
 
     private var field: some View {
         @Bindable var palette = palette
+        // Read so the verb follows a setting that was just flipped.
+        _ = palette.settingsChanged
         return HStack(spacing: 10) {
-            Text(chip)
-                .font(Theme.body)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(Theme.selection, in: RoundedRectangle(cornerRadius: 6))
-            TextField(palette.isNaming ? "Name" : "Person", text: $palette.text)
+            if let chip {
+                Text(chip)
+                    .font(Theme.body)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Theme.selection, in: RoundedRectangle(cornerRadius: 6))
+                    // A long line leaves the field room to type in.
+                    .frame(maxWidth: 360, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.tertiary)
+            }
+            TextField(placeholder, text: $palette.text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .focused($isTyping)
+                .disabled(!palette.isOpen)
                 .onSubmit { palette.commit() }
+                // Esc clears the text, then leaves the step, then closes.
                 .onExitCommand {
-                    if palette.text.isEmpty { palette.close() } else { palette.text = "" }
+                    if palette.text.isEmpty { palette.leaveStep() } else { palette.text = "" }
                 }
                 .onKeyPress(.downArrow) {
                     palette.move(1)
@@ -524,15 +993,16 @@ private struct PalettePanel: View {
                     if press.modifiers.contains(.shift) || press.key != .tab { palette.back() } else { palette.skip() }
                     return .handled
                 }
-                // With nothing typed, Space replays the voice and Backspace leaves the step.
+                // With nothing typed, Space plays the row and Backspace leaves the step.
                 .onKeyPress(.space) {
                     guard palette.text.isEmpty else { return .ignored }
                     palette.playOrFlip()
                     return .handled
                 }
-                .onKeyPress(.delete) {
-                    guard palette.text.isEmpty else { return .ignored }
-                    palette.close()
+                // Backspace arrives as the character 7F, which isn't the one `.delete` names.
+                .onKeyPress(keys: [.delete, KeyEquivalent("\u{7F}")], phases: .down) { _ in
+                    guard palette.text.isEmpty, palette.step != .root else { return .ignored }
+                    palette.leaveStep()
                     return .handled
                 }
             if case .naming(let queue, let index) = palette.step, queue.count > 1 {
@@ -545,18 +1015,35 @@ private struct PalettePanel: View {
                     .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }
+            if palette.step == .root {
+                Text("⌘J")
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
     }
 
-    private var chip: String {
+    private var placeholder: String {
+        switch palette.step {
+        case .root, nil: "Search"
+        case .actions, .forget: "Action"
+        case .naming, .rename: "Name"
+        case .merge, .speaker: "Person"
+        }
+    }
+
+    private var chip: String? {
         let name = palette.voice?.displayName ?? "voice"
         switch palette.step {
         case .naming: return "Name \(name)"
         case .rename: return "Rename \(name)"
         case .merge: return "Merge \(name) into"
-        case nil: return ""
+        case .actions: return palette.subject?.title(model)
+        case .speaker: return "Change Speaker"
+        case .forget: return "Forget the last"
+        case .root, nil: return nil
         }
     }
 
@@ -583,13 +1070,17 @@ private struct PalettePanel: View {
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 24)
+        } else if palette.step == .forget {
+            PalettePreview(model: model, library: library, palette: palette, item: PaletteItem(kind: .command(.forget), section: "Commands"))
+        } else if let item = palette.selectedItem ?? palette.subject ?? palette.restingItem {
+            PalettePreview(model: model, library: library, palette: palette, item: item)
         }
     }
 }
 
 // MARK: - Rows
 
-private struct SectionLabel: View {
+struct SectionLabel: View {
     let title: String
     let isFirst: Bool
 
@@ -604,22 +1095,25 @@ private struct SectionLabel: View {
 }
 
 /// One row: a mark column as wide as a note's face stack, one line of text, then data.
-private struct PaletteRow: View {
+struct PaletteRow: View {
     let row: Palette.Row
     let text: String
     let selected: Bool
+    /// A Play row whose clip is playing shows a pause mark.
+    var isPlaying = false
     let action: () -> Void
 
     @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 0) {
                 mark.frame(width: FaceStack.width, alignment: .leading)
+                    .padding(.trailing, 10)
                 title
                     .font(Theme.body)
                     .lineLimit(1)
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 data
             }
             .padding(.horizontal, 8)
@@ -644,6 +1138,10 @@ private struct PaletteRow: View {
             glyph("forward.end")
         case .discard:
             glyph("xmark")
+        case .action(let action):
+            glyph(isPlaying ? "pause.fill" : action.symbol)
+        case .duration:
+            glyph("clock.arrow.circlepath")
         }
     }
 
@@ -669,6 +1167,8 @@ private struct PaletteRow: View {
         case .new(let name): Text(name)
         case .skip: Text("Skip")
         case .discard: Text("Discard Voice")
+        case .action(let action): Text(Self.marked(action.title, text))
+        case .duration(let title, _): Text(Self.marked(title, text))
         }
     }
 
@@ -685,6 +1185,10 @@ private struct PaletteRow: View {
             Text("⇥").font(Theme.caption).foregroundStyle(.tertiary)
         case .discard:
             Text("⌘⌫").font(Theme.caption).foregroundStyle(.tertiary)
+        case .action(let action):
+            if let shortcut = action.shortcut { Text(shortcut).font(Theme.caption).foregroundStyle(.tertiary) }
+        case .duration:
+            EmptyView()
         }
     }
 
@@ -708,7 +1212,7 @@ private struct PaletteRow: View {
 }
 
 /// How alike a voice sounds, as a short bar.
-private struct ClosenessBar: View {
+struct ClosenessBar: View {
     let closeness: Double
 
     var body: some View {
@@ -723,12 +1227,14 @@ private struct ClosenessBar: View {
 
 struct UndoLineView: View {
     let text: String
+    /// False for a line that only says what happened, such as "Copied".
+    var canUndo = true
 
     var body: some View {
         HStack {
             Text(text).foregroundStyle(.primary).lineLimit(1)
             Spacer(minLength: 8)
-            Text("Undo ⌘Z").foregroundStyle(.secondary)
+            if canUndo { Text("Undo ⌘Z").foregroundStyle(.secondary) }
         }
         .font(Theme.subheadline)
         .padding(.horizontal, 12)
@@ -742,16 +1248,19 @@ struct UndoLineView: View {
 // MARK: - Preview pieces
 
 /// A voice in full: who, how much, a line to hear, what else they said and where.
-private struct VoiceCard: View {
+struct VoiceCard: View {
     let model: AppModel
     let library: Library
     let voice: SpeakerProfile
     let sample: Library.Line?
+    /// For someone with a name: their latest notes, then recent lines.
+    var isPerson = false
 
     var body: some View {
         let stats = library.people[voice.id]
         let seconds = max(stats?.seconds ?? 0, voice.speechSeconds)
-        let heard = sample?.start ?? voice.lastSeen
+        // The same moment the row shows.
+        let heard = stats?.lastHeard ?? sample?.start ?? voice.lastSeen
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 14) {
                 Avatar(speaker: voice, size: 44, fontSize: voice.name == nil && !voice.isMe ? 15 : 17)
@@ -759,16 +1268,20 @@ private struct VoiceCard: View {
                     Text(voice.displayName)
                         .font(.system(size: 26, design: .serif))
                         .tracking(-0.5)
-                    Text("\(Format.minutes(seconds)) · \(Format.lastTalked(heard)) \(Format.time(heard))")
+                    Text("\(isPerson ? Format.duration(seconds) : Format.minutes(seconds)) · \(Format.day(heard)) \(Format.time(heard))")
                         .font(Theme.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
             if let sample { SampleLine(model: model, line: sample, isDim: false) }
-            let others = model.recentLines(for: voice.id, limit: 2, excluding: sample)
+            let threads = Array(library.threads.filter { !$0.isUnsorted && $0.contains(voice.id) }.prefix(isPerson ? 3 : 2))
+            if isPerson, !threads.isEmpty { HeardList(title: "Latest notes", threads: threads) }
+            let others = model.palette.recentLines(voice.id)
+                .filter { !($0.segmentId == sample?.segmentId && $0.turnIndex == sample?.turnIndex) }
+                .prefix(2)
             if !others.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Also said").font(Theme.captionBold).foregroundStyle(.tertiary)
+                    Text(isPerson ? "Recent lines" : "Also said").font(Theme.captionBold).foregroundStyle(.tertiary)
                     ForEach(others) { line in
                         Text("\"\(line.text)\"")
                             .font(Theme.body)
@@ -778,14 +1291,13 @@ private struct VoiceCard: View {
                     }
                 }
             }
-            let threads = library.threads.filter { !$0.isUnsorted && $0.contains(voice.id) }.prefix(2)
-            if !threads.isEmpty { HeardList(title: "Heard in", threads: Array(threads)) }
+            if !isPerson, !threads.isEmpty { HeardList(title: "Heard in", threads: threads) }
         }
     }
 }
 
 /// One of the two voices in the merge step.
-private struct VoiceBlock: View {
+struct VoiceBlock: View {
     let model: AppModel
     let library: Library
     let voice: SpeakerProfile
@@ -813,7 +1325,7 @@ private struct VoiceBlock: View {
 }
 
 /// A line with its play button, and how far through it is while it plays.
-private struct SampleLine: View {
+struct SampleLine: View {
     let model: AppModel
     let line: Library.Line
     let isDim: Bool
@@ -854,7 +1366,7 @@ private struct SampleLine: View {
     }
 }
 
-private struct HeardList: View {
+struct HeardList: View {
     let title: String
     let threads: [Library.Thread]
 
