@@ -616,11 +616,18 @@
         // MARK: - Devices and power
 
         /// A second microphone: a private device made of the built-in one,
-        /// which comes and goes as plugging one in does.
+        /// which comes and goes as plugging one in does. A Mac with no
+        /// built-in microphone, such as a Mac mini, uses its first input that
+        /// isn't an aggregate, such as BlackHole.
         private static func makeMicrophone(_ name: String) -> (AudioObjectID, String)? {
-            guard let builtIn = InputDevice.all().first(where: { $0.transport == kAudioDeviceTransportTypeBuiltIn }) else {
+            let inputs = InputDevice.all()
+            guard
+                let builtIn = inputs.first(where: { $0.transport == kAudioDeviceTransportTypeBuiltIn })
+                    ?? inputs.first(where: { $0.transport != kAudioDeviceTransportTypeAggregate })
+            else {
                 return nil
             }
+            log("mic-switch: second microphone made from \(builtIn.name)")
             let uid = "dev.moulik.hobola.perf.\(UUID().uuidString)"
             let description: [String: Any] = [
                 kAudioAggregateDeviceNameKey: name,
