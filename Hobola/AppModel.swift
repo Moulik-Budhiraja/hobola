@@ -1307,8 +1307,12 @@ final class AppModel {
         // milliseconds a line, which over every saved line froze the app.
         let unjudged = segments.filter { $0.language == nil && $0.end < settled && suspectLines[$0.id] == nil }
         if !unjudged.isEmpty {
+            let judgeStarted = Date()
             let verdicts = await Task.detached(priority: .utility) { LanguagePass.suspects(unjudged) }.value
             suspectLines.merge(verdicts) { _, new in new }
+            HangWatch.mark(
+                "language pass: judged \(unjudged.count) lines in \(Int(Date().timeIntervalSince(judgeStarted) * 1000)) ms, "
+                    + "\(verdicts.values.filter { $0 }.count) may not be English")
         }
         func isDue(_ segment: TranscriptSegment) -> Bool {
             segment.language == nil && segment.end < settled && suspectLines[segment.id] == true
