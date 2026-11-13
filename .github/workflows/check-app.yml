@@ -1,0 +1,45 @@
+# Builds the Mac app the way a release does, on the same runner and Xcode,
+# and runs its tests, so a pull request that wouldn't release is caught
+# before it is merged and tagged.
+name: Check app
+on:
+  pull_request:
+    paths:
+      - 'Hobola/**'
+      - 'HobolaTests/**'
+      - 'Shared/**'
+      - 'project.yml'
+      - 'scripts/check-app.sh'
+      - '.github/workflows/check-app.yml'
+permissions:
+  contents: read
+concurrency:
+  group: check-app-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: [self-hosted, macos-ephemeral]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Source checks
+        run: scripts/check-app.sh
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: Build for release
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild build -project Hobola.xcodeproj -scheme Hobola -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath .build/check ARCHS=arm64 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= ENABLE_HARDENED_RUNTIME=NO \
+            | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d .build/check/Build/Products/Release/Hobola.app
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test -project Hobola.xcodeproj -scheme Hobola -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .build/check CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            ENABLE_HARDENED_RUNTIME=NO \
+            | grep -E "error:|failed|Executed [0-9]+ tests|TEST (SUCCEEDED|FAILED)" | tee test.log
+          grep -q "TEST SUCCEEDED" test.log
