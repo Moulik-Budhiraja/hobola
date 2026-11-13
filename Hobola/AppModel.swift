@@ -23,6 +23,11 @@ final class AppModel {
         case user
         case sleep
         case screenLocked
+        /// Running on a battery that's below the level chosen in Settings.
+        case battery
+        /// The call going on isn't recorded: the owner stopped it, or it's on
+        /// an app that's never recorded. Nothing is heard until it ends.
+        case callNotRecorded
     }
 
     private(set) var status: Status = .loadingModels(progress: nil) {
@@ -43,8 +48,30 @@ final class AppModel {
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
-    private(set) var pauseReasons: Set<PauseReason> =
-        UserDefaults.standard.bool(forKey: AppModel.userPausedKey) ? [.user] : []
+    private(set) var pauseReasons: Set<PauseReason> = AppModel.savedPause().paused ? [.user] : []
+    /// Stop listening when the battery is low, and how low that is, in percent.
+    var pausesOnLowBattery = UserDefaults.standard.object(forKey: AppModel.lowBatteryPauseKey) as? Bool ?? true {
+        didSet {
+            guard pausesOnLowBattery != oldValue else { return }
+            UserDefaults.standard.set(pausesOnLowBattery, forKey: Self.lowBatteryPauseKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    var lowBatteryThreshold =
+        UserDefaults.standard.object(forKey: AppModel.lowBatteryThresholdKey) as? Int ?? BatteryRule.defaultThreshold
+    {
+        didSet {
+            guard lowBatteryThreshold != oldValue else { return }
+            UserDefaults.standard.set(lowBatteryThreshold, forKey: Self.lowBatteryThresholdKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    /// What the Mac is running on, kept current by `powerMonitor`.
+    var power = PowerState.current()
+    @ObservationIgnored let powerMonitor = PowerMonitor()
+    /// When a pause for a while ends by itself. Nil when paused until resumed.
+    var pauseUntil: Date? = AppModel.savedPause().until
+    @ObservationIgnored var pauseEndTask: Task<Void, Never>?
     private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil; todayCache = nil } }
     /// Topics from the segmenter, oldest first.
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
@@ -89,9 +116,16 @@ final class AppModel {
         didSet {
             guard recordCalls != oldValue else { return }
             UserDefaults.standard.set(recordCalls, forKey: Self.recordCallsKey)
+            skipCallIfNeverRecorded()
             Task { await reconcileCapture() }
         }
     }
+    /// Apps whose calls are never recorded, by `CallApp.id`.
+    var neverRecordApps = UserDefaults.standard.stringArray(forKey: AppModel.neverRecordAppsKey) ?? [] {
+        didSet { if neverRecordApps != oldValue { neverRecordAppsChanged() } }
+    }
+    /// The call that's left unrecorded, if the one going on is.
+    @ObservationIgnored var callSkip = CallSkip()
     private(set) var systemAudioAccess = SystemAudioPermission.status()
     /// Accessibility lets Hobola see a browser's tabs, which is how it tells
     /// a Meet from dictation. Without it, browsers never count as calls.
@@ -99,6 +133,8 @@ final class AppModel {
     /// Transcribes iPhone recordings beside live capture, with the same models and speakers.
     private var recordingTranscriber: Transcriber?
     private var registry: SpeakerRegistry?
+    /// Undo and redo for edits to speakers, in the order they were made.
+    @ObservationIgnored let speakerHistory = SpeakerHistory()
     /// Decides speakers again with the whole conversation. Nil if its model couldn't load.
     private var speakerPass: SpeakerPass?
     private var speakerPassTask: Task<Void, Never>?
@@ -176,6 +212,8 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
         observeInputDevices()
+        schedulePauseEnd()
+        watchPower()
         callMonitor.onEvent = { [weak self] event in self?.callChanged(event) }
         callMonitor.onProcessesChanged = { [weak self] in self?.retargetCall() }
         callMonitor.start()
@@ -497,8 +535,7 @@ final class AppModel {
     }
 
     func togglePause() {
-        setPaused(!isUserPaused, reason: .user)
-        UserDefaults.standard.set(isUserPaused, forKey: Self.userPausedKey)
+        if isUserPaused { resume() } else { pause(for: .untilResumed) }
     }
 
     func openRecordingsFolder() {
@@ -530,7 +567,7 @@ final class AppModel {
                 {
                     arrivals = [person.id]
                 }
-                status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
+                applyDebugSwitches()
                 // HOBOLA_FORGET=<seconds> forgets that much of the test data.
                 if let seconds = ProcessInfo.processInfo.environment["HOBOLA_FORGET"].flatMap(Double.init) {
                     forget(last: seconds)
@@ -767,22 +804,71 @@ final class AppModel {
     /// Hides a voice that isn't a person worth knowing, such as music or a
     /// film, or brings one back. Its lines stay in the transcript with no speaker.
     func setDiscarded(_ id: UUID, _ discarded: Bool) {
-        Task { await registry?.setDiscarded(id, discarded) }
+        editSpeaker(discarded ? "Discard Voice" : "Restore Voice") { $0.setDiscarded(id, discarded) }
     }
 
     /// The speaker marked as the owner.
     var owner: SpeakerProfile? { activeSpeakers.first(where: \.isMe) }
 
     func rename(_ id: UUID, to name: String, contactId: String? = nil) {
-        Task { await registry?.rename(id, to: name, contactId: contactId) }
+        editSpeaker("Rename Speaker") { $0.rename(id, to: name, contactId: contactId) }
     }
 
     func setMe(_ id: UUID, _ isMe: Bool) {
-        Task { await registry?.setMe(id, isMe) }
+        editSpeaker(isMe ? "Mark as Me" : "Unmark as Me") { $0.setMe(id, isMe) }
     }
 
-    func merge(_ sourceId: UUID, into destinationId: UUID) {
-        Task { await registry?.merge(sourceId, into: destinationId) }
+    /// Runs an edit by hand on the speaker list and shows the result straight
+    /// away, without waiting for the registry to report it. Nil when the
+    /// speakers haven't loaded yet.
+    func editSpeakers<T: Sendable>(_ edit: @escaping @Sendable (inout SpeakerBook) -> T) async -> T? {
+        if let registry {
+            let (result, profiles) = await registry.edit(edit)
+            speakers = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return result
+        }
+        #if DEBUG
+            if DebugRun.isOffline {
+                // An offline run has no registry: the edit is made to the
+                // speakers on screen and nothing is saved.
+                var book = SpeakerBook(profiles: speakers, nextNumber: (speakers.values.compactMap(\.number).max() ?? 0) + 1)
+                let result = edit(&book)
+                speakers = book.profiles
+                return result
+            }
+        #endif
+        return nil
+    }
+
+    /// Saves new speaker turns for these lines and shows them.
+    func setTurns(_ updates: [UUID: [SpeakerTurn]]) async {
+        guard !updates.isEmpty else { return }
+        var saved = updates
+        #if DEBUG
+            let saves = !DebugRun.isOffline
+        #else
+            let saves = true
+        #endif
+        if saves {
+            let days = Dictionary(grouping: segments.filter { updates[$0.id] != nil }) {
+                Calendar.current.startOfDay(for: $0.start)
+            }
+            for (day, lines) in days {
+                do {
+                    try await store.updateTurns(
+                        Dictionary(lines.map { ($0.id, updates[$0.id] ?? []) }, uniquingKeysWith: { first, _ in first }), on: day)
+                } catch {
+                    print("Failed to save speaker change: \(error)")
+                    for line in lines { saved[line.id] = nil }
+                }
+            }
+        }
+        // One change to the list, so what's built from it is rebuilt once.
+        var changed = segments
+        for index in changed.indices {
+            if let turns = saved[changed[index].id] { changed[index].turns = turns }
+        }
+        segments = changed
     }
 
     /// Links a voice to a notes server account, or unlinks it with nil.
@@ -1001,7 +1087,7 @@ final class AppModel {
     /// recording transcribed after its conversation was already labelled.
     /// False when a conversation couldn't be labelled.
     @discardableResult
-    private func relabelSpeakers(from start: Date, to end: Date) async -> Bool {
+    func relabelSpeakers(from start: Date, to end: Date) async -> Bool {
         guard let speakerPass else { return false }
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
         isSpeakerPassRunning = true
@@ -1078,7 +1164,7 @@ final class AppModel {
     /// how much each speaker says. Lines given a speaker by hand keep their
     /// turns. Returns how many lines changed.
     @discardableResult
-    private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
+    func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
         let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
         var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
         var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
@@ -1137,10 +1223,8 @@ final class AppModel {
     /// Gives one transcript line to another speaker, or to a new speaker when
     /// `speakerId` is nil. The line's audio also teaches the registry that voice.
     func assign(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) {
-        Task {
-            guard let registry,
-                let segment = segments.first(where: { $0.id == segmentId })
-            else { return }
+        speakerHistory.perform { [self] in
+            guard let segment = segments.first(where: { $0.id == segmentId }) else { return }
             var turns = segment.turns ?? [
                 SpeakerTurn(
                     speakerId: nil, start: 0, end: segment.end.timeIntervalSince(segment.start),
@@ -1151,34 +1235,39 @@ final class AppModel {
             let seconds = turn.end - turn.start
             let sourceId = speaker(for: turn.speakerId)?.id
 
-            var embedding: [Float]?
-            if let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
-                embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
+            var voice: [Float]?
+            if let registry, let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
+                voice = await registry.embedding(for: Self.clip(of: turn, in: samples))
             }
+            let embedding = voice
 
             let destinationId: UUID
+            let change: SpeakerChange?
             if let speakerId {
-                destinationId = speakerId
-                await registry.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+                guard
+                    let made = await editSpeakers({
+                        $0.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+                    })
+                else { return }
+                (destinationId, change) = (speakerId, made)
             } else {
-                destinationId = await registry.createSpeaker(
-                    embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+                guard
+                    let made = await editSpeakers({
+                        $0.createSpeaker(embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+                    })
+                else { return }
+                (destinationId, change) = made
             }
 
-            turns[turnIndex] = SpeakerTurn(
+            let assigned = SpeakerTurn(
                 speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text, isManual: true)
-            do {
-                try await store.updateTurns([segmentId: turns], on: segment.start)
-            } catch {
-                print("Failed to save speaker change: \(error)")
-            }
-            if let index = segments.firstIndex(where: { $0.id == segmentId }) {
-                segments[index].turns = turns
-            }
+            turns[turnIndex] = assigned
+            await setTurns([segmentId: turns])
+            recordAssignment(segmentId: segmentId, turnIndex: turnIndex, from: turn, to: assigned, change: change)
         }
     }
 
-    private func setPaused(_ paused: Bool, reason: PauseReason) {
+    func setPaused(_ paused: Bool, reason: PauseReason) {
         if paused {
             pauseReasons.insert(reason)
         } else {
@@ -1298,6 +1387,9 @@ final class AppModel {
     /// awaits the capture task, so calls that arrive meanwhile only set a flag
     /// and the running call loops until nothing has changed.
     private func reconcileCapture() async {
+        #if DEBUG
+            if DebugRun.isOffline { return showOfflineStatus() }
+        #endif
         needsReconcile = true
         guard transcriber != nil, !isReconciling else { return }
         isReconciling = true
@@ -1404,6 +1496,7 @@ final class AppModel {
     // MARK: - Calls
 
     private func callChanged(_ event: CallDetection.Event) {
+        followCallSkip(event)
         switch event {
         case .started(let call):
             print("Call started: \(call.apps.map(\.name).joined(separator: ", "))")
@@ -1512,7 +1605,9 @@ final class AppModel {
         partialText = nil
         // The call is still going, so it keeps its record whether recording
         // is paused or has already been resumed while the last lines saved.
-        if let call = detectedCall, recordCalls {
+        // A call the owner stopped recording is finished now instead: no
+        // more of it will be recorded.
+        if let call = detectedCall, recordCalls, !isSkippingCall {
             record.endedAt = nil
             pausedCall = (record, call.startedAt)
             do {
@@ -1671,6 +1766,37 @@ final class AppModel {
     }
 
     #if DEBUG
+        /// An offline run captures nothing, so its status only follows what
+        /// would pause it.
+        private func showOfflineStatus() {
+            let call = recordCalls ? detectedCall.map { Status.onCall(callMonitor.label(for: $0)) } : nil
+            status = pauseReasons.isEmpty ? call ?? .listening : .paused
+        }
+
+        /// Puts an offline run in the state its switches ask for (see `DebugRun`).
+        private func applyDebugSwitches() {
+            let environment = ProcessInfo.processInfo.environment
+            switch environment["HOBOLA_PAUSED"] {
+            case nil, "0": break
+            case "30m": pause(for: .halfHour)
+            case "1h": pause(for: .hour)
+            case "tomorrow": pause(for: .untilTomorrow)
+            case "locked": pauseReasons.insert(.screenLocked)
+            case "asleep": pauseReasons.insert(.sleep)
+            default: pause(for: .untilResumed)
+            }
+            // HOBOLA_CALL=Zoom pretends a call on that app is being recorded.
+            if let name = environment["HOBOLA_CALL"],
+                let app = CallApp.catalog.first(where: { $0.name == name || $0.id == name.lowercased() })
+            {
+                let call = CallDetection.Call(startedAt: Date().addingTimeInterval(-12 * 60), apps: [app], activeApps: [app])
+                detectedCall = call
+                followCallSkip(.started(call))
+                if environment["HOBOLA_CALL_STOPPED"] == "1" { stopRecordingCall() }
+            }
+            showOfflineStatus()
+        }
+
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the
         /// way live capture changes the model, without saving anything.
         private func feedTestSpeech() {

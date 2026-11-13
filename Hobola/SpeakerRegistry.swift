@@ -106,7 +106,7 @@ actor SpeakerRegistry {
     private static let roughLifetime: TimeInterval = 24 * 3600
     /// Below this distance (and with enough speech) the match also refines the centroid.
     private static let updateThreshold: Float = 0.3
-    private static let minUpdateSeconds: Double = 2
+    private static let minUpdateSeconds = SpeakerBook.minUpdateSeconds
     /// Sortformer voices with less speech than this in an utterance are
     /// usually a blip inside someone else's speech, so they are ignored.
     private static let minVoiceSeconds: Double = 0.4
@@ -116,8 +116,6 @@ actor SpeakerRegistry {
     private static let maxEmbeddingWindows = 6
     /// The embedding model takes at most a 10 s window.
     private static let maxEmbeddingSamples = 10 * VadManager.sampleRate
-    /// A provisional speaker gets a number after this much total speech.
-    private static let promotionSeconds: Double = 30
     /// Provisional speakers not heard for this long are deleted.
     private static let provisionalLifetime: TimeInterval = 14 * 24 * 3600
 
@@ -466,11 +464,7 @@ actor SpeakerRegistry {
     }
 
     private func promoteIfReady(_ id: UUID) {
-        guard let profile = profiles[id], profile.isProvisional, !profile.discarded,
-            profile.speechSeconds >= Self.promotionSeconds || profile.name != nil || profile.isMe
-        else { return }
-        profiles[id]?.number = nextNumber
-        nextNumber += 1
+        withBook { $0.promoteIfReady(id) }
     }
 
     // MARK: - Editing
@@ -483,43 +477,28 @@ actor SpeakerRegistry {
         return normalized(embedding)
     }
 
-    /// Moves a line's speech from one speaker to another after the user
-    /// reassigns it. The user has confirmed the voice, so the embedding updates
-    /// the target's centroid whatever its distance.
-    func reassign(embedding: [Float]?, seconds: Double, from sourceId: UUID?, to destinationId: UUID) {
-        guard sourceId != destinationId, profiles[destinationId] != nil else { return }
-        if let sourceId, let source = profiles[sourceId] {
-            profiles[sourceId]?.speechSeconds = max(source.speechSeconds - seconds, 0)
-        }
-        if let embedding, seconds >= Self.minUpdateSeconds {
-            addEmbedding(embedding, seconds: seconds, to: destinationId)
-        }
-        profiles[destinationId]?.speechSeconds += seconds
-        promoteIfReady(destinationId)
+    /// Runs an edit by hand on the speaker list (see `SpeakerBook`), saves
+    /// it, and returns what the edit gave back with the speakers as they are now.
+    func edit<T: Sendable>(_ body: @Sendable (inout SpeakerBook) -> T) -> (T, [SpeakerProfile]) {
+        let result = withBook(body)
         save()
+        return (result, Array(profiles.values))
     }
 
-    /// Creates a numbered speaker for a line the user says is someone new.
-    func createSpeaker(embedding: [Float]?, seconds: Double, from sourceId: UUID?, at date: Date) -> UUID {
-        let profile = SpeakerProfile(
-            id: UUID(), number: nextNumber, name: nil, isMe: false, centroid: embedding ?? [],
-            speechSeconds: 0, firstSeen: date, lastSeen: date, mergedInto: nil)
-        nextNumber += 1
-        profiles[profile.id] = profile
-        reassign(embedding: nil, seconds: seconds, from: sourceId, to: profile.id)
-        return profile.id
+    /// The speakers handed over as a `SpeakerBook`, then taken back. They are
+    /// moved rather than copied, so the edit changes the only copy.
+    private func withBook<T>(_ body: (inout SpeakerBook) -> T) -> T {
+        var book = SpeakerBook(profiles: profiles, nextNumber: nextNumber)
+        profiles = [:]
+        defer {
+            profiles = book.profiles
+            nextNumber = book.nextNumber
+        }
+        return body(&book)
     }
 
     private func addEmbedding(_ embedding: [Float], seconds: Double, to id: UUID) {
-        guard let profile = profiles[id] else { return }
-        profiles[id]?.voiceSeconds = profile.heardSeconds + seconds
-        if profile.centroid.isEmpty {
-            profiles[id]?.centroid = embedding
-            return
-        }
-        let weight = Float(min(profile.speechSeconds, 300))
-        profiles[id]?.centroid = normalized(
-            zip(profile.centroid, embedding).map { $0 * weight + $1 * Float(seconds) })
+        withBook { $0.addEmbedding(embedding, seconds: seconds, to: id) }
     }
 
     /// The speaker marked as the owner, made now if there isn't one, for the
@@ -539,73 +518,14 @@ actor SpeakerRegistry {
         return profile.id
     }
 
-    /// A name typed by hand drops the contact the old name came from.
-    func rename(_ id: UUID, to name: String, contactId: String? = nil) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        profiles[id]?.name = trimmed.isEmpty ? nil : trimmed
-        profiles[id]?.contactId = trimmed.isEmpty ? nil : contactId
-        promoteIfReady(id)
-        save()
-    }
-
-    func setMe(_ id: UUID, _ isMe: Bool) {
-        if isMe {
-            for key in profiles.keys { profiles[key]?.isMe = false }
-        }
-        profiles[id]?.isMe = isMe
-        promoteIfReady(id)
-        save()
-    }
-
-    /// Hides a voice that isn't someone worth knowing, or brings it back.
-    func setDiscarded(_ id: UUID, _ discarded: Bool) {
-        profiles[id]?.isDiscarded = discarded ? true : nil
-        if discarded { profiles[id]?.isMe = false }
-        promoteIfReady(id)
-        save()
-    }
-
     func linkMember(_ id: UUID, to memberId: String?) {
         profiles[id]?.memberId = memberId
         save()
     }
 
-    /// Folds `sourceId` into `destinationId`. The source stays as a redirect so
-    /// transcript lines that point at it show the destination speaker.
-    func merge(_ sourceId: UUID, into destinationId: UUID) {
-        guard sourceId != destinationId,
-            let source = profiles[sourceId], var destination = profiles[destinationId]
-        else { return }
-
-        let sourceWeight = Float(source.speechSeconds)
-        let destinationWeight = Float(destination.speechSeconds)
-        if destination.centroid.isEmpty {
-            destination.centroid = source.centroid
-        } else if !source.centroid.isEmpty {
-            destination.centroid = normalized(
-                zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
-        }
-        if !source.centroid.isEmpty { destination.voiceSeconds = destination.heardSeconds + source.heardSeconds }
-        destination.speechSeconds += source.speechSeconds
-        destination.firstSeen = min(destination.firstSeen, source.firstSeen)
-        destination.lastSeen = max(destination.lastSeen, source.lastSeen)
-        // The contact goes with the name it was picked for.
-        if destination.name == nil { destination.contactId = source.contactId }
-        destination.name = destination.name ?? source.name
-        destination.isMe = destination.isMe || source.isMe
-        destination.memberId = destination.memberId ?? source.memberId
-        profiles[destinationId] = destination
-
-        // Anything already redirected to the source now goes to the destination.
-        for (key, profile) in profiles where profile.mergedInto == sourceId {
-            profiles[key]?.mergedInto = destinationId
-        }
-        profiles[sourceId]?.mergedInto = destinationId
-        profiles[sourceId]?.centroid = []
-        profiles[sourceId]?.isMe = false
-
-        promoteIfReady(destinationId)
-        save()
+    /// Folds an unused speaker into the one its voice matches, after a Recheck.
+    private func merge(_ sourceId: UUID, into destinationId: UUID) {
+        withBook { _ = $0.merge(sourceId, into: destinationId) }
     }
 
     // MARK: - Persistence
@@ -638,8 +558,6 @@ actor SpeakerRegistry {
     }
 
     private func normalized(_ vector: [Float]) -> [Float] {
-        let norm = sqrt(vector.reduce(0) { $0 + $1 * $1 })
-        guard norm > 0 else { return vector }
-        return vector.map { $0 / norm }
+        SpeakerBook.normalized(vector)
     }
 }

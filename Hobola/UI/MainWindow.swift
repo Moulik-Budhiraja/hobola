@@ -9,6 +9,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var navigation: Navigation?
+    private var undoManager: UndoManager?
 
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
@@ -58,6 +59,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
 
+        undoManager = model.speakerHistory.manager
         let navigation = Navigation()
         self.navigation = navigation
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
@@ -66,6 +68,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         return window
+    }
+
+    /// Edit › Undo and Redo in this window work on edits to speakers. A text
+    /// field being typed in keeps its own undo here until it's done, so ⌘Z
+    /// there still undoes typing.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        undoManager
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -598,11 +607,15 @@ private struct Sidebar: View {
     }
 
     private var status: some View {
+        // Why it's paused goes where today's total is, as the menu bar's second
+        // line. So does the way to stop recording a call, and a status too
+        // long to share the row has it to itself.
+        let paused = model.status == .paused ? model.pausedStatus : nil
         let (text, isLive): (String, Bool) =
             switch model.status {
             case .listening, .hearingSpeech: ("Listening", true)
             case .onCall(let title): ("Recording \(title) call", true)
-            case .paused: ("Paused", false)
+            case .paused: (paused?.title ?? "Paused", false)
             case .loadingModels: ("Loading models", false)
             case .needsMicrophoneAccess: ("No microphone access", false)
             case .failed: ("Couldn't start", false)
@@ -614,8 +627,15 @@ private struct Sidebar: View {
                 .frame(width: 18)
             Text(text)
                 .font(Theme.body)
+                .lineLimit(1)
             Spacer()
-            if library.todaySeconds > 0 {
+            if model.canStopRecordingCall {
+                CallStopMenu(model: model)
+            } else if let detail = paused?.detail {
+                Text(detail)
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            } else if library.todaySeconds > 0, paused.map({ $0.title == "Paused" }) ?? true {
                 Text("\(Format.duration(library.todaySeconds)) today")
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)
