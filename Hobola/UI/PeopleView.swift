@@ -29,7 +29,8 @@ struct PeopleContent: View {
                         alignment: .leading, spacing: 16
                     ) {
                         ForEach(unnamed) { speaker in
-                            UnnamedCard(model: model, speaker: speaker, stats: stats(speaker))
+                            UnnamedCard(
+                                model: model, speaker: speaker, stats: stats(speaker), sample: library.samples[speaker.id])
                         }
                     }
                 }
@@ -103,6 +104,8 @@ private struct UnnamedCard: View {
     let model: AppModel
     let speaker: SpeakerProfile
     let stats: Library.PersonStats
+    /// A line to hear them by when they have no quote.
+    let sample: Library.Line?
 
     @State private var isNaming = false
     @Environment(Navigation.self) private var navigation
@@ -126,7 +129,7 @@ private struct UnnamedCard: View {
             }
             .buttonStyle(.plain)
 
-            if let quote = stats.quote {
+            if let quote = stats.quote ?? sample {
                 HStack(alignment: .top, spacing: 8) {
                     PlayButton { model.play(quote.segmentId, turnIndex: quote.turnIndex) }
                     Text("\"\(quote.text)\"")
@@ -241,11 +244,13 @@ struct PersonView: View {
                 Spacer(minLength: 16)
                 HStack(spacing: 8) {
                     Button {
-                        if let quote = stats.quote { model.play(quote.segmentId, turnIndex: quote.turnIndex) }
+                        if let quote = stats.quote ?? library.samples[speaker.id] {
+                            model.play(quote.segmentId, turnIndex: quote.turnIndex)
+                        }
                     } label: {
                         Label("Voice", systemImage: "play.fill")
                     }
-                    .disabled(stats.quote == nil)
+                    .disabled(stats.quote == nil && library.samples[speaker.id] == nil)
                     Button("Rename") { isRenaming = true }
                         .popover(isPresented: $isRenaming, arrowEdge: .bottom) {
                             SpeakerEditor(speaker: speaker, model: model)
