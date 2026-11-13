@@ -75,7 +75,11 @@ final class Library {
 
     init(account: Account) {
         self.account = account
-        guard let store = store() else { return }
+        guard let store = store() else {
+            // Signed out while the app wasn't on screen to clear it.
+            Offline.removeAll()
+            return
+        }
         if let saved = store.account() {
             me = saved.me
             myCount = saved.myCount

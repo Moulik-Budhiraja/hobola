@@ -87,10 +87,16 @@ final class Offline: Sendable {
         Self.queue.async { try? FileManager.default.removeItem(at: url) }
     }
 
-    /// Deletes all but the notes opened most recently.
+    /// Deletes what an earlier sign-in left behind, and all but the notes
+    /// opened most recently.
     func trim() {
+        let mine = self.folder.lastPathComponent
         let folder = notesFolder
         Self.queue.async {
+            let accounts = (try? FileManager.default.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil)) ?? []
+            for account in accounts where account.lastPathComponent != mine {
+                try? FileManager.default.removeItem(at: account)
+            }
             let keys: [URLResourceKey] = [.contentModificationDateKey]
             guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys),
                 files.count > Self.notesKept
