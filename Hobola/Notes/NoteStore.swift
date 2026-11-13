@@ -20,16 +20,17 @@ actor NoteStore {
         var notes: [Note] = []
     }
 
-    private(set) var data: Stored
+    /// Read on first use, on the store's own executor rather than whichever
+    /// thread made the store: stores are made on the main thread at launch.
+    private(set) lazy var data: Stored = Self.read()
 
-    init() {
-        if let raw = try? Data(contentsOf: Self.fileURL),
-            let stored = try? TopicStore.decoder.decode(Stored.self, from: raw)
-        {
-            data = stored
-        } else {
-            data = Stored()
-        }
+    init() {}
+
+    /// What's saved, read straight from disk, for background threads.
+    nonisolated static func read() -> Stored {
+        guard let raw = try? Data(contentsOf: fileURL), let stored = try? TopicStore.decoder.decode(Stored.self, from: raw)
+        else { return Stored() }
+        return stored
     }
 
     /// Reloads from disk, for readers that run beside the writer.

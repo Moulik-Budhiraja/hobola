@@ -35,6 +35,13 @@ enum HangWatch {
         watcher?.writeSummary()
     }
 
+    /// Marks how long a piece of main-thread work took, when it took 10 ms or more.
+    static func markIfSlow(_ name: String, since start: UInt64) {
+        guard isOn else { return }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        if ms >= 10 { mark("\(name) \(Int(ms)) ms") }
+    }
+
     /// Marks a moment in the log, such as a scenario starting.
     static func mark(_ text: String) {
         watcher?.write("MARK\t\(String(format: "%.3f", Date().timeIntervalSince1970))\t\(text)\n")
@@ -117,9 +124,18 @@ enum HangWatch {
                 let answered = DispatchSemaphore(value: 0)
                 DispatchQueue.main.async { answered.signal() }
                 sampleCount = 0
+                // A main thread that never comes back, such as a deadlock,
+                // is reported while it lasts, every 10 seconds.
+                var nextOngoing = 10_000.0
                 while answered.wait(timeout: .now() + .milliseconds(5)) == .timedOut {
                     let waited = Double(DispatchTime.now().uptimeNanoseconds - sent) / 1_000_000
                     if waited >= 15 { sample() }
+                    if waited >= nextOngoing {
+                        write(
+                            "STALL-ONGOING\t\(Int(waited))\t\(label)\t\(String(format: "%.3f", Date().timeIntervalSince1970))\t\(sampleCount) samples\n"
+                                + report() + "\n")
+                        nextOngoing += 10_000
+                    }
                 }
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - sent) / 1_000_000
                 // A stall that started under one label and ended under another

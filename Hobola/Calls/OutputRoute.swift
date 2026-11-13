@@ -30,6 +30,11 @@ enum OutputRoute: String, Codable, Sendable {
 }
 
 extension OutputRoute {
+    /// `current()`, read off the main thread.
+    static func read() async -> OutputRoute {
+        await Task.detached { current() }.value
+    }
+
     /// Where the system's default output plays now.
     static func current() -> OutputRoute {
         var address = AudioObjectPropertyAddress(

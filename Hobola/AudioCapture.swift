@@ -11,19 +11,38 @@ import CoreAudio
 /// input and output, whatever microphone it was given, and sets the AirPods'
 /// format. That records from the AirPods and switches them into call mode,
 /// so everything playing through them sounds terrible.
-final class AudioCapture {
+///
+/// Sendable because its state is split between two owners and never shared:
+/// the audio unit and what reads from it belong to `queue`, and everything
+/// else belongs to the main thread, which is where `start` and `stop` run and
+/// where the listeners hand their news.
+final class AudioCapture: @unchecked Sendable {
     static let sampleRate: Double = 16_000
 
     private let chunkSize: Int
+
+    /// Setting up, starting and stopping the audio unit can take more than a
+    /// second, waiting on the audio server and the microphone, so it happens
+    /// here instead of on the main thread. The queue is serial, so starts and
+    /// stops run in the order they were asked for, and a stop asked for while
+    /// a start is still running stops what that start made.
+    private let queue = DispatchQueue(label: "dev.moulik.hobola.capture.unit", qos: .userInitiated)
+    /// Only touched on `queue`.
     private var unit: AudioUnit?
     private var reader: Unmanaged<Reader>?
+    #if DEBUG
+        private var feed: DebugAudioFeed?
+    #endif
+
+    /// The rest is only touched on the main thread, where the device's
+    /// listeners run.
     private var device = AudioDeviceID(kAudioObjectUnknown)
     private var deviceRate: Double = 0
     private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var reportedChange = false
-    #if DEBUG
-        private var feed: DebugAudioFeed?
-    #endif
+    /// Goes up with every start and stop. A start that finishes after a
+    /// later stop leaves the device unwatched, since it's no longer recorded.
+    private var generation = 0
 
     /// Called on the main queue when the microphone disconnects or changes
     /// sample rate, such as when a call app switches AirPods into call mode.
@@ -34,17 +53,12 @@ final class AudioCapture {
         self.chunkSize = chunkSize
     }
 
-    func start(device: AudioDeviceID?) throws -> AsyncStream<[Float]> {
+    @MainActor
+    func start(device: AudioDeviceID?) async throws -> AsyncStream<[Float]> {
         stop()
         guard let device else { throw CaptureError.noInputDevice }
-
-        var description = AudioComponentDescription(
-            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
-            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-        var instance: AudioUnit?
-        guard let component = AudioComponentFindNext(nil, &description),
-            AudioComponentInstanceNew(component, &instance) == noErr, let unit = instance
-        else { throw CaptureError.failed("no audio unit") }
+        generation += 1
+        let started = generation
 
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
         var readerContinuation = continuation
@@ -57,12 +71,52 @@ final class AudioCapture {
                 feed = DebugAudioFeed(samples: samples, chunkSize: chunkSize, continuation: continuation)
             }
         #endif
+        let chunkSize = chunkSize
+        let rate: Double = try await withCheckedThrowingContinuation { done in
+            queue.async { [self] in
+                do {
+                    let (unit, reader) = try Self.open(
+                        device: device, chunkSize: chunkSize, continuation: readerContinuation)
+                    self.unit = unit
+                    self.reader = reader
+                    #if DEBUG
+                        self.feed = feed
+                        feed?.start()
+                    #endif
+                    done.resume(returning: Self.nominalRate(device))
+                } catch {
+                    continuation.finish()
+                    done.resume(throwing: error)
+                }
+            }
+        }
+        // Stopped while starting: the stop runs after this start on the queue
+        // and ends the stream, so there's nothing to watch.
+        guard generation == started else { return stream }
+        self.device = device
+        deviceRate = rate
+        reportedChange = false
+        watch(device)
+        return stream
+    }
+
+    /// Makes, sets up and starts an input unit on `device`.
+    private static func open(
+        device: AudioDeviceID, chunkSize: Int, continuation: AsyncStream<[Float]>.Continuation
+    ) throws -> (AudioUnit, Unmanaged<Reader>) {
+        var description = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        var instance: AudioUnit?
+        guard let component = AudioComponentFindNext(nil, &description),
+            AudioComponentInstanceNew(component, &instance) == noErr, let unit = instance
+        else { throw CaptureError.failed("no audio unit") }
+
         let reader: Unmanaged<Reader>
         do {
-            reader = try Self.configure(unit, device: device, chunkSize: chunkSize, continuation: readerContinuation)
+            reader = try configure(unit, device: device, chunkSize: chunkSize, continuation: continuation)
         } catch {
             AudioComponentInstanceDispose(unit)
-            continuation.finish()
             throw error
         }
         do {
@@ -73,21 +127,9 @@ final class AudioCapture {
             AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)
             reader.release()
-            continuation.finish()
             throw error
         }
-
-        self.unit = unit
-        self.reader = reader
-        #if DEBUG
-            self.feed = feed
-            feed?.start()
-        #endif
-        self.device = device
-        deviceRate = Self.nominalRate(device)
-        reportedChange = false
-        watch(device)
-        return stream
+        return (unit, reader)
     }
 
     private static func configure(
@@ -155,44 +197,76 @@ final class AudioCapture {
         return reader
     }
 
+    /// Stops capture. The stream ends once the unit has stopped, which
+    /// happens on `queue` after any start still running there.
+    @MainActor
     func stop() {
+        generation += 1
         for (address, block) in listeners {
             var address = address
-            AudioObjectRemovePropertyListenerBlock(device, &address, .main, block)
+            AudioObjectRemovePropertyListenerBlock(device, &address, Self.listenerQueue, block)
         }
         listeners = []
-        if let unit {
-            // Once disposed, the unit makes no more callbacks, so the reader can go.
-            AudioOutputUnitStop(unit)
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+        device = AudioDeviceID(kAudioObjectUnknown)
+        queue.async { [self] in
+            if let unit {
+                // Once disposed, the unit makes no more callbacks, so the reader can go.
+                AudioOutputUnitStop(unit)
+                AudioUnitUninitialize(unit)
+                AudioComponentInstanceDispose(unit)
+            }
+            unit = nil
+            reader?.takeUnretainedValue().resampler.finish()
+            reader?.release()
+            reader = nil
+            #if DEBUG
+                feed?.stop()
+                feed = nil
+            #endif
         }
-        unit = nil
-        reader?.takeUnretainedValue().resampler.finish()
-        reader?.release()
-        reader = nil
-        #if DEBUG
-            feed?.stop()
-            feed = nil
-        #endif
     }
+
+    /// Where Core Audio tells capture about its microphone. Never the main
+    /// queue: Core Audio delivers a listener by waiting for its queue, and a
+    /// microphone that disappeared while the main thread was stopping a unit
+    /// on it, which waits for that same delivery to finish, froze the app for
+    /// good. Listeners here only queue a read and return, without calling
+    /// Core Audio or waiting on anything, so a delivery always finishes and
+    /// removing a listener never waits long.
+    private static let listenerQueue = DispatchQueue(label: "dev.moulik.hobola.capture.listeners", qos: .userInitiated)
+    /// Reads the device after a listener fires, then hands over to the main thread.
+    private static let readQueue = DispatchQueue(label: "dev.moulik.hobola.capture.reads", qos: .userInitiated)
 
     /// Reports the microphone disconnecting or changing sample rate. These
     /// also fire for changes that leave it the same, so it's checked first.
+    @MainActor
     private func watch(_ device: AudioDeviceID) {
+        // A read queued for an earlier start, even one on the same device,
+        // is dropped once a stop or another start bumps the generation.
+        let watching = generation
+        let check: @Sendable () -> Void = { [weak self] in
+            Self.readQueue.async {
+                let alive = Self.isAlive(device)
+                let rate = Self.nominalRate(device)
+                DispatchQueue.main.async {
+                    guard let self, self.generation == watching, !self.reportedChange else { return }
+                    guard !alive || rate != self.deviceRate else { return }
+                    self.reportedChange = true
+                    self.onConfigurationChange?()
+                }
+            }
+        }
         for selector in [kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate] {
             var address = AudioObjectPropertyAddress(
                 mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                guard let self, self.device == device, !self.reportedChange else { return }
-                guard !Self.isAlive(device) || Self.nominalRate(device) != self.deviceRate else { return }
-                self.reportedChange = true
-                self.onConfigurationChange?()
-            }
-            if AudioObjectAddPropertyListenerBlock(device, &address, .main, block) == noErr {
+            let block: AudioObjectPropertyListenerBlock = { _, _ in check() }
+            if AudioObjectAddPropertyListenerBlock(device, &address, Self.listenerQueue, block) == noErr {
                 listeners.append((address, block))
             }
         }
+        // The microphone may have gone or changed between the unit starting
+        // and these listeners going in, which no listener would report.
+        check()
     }
 
     private static func isAlive(_ device: AudioDeviceID) -> Bool {

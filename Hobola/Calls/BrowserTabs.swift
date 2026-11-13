@@ -26,7 +26,12 @@ enum BrowserTabs {
     private static let debug = ProcessInfo.processInfo.environment["HOBOLA_DEBUG_TABS"] != nil
 
     /// Every tab in every window of the app with this process ID.
+    ///
+    /// Each attribute is a round trip to the browser, which waits up to half
+    /// a second when it's busy, and a window has many. Never call this on
+    /// the main thread.
     static func tabs(pid: pid_t) -> [MeetingPages.Tab] {
+        assert(!Thread.isMainThread, "Browser tabs are read off the main thread")
         guard isTrusted else { return [] }
         let started = Date()
         let app = AXUIElementCreateApplication(pid)

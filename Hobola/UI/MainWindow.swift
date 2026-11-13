@@ -415,7 +415,8 @@ struct MainView: View {
                 try? await Task.sleep(for: .seconds(2))
                 let threads = model.library.threads
                 let started = Date()
-                let stamps = SyncStamp(model: model, publishedIds: [:], ownerMemberId: nil)
+                let stamps = SyncStamp(
+                    source: SyncSource(model: model, library: model.library, publishedIds: [:], ownerMemberId: nil))
                 for thread in threads { _ = stamps.stamp(thread) }
                 DebugRun.log("sync stamps: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
                 let longest = threads.max { $0.lines.count < $1.lines.count }

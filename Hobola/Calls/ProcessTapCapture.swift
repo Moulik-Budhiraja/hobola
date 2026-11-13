@@ -16,19 +16,37 @@ import os
 ///
 /// Needs the "System Audio Recording Only" permission. Without it the tap
 /// still runs but only delivers silence.
-final class ProcessTapCapture {
+///
+/// Making, moving and removing the tap and its device wait on the audio
+/// server, sometimes for seconds when it's busy, so `start`, `retarget` and
+/// `stop` only queue that work on `control` and return. The queue is serial,
+/// so the work happens in the order it was asked for: a start, its retargets
+/// and its stop take effect in that order, and a stop always ends the stream
+/// of the start before it.
+final class ProcessTapCapture: @unchecked Sendable {
     private let chunkSize: Int
+    private let control = DispatchQueue(label: "dev.moulik.hobola.tap.control", qos: .userInitiated)
+    /// Where the tap's audio arrives. Core Audio hands over each buffer by
+    /// waiting for this queue, and stopping the device waits for the buffer
+    /// in progress, so the work on `control` can't run here: it would wait
+    /// on itself. Nothing on this queue waits on another.
+    private let queue = DispatchQueue(label: "dev.moulik.hobola.tap", qos: .userInitiated)
+
+    // Only touched on `control`.
     private var resampler: ChunkResampler?
     private var continuation: AsyncStream<[Float]>.Continuation?
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var ioProc: AudioDeviceIOProcID?
-    private(set) var targets: [AudioObjectID] = []
-    private let queue = DispatchQueue(label: "dev.moulik.hobola.tap", qos: .userInitiated)
+    private var targets: [AudioObjectID] = []
     /// The live tap's description, which can take new processes in place.
     private var description: CATapDescription?
+    private var clockStart = Date()
+
     /// Whether anything louder than silence came through, for telling a
-    /// missing permission apart from a quiet call afterwards. Set on the tap's queue.
+    /// missing permission apart from a quiet call afterwards. Set on the
+    /// tap's queue and read from anywhere. Once the stream has ended the
+    /// tap is gone, so it won't change again.
     private let sound = OSAllocatedUnfairLock(initialState: false)
     var heardSound: Bool { sound.withLock { $0 } }
 
@@ -38,19 +56,29 @@ final class ProcessTapCapture {
 
     /// Starts the stream, tapping `processes` if there are any yet.
     func start(processes: [AudioObjectID], clockStart: Date) -> AsyncStream<[Float]> {
-        stop()
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
-        self.continuation = continuation
-        self.clockStart = clockStart
-        sound.withLock { $0 = false }
-        retarget(processes)
+        control.async { [self] in
+            stopTap()
+            self.continuation = continuation
+            self.clockStart = clockStart
+            // After the stop, so a tap from before can't set it again.
+            sound.withLock { $0 = false }
+            moveTap(processes)
+        }
         return stream
     }
 
-    private var clockStart = Date()
-
     /// Moves the tap onto these processes. Does nothing if they're the same.
     func retarget(_ processes: [AudioObjectID]) {
+        control.async { [self] in moveTap(processes) }
+    }
+
+    /// Stops tapping. The stream ends after any audio already captured.
+    func stop() {
+        control.async { [self] in stopTap() }
+    }
+
+    private func moveTap(_ processes: [AudioObjectID]) {
         let sorted = processes.sorted()
         guard sorted != targets || (tap == kAudioObjectUnknown && !sorted.isEmpty) else { return }
         // Browsers start and stop audio processes all the time, so a running
@@ -81,7 +109,9 @@ final class ProcessTapCapture {
         }
     }
 
-    func stop() {
+    private func stopTap() {
+        // The device stops before the stream is told to end, so no buffer
+        // arrives after the end, and `heardSound` is final once it has ended.
         teardownTap()
         targets = []
         resampler?.finish()
@@ -91,6 +121,13 @@ final class ProcessTapCapture {
     }
 
     private func createTap(_ processes: [AudioObjectID], continuation: AsyncStream<[Float]>.Continuation) throws {
+        #if DEBUG
+            // A test run never asks for anything on the owner's screen, and
+            // making a tap without the permission asks for it.
+            if DebugRun.usesTestData && SystemAudioPermission.status() != .authorized {
+                throw TapError("test run without System Audio Recording permission; no tap made")
+            }
+        #endif
         let description = CATapDescription(monoMixdownOfProcesses: processes)
         description.name = "Ebola call audio"
         description.isPrivate = true

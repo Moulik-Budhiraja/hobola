@@ -10,6 +10,9 @@ struct MenuContentView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        #if DEBUG
+            let _ = DebugCounters.panelBodies += 1
+        #endif
         VStack(spacing: 0) {
             header
             let lines = model.todayLines

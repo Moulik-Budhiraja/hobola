@@ -131,7 +131,7 @@ struct Library {
     /// whose lines, topic and note haven't changed is kept as it is, so a new
     /// line rebuilds one thread and not every thread there is, and views
     /// showing the others see the very same values and have nothing to update.
-    final class Cache {
+    final class Cache: @unchecked Sendable {
         fileprivate struct Entry {
             let stamp: Int
             let topic: Topic?
