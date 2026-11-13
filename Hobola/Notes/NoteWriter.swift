@@ -145,8 +145,11 @@ actor NoteWriter {
             return .failed(topic: topic.id, folder: folder, reason: "\(problems.joined(separator: " ")) \(result.summary)")
         }
 
+        // A title the owner gave by hand stays, even one given while this ran.
+        let manualTitle = await TopicStore().data.topics.first { $0.id == topic.id }?.manualTitle
         do {
-            try await notes.save(Note(topicId: topic.id, title: parsed.title, body: parsed.body, writtenAt: Date()))
+            try await notes.save(
+                Note(topicId: topic.id, title: manualTitle ?? parsed.title, body: parsed.body, writtenAt: Date()))
         } catch {
             return .failed(topic: topic.id, folder: folder, reason: "\(error)")
         }

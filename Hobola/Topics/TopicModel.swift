@@ -16,6 +16,9 @@ struct Topic: Codable, Identifiable, Hashable {
     /// The call this topic is, for a call's note. A call is its own topic
     /// and the segmenter never sees its lines.
     var callId: String? = nil
+    /// The title the owner gave it by hand. The segmenter and note writer
+    /// keep it when they write the topic and its note again.
+    var manualTitle: String? = nil
 
     var label: String { "T\(id)" }
 }

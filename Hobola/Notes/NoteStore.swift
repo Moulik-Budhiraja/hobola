@@ -54,6 +54,14 @@ actor NoteStore {
         try TopicStore.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
     }
 
+    /// Gives a written note the owner's title.
+    func rename(_ topicId: Int, to title: String) throws {
+        guard let index = data.notes.firstIndex(where: { $0.topicId == topicId }), data.notes[index].title != title
+        else { return }
+        data.notes[index].title = title
+        try TopicStore.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
+    }
+
     func save(_ note: Note) throws {
         data.notes.removeAll { $0.topicId == note.topicId }
         data.notes.append(note)

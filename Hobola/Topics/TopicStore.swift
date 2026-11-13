@@ -43,8 +43,10 @@ actor TopicStore {
                 data.assignments.removeValue(forKey: line.segmentId.uuidString)
             }
         }
-        for topic in run.topics where run.editableTopicIds.contains(topic.id) {
+        for var topic in run.topics where run.editableTopicIds.contains(topic.id) {
             if let index = data.topics.firstIndex(where: { $0.id == topic.id }) {
+                // A title given by hand stays, even one given while the run was going.
+                topic.keepManualTitle(of: data.topics[index])
                 data.topics[index] = topic
             } else {
                 data.topics.append(topic)
@@ -131,6 +133,11 @@ actor TopicStore {
         try save()
     }
 
+    /// Gives a topic the owner's title, which later runs keep.
+    func rename(_ id: Int, to title: String) throws {
+        if data.rename(id, to: title) { try save() }
+    }
+
     /// Drops where forgotten utterances were filed, and what the topics
     /// they were in say about them. A topic left with no lines is removed. One
     /// that keeps some loses its title and description, which were written
@@ -150,6 +157,7 @@ actor TopicStore {
             }
             guard touched.contains(data.topics[index].id) else { continue }
             data.topics[index].title = "Conversation"
+            data.topics[index].manualTitle = nil
             data.topics[index].description = "Part of this conversation was forgotten."
             data.topics[index].updatedAt = Date()
         }

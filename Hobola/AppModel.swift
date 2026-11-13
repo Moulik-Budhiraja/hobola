@@ -655,6 +655,33 @@ final class AppModel {
             uniquingKeysWith: { first, _ in first })
     }
 
+    // MARK: - Changes by hand
+
+    /// Gives a note the owner's title. It's kept on the topic, so the
+    /// segmenter and note writer leave it alone when they write again.
+    func renameNote(_ id: Int, to title: String) {
+        let title = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return }
+        Task {
+            do {
+                try await segmenter.topics.rename(id, to: title)
+                try await noteWriter.notes.rename(id, to: title)
+            } catch {
+                print("Failed to rename the note: \(error)")
+            }
+            await reloadNotes()
+            syncSoon()
+        }
+    }
+
+    /// Sends what changed to the notes server now, not at the next check.
+    private func syncSoon() {
+        #if DEBUG
+            if DebugRun.isOffline { return }
+        #endif
+        Task { await sharing.sync() }
+    }
+
     // MARK: - iPhone recordings
 
     enum RecordingError: LocalizedError {

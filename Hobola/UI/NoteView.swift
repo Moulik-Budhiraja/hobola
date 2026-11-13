@@ -7,16 +7,14 @@ struct NoteView: View {
 
     @Environment(Navigation.self) private var navigation
     @AppStorage("showsTranscript") private var showsTranscript = true
+    @State private var isRenaming = false
 
     var body: some View {
         let part = thread.parts.last
         HStack(spacing: 0) {
             Page(showsBack: true, backTitle: navigation.backTitle(library, model), centered: true) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(thread.title)
-                        .font(Theme.pageTitle)
-                        .tracking(-0.68)
-                        .textSelection(.enabled)
+                    NoteTitle(model: model, thread: thread, isEditing: $isRenaming)
                     MetaLine(
                         date: span, people: thread.people,
                         continues: part?.topic.continues.flatMap { id in
@@ -41,6 +39,9 @@ struct NoteView: View {
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 16) {
                     ShareMenu(model: model, thread: thread)
+                    if !thread.isUnsorted {
+                        NoteMoreMenu(model: model, thread: thread, rename: { isRenaming = true })
+                    }
                     if !showsTranscript {
                         TranscriptToggle(isShown: $showsTranscript)
                     }
