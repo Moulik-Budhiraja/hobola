@@ -116,11 +116,13 @@ struct Avatar: View {
     var fontSize: CGFloat? = nil
 
     var body: some View {
+        let photo = ContactsBook.shared.photo(for: speaker)
+        // No colour under a photo, or it tints the picture when a pressed row fades.
         Circle()
-            .fill(Theme.color(for: speaker))
+            .fill(photo == nil ? Theme.color(for: speaker) : Theme.windowBackground)
             .frame(width: size, height: size)
             .overlay {
-                if let photo = ContactsBook.shared.photo(for: speaker) {
+                if let photo {
                     Image(nsImage: photo)
                         .resizable()
                         .scaledToFill()
@@ -187,8 +189,10 @@ struct FaceStack: View {
     private func circle(
         _ fill: Color, text: String, textColor: Color, nudge: CGFloat = 0, photo: NSImage? = nil
     ) -> some View {
+        // No colour under a photo: a pressed row fades its faces, and the
+        // person's colour would show through the picture as a tint.
         Circle()
-            .fill(fill)
+            .fill(photo == nil ? fill : Theme.windowBackground)
             .frame(width: size, height: size)
             .overlay {
                 if let photo {
