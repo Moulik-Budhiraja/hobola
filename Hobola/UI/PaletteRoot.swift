@@ -559,7 +559,13 @@ extension Palette {
             if let id = item.speakerId { model.setDiscarded(id, true) }
             finish()
         case .open:
-            run(item)
+            // Return on a voice names it, so its Open is the one way to its page.
+            if case .voice(let voice) = item.kind {
+                close()
+                window.open(.person(voice.id), focus: nil)
+            } else {
+                run(item)
+            }
         case .copyLine:
             copy(item.title(model))
             finish()
