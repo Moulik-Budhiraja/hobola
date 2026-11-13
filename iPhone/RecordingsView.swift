@@ -8,6 +8,7 @@ struct FloatingRecorder: View {
 
     @Environment(Recorder.self) private var recorder
     @Environment(Recordings.self) private var recordings
+    @State private var needsMicrophone = false
 
     var body: some View {
         let unsent = recordings.clips.filter { !$0.uploaded }.count
@@ -60,7 +61,11 @@ struct FloatingRecorder: View {
             }
 
             Button {
-                Task { await recorder.toggle() }
+                Task {
+                    let starting = !recorder.isRecording
+                    await recorder.toggle()
+                    if starting, recorder.microphoneDenied { needsMicrophone = true }
+                }
             } label: {
                 Image(systemName: recorder.isRecording ? "stop.fill" : "mic.fill")
                     .font(.system(size: 22, weight: .semibold))
@@ -75,7 +80,18 @@ struct FloatingRecorder: View {
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
         .animation(.snappy, value: recorder.isRecording)
+        .alert("Microphone access is off", isPresented: $needsMicrophone) {
+            Button("Open Settings") { openAppSettings() }
+            Button("Cancel", role: .cancel) {}
+        }
     }
+}
+
+/// The app's page in Settings, where microphone access is turned on.
+@MainActor
+func openAppSettings() {
+    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+    UIApplication.shared.open(url)
 }
 
 /// The recorder, and what happened to each recording.
@@ -94,6 +110,23 @@ struct RecordingsView: View {
                         .frame(maxWidth: .infinity)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                }
+                if recorder.microphoneDenied {
+                    Section {
+                        Button {
+                            openAppSettings()
+                        } label: {
+                            HStack {
+                                Label("Microphone access is off", systemImage: "mic.slash")
+                                Spacer()
+                                Image(systemName: "arrow.up.forward")
+                                    .imageScale(.small)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.primary)
+                        .labelStyle(.plainIcon)
+                    }
                 }
                 let days = Dictionary(grouping: recordings.sessions) { Calendar.current.startOfDay(for: $0.startedAt) }
                 ForEach(days.keys.sorted(by: >), id: \.self) { day in

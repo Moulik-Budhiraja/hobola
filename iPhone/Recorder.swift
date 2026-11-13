@@ -27,6 +27,8 @@ final class Recorder {
     /// 0 to 1, for the level meter.
     private(set) var level: Float = 0
     private(set) var error: String?
+    /// Microphone access is off in Settings, so recording can't start.
+    private(set) var microphoneDenied = AVAudioApplication.shared.recordPermission == .denied
     /// This account's Mac is listening nearby, so nothing is kept.
     private(set) var isMacNearby = false
     /// The person paused it, so nothing is kept until they resume. The
@@ -43,6 +45,9 @@ final class Recorder {
         didSet {
             speech.reportsLevel = isVisible
             if !isVisible { level = 0 }
+            // Back from Settings, where access may have changed.
+            let denied = AVAudioApplication.shared.recordPermission == .denied
+            if isVisible, denied != microphoneDenied { microphoneDenied = denied }
         }
     }
     /// Called when recording starts, stops or pauses, for the Live Activity and the watch.
@@ -117,9 +122,10 @@ final class Recorder {
         error = nil
         guard await AVAudioApplication.requestRecordPermission() else {
             Self.log.error("No microphone permission")
-            error = "Microphone access is off in Settings"
+            microphoneDenied = true
             return
         }
+        microphoneDenied = false
         let session = UUID()
         sessionId = session
         lastSessionId = session
