@@ -101,6 +101,9 @@ struct HobolaApp: App {
                 Button("Check for Updates…") { delegate.updater.checkForUpdates() }
                     .disabled(!delegate.updater.canCheckForUpdates)
             }
+            CommandGroup(replacing: .undoRedo) { UndoMenuItems(model: delegate.model) }
+            CommandMenu("Person") { PersonMenuItems(model: delegate.model) }
+            CommandMenu("Controls") { ControlsMenuItems(model: delegate.model) }
             // Settings is a page in the main window.
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { MainWindowController.shared.show(delegate.model, route: .settings(.general)) }

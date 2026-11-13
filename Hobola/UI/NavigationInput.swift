@@ -95,6 +95,8 @@ final class NavigationInput {
         if let text = window.firstResponder as? NSTextView, text.isEditable { return false }
         if !(window.childWindows ?? []).isEmpty { return false }
         guard navigation.query.isEmpty else { return false }
+        // The panel and the People page's highlight have their own Escape.
+        if model.palette.isOpen || navigation.current == .people { return false }
         if case .note = navigation.current, let find = navigation.find, find.isOpen {
             find.close()
             return true

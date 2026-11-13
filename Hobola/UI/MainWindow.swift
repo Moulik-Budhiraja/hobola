@@ -23,6 +23,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
+                // HOBOLA_MENUS=1 gives the test window its menu bar, so menu shortcuts can be tried.
+                if ProcessInfo.processInfo.environment["HOBOLA_MENUS"] == "1" { NSApp.setActivationPolicy(.regular) }
                 window.orderBack(nil)
                 if route == "popover" { showPreview(model) }
                 return
@@ -68,7 +70,75 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.contentView = hosting
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+            // ⌘⌫ in any field with text deletes text, in a popover's field
+            // too. Without this the menu bar's Discard Voice would take it.
+            if event.keyCode == 51, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                let field = event.window?.firstResponder as? NSTextView, !field.string.isEmpty
+            {
+                field.deleteToBeginningOfLine(nil)
+                return nil
+            }
+            guard let self, let window, event.window === window else { return event }
+            return self.handleKey(event, in: window, model: model) ? nil : event
+        }
         return window
+    }
+
+    private var keyMonitor: Any?
+    private var audition: Task<Void, Never>?
+
+    /// The keys a list answers to when no field is being typed in: arrows
+    /// move the highlight, Return acts on it and Space plays it. For now
+    /// that list is the People page.
+    private func handleKey(_ event: NSEvent, in window: NSWindow, model: AppModel) -> Bool {
+        guard let navigation, !model.palette.isOpen, navigation.query.isEmpty,
+            !(window.firstResponder is NSText),
+            event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+        else { return false }
+        let focus = model.focus
+        switch (navigation.current, event.keyCode) {
+        case (.people, 125), (.people, 126), (.people, 123), (.people, 124):
+            let step: (Int, Int) = [125: (0, 1), 126: (0, -1), 123: (-1, 0), 124: (1, 0)][event.keyCode]!
+            focus.move(dx: step.0, dy: step.1)
+            auditionRow(model)
+            return true
+        case (.people, 36):
+            guard let id = focus.row, let speaker = model.speaker(for: id) else { return false }
+            if speaker.name == nil && !speaker.isMe {
+                model.palette.openNaming(at: id)
+            } else {
+                navigation.push(.person(id))
+            }
+            return true
+        case (.people, 49):
+            guard let id = focus.row else { return false }
+            model.togglePlay(model.palette.sample(id))
+            return true
+        case (.people, 53):
+            guard focus.row != nil else { return false }
+            focus.row = nil
+            model.clips.stop()
+            return true
+        case (.person(let id), 49):
+            model.togglePlay(model.palette.sample(id))
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// With Audition While Browsing on, the row the highlight rests on plays.
+    private func auditionRow(_ model: AppModel) {
+        audition?.cancel()
+        guard UserDefaults.standard.bool(forKey: AppModel.auditionKey), let id = model.focus.row else { return }
+        // The voice the highlight just left stops at once, whether or not the next one has anything to play.
+        model.clips.stop()
+        audition = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, model.focus.row == id, let line = model.palette.sample(id) else { return }
+            model.play(line.segmentId, turnIndex: line.turnIndex, limit: Library.sampleSeconds)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -196,6 +266,9 @@ struct MainView: View {
             detail(library)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.windowBackground)
+        }
+        .overlay {
+            if model.palette.isOpen { PaletteOverlay(model: model, library: library, sidebarWidth: 240) }
         }
         .ignoresSafeArea()
         .importsDroppedRecordings(model, navigation: navigation)
@@ -545,6 +618,8 @@ private struct Sidebar: View {
                 .textFieldStyle(.plain)
                 .font(Theme.body)
                 .focused($isSearching)
+                // The panel's field is the one being typed in while it is open.
+                .disabled(model.palette.isOpen)
                 .onExitCommand {
                     navigation.query = ""
                     isSearching = false
@@ -620,7 +695,7 @@ private struct Sidebar: View {
         }
     }
 
-    private var status: some View {
+    private var status: AnyView {
         // Why it's paused goes where today's total is, as the menu bar's second
         // line. So does the way to stop recording a call, and a status too
         // long to share the row has it to itself.
@@ -634,7 +709,34 @@ private struct Sidebar: View {
             case .needsMicrophoneAccess: ("No microphone access", false)
             case .failed: ("Couldn't start", false)
             }
-        return HStack(spacing: 8) {
+        // What was just changed by hand, with its undo, once the panel has closed.
+        if let line = model.undoLine, !model.palette.isOpen {
+            return AnyView(
+                Button {
+                    model.undo()
+                } label: {
+                    HStack(spacing: 8) {
+                        // The sidebar is narrow, so a long line takes two rows and the key stands for Undo.
+                        Text(line.text)
+                            .font(Theme.subheadline)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text("⌘Z").font(Theme.caption).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Undo"))
+        }
+        return AnyView(statusRow(text, isLive, paused))
+    }
+
+    private func statusRow(_ text: String, _ isLive: Bool, _ paused: (title: String, detail: String?)?) -> some View {
+        HStack(spacing: 8) {
             Circle()
                 .fill(isLive ? AnyShapeStyle(Theme.live) : AnyShapeStyle(.tertiary))
                 .frame(width: 8, height: 8)

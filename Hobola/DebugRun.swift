@@ -22,6 +22,9 @@
     /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
     /// In any debug run, `HOBOLA_BATTERY=15` pretends the Mac is on battery
     /// at 15%, and `HOBOLA_BATTERY=15+` that it's plugged in.
+    /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
+    /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
+    /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
