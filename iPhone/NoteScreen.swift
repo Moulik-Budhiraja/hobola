@@ -30,6 +30,9 @@ struct NoteScreen: View {
                 ProgressView()
             }
         }
+        // While it loads or after it failed, the page is the app's grey too.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
         // The copy on disk, before the first frame.
         .onAppear { library.restoreNote(id) }
