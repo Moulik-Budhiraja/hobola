@@ -835,12 +835,13 @@ final class AppModel {
                     let labelled = await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
                     labelledAll = labelledAll && labelled
                 }
-                // Notes already written name the old speakers, so they are written again.
+                // Notes already written name the old speakers, so they are written
+                // again, and so is one being written now, which read the old labels.
                 let stale = Set(
                     self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
-                        .compactMap { self.topicAssignments[$0.id]?.topic }
-                        .filter { self.notes[$0] != nil })
+                        .compactMap { self.topicAssignments[$0.id]?.topic })
                 if !stale.isEmpty {
+                    await self.noteWriter.forgot()
                     try? await self.noteWriter.notes.remove(stale)
                     await self.reloadNotes()
                     self.checkForNotesNow()
