@@ -211,7 +211,7 @@ struct PaletteItem: Identifiable {
         // By the line itself, not where it sits in the index, which shifts as lines are heard.
         case .said(let line, let target):
             line.focus.map { "said-\($0.segmentId.uuidString)-\($0.turnIndex)" }
-                ?? "said-\(target.hashValue)-\(line.time.timeIntervalSince1970)-\(line.speakerName)"
+                ?? "said-\(target.hashValue)-\(line.time.timeIntervalSince1970)-\(line.speakerName)-\(String(line.full.characters).hashValue)"
         case .setting(let setting): "setting-\(setting.id)"
         case .command(let command): "command-\(command.rawValue)"
         case .space(let route, _, _): "space-\(route.hashValue)"
