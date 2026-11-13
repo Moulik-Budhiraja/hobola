@@ -112,6 +112,8 @@ struct Avatar: View {
     let speaker: SpeakerProfile?
     var size: CGFloat = 22
     var ringed = false
+    /// The letter's size, when the one that goes with `size` doesn't suit.
+    var fontSize: CGFloat? = nil
 
     var body: some View {
         Circle()
@@ -126,7 +128,7 @@ struct Avatar: View {
                         .clipShape(Circle())
                 } else {
                     Text(speaker?.initial ?? "?")
-                        .font(.system(size: fontSize, weight: .semibold))
+                        .font(.system(size: fontSize ?? defaultFontSize, weight: .semibold))
                         .foregroundStyle(.white)
                         .minimumScaleFactor(0.6)
                         .padding(.horizontal, 2)
@@ -137,7 +139,7 @@ struct Avatar: View {
             }
     }
 
-    private var fontSize: CGFloat {
+    private var defaultFontSize: CGFloat {
         switch size {
         case ..<23: 10
         case ..<30: 11

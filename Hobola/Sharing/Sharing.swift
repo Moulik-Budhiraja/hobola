@@ -236,6 +236,13 @@ final class Sharing {
     /// stamp of what it's built from, and only built when that changed.
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
+        // A merge or rename may still be undone, and its notes shouldn't go out twice.
+        var wait = model.holdOff.remaining()
+        while wait > 0 {
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return }
+            wait = model.holdOff.remaining()
+        }
         let stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
         var stamped = false
         for candidate in model.library.threads

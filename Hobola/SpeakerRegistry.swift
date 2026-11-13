@@ -135,10 +135,12 @@ actor SpeakerRegistry {
     /// Called with the full profile list after every change.
     private var onChange: (@Sendable ([SpeakerProfile]) -> Void)?
 
-    init(sortformer: OfflineSortformerDiarizer, embeddingModels: DiarizerModels) {
+    /// Without `embeddingModels` the registry can only edit speakers, not
+    /// recognise them, which is all an offline test run needs.
+    init(sortformer: OfflineSortformerDiarizer, embeddingModels: DiarizerModels?) {
         self.sortformer = sortformer
         let diarizer = DiarizerManager()
-        diarizer.initialize(models: embeddingModels)
+        if let embeddingModels { diarizer.initialize(models: embeddingModels) }
         self.diarizer = diarizer
 
         if let stored = Self.loadStored() {
@@ -573,9 +575,17 @@ actor SpeakerRegistry {
     /// Folds `sourceId` into `destinationId`. The source stays as a redirect so
     /// transcript lines that point at it show the destination speaker.
     func merge(_ sourceId: UUID, into destinationId: UUID) {
+        guard Self.merge(sourceId, into: destinationId, in: &profiles) else { return }
+        promoteIfReady(destinationId)
+        save()
+    }
+
+    /// The merge itself, on any set of profiles. False when there was nothing to merge.
+    @discardableResult
+    static func merge(_ sourceId: UUID, into destinationId: UUID, in profiles: inout [UUID: SpeakerProfile]) -> Bool {
         guard sourceId != destinationId,
             let source = profiles[sourceId], var destination = profiles[destinationId]
-        else { return }
+        else { return false }
 
         let sourceWeight = Float(source.speechSeconds)
         let destinationWeight = Float(destination.speechSeconds)
@@ -603,9 +613,70 @@ actor SpeakerRegistry {
         profiles[sourceId]?.mergedInto = destinationId
         profiles[sourceId]?.centroid = []
         profiles[sourceId]?.isMe = false
+        return true
+    }
 
-        promoteIfReady(destinationId)
+    // MARK: - Undo
+
+    /// Something the owner does to a speaker by hand.
+    enum Edit: Sendable {
+        case rename(UUID, to: String, contactId: String?)
+        case merge(UUID, into: UUID)
+        case setDiscarded(UUID, Bool)
+        case setMe(UUID, Bool)
+    }
+
+    /// The speakers an edit changed, as they were and as they are now.
+    struct Change: Sendable, Equatable {
+        var before: [SpeakerProfile] = []
+        var after: [SpeakerProfile] = []
+        /// Speakers the edit made, which undo takes away again.
+        var created: [UUID] = []
+
+        var isEmpty: Bool { before.isEmpty && after.isEmpty && created.isEmpty }
+    }
+
+    /// Makes an edit and says what it changed, so it can be undone.
+    func perform(_ edit: Edit) -> Change {
+        let before = profiles
+        switch edit {
+        case .rename(let id, let name, let contactId): rename(id, to: name, contactId: contactId)
+        case .merge(let source, let destination): merge(source, into: destination)
+        case .setDiscarded(let id, let discarded): setDiscarded(id, discarded)
+        case .setMe(let id, let isMe): setMe(id, isMe)
+        }
+        return Self.change(from: before, to: profiles)
+    }
+
+    /// Puts speakers back as they were in a `Change`: `profiles` exactly as
+    /// given, and `removing` gone. Speakers the change didn't touch keep
+    /// whatever they have learned since.
+    func restore(_ restored: [SpeakerProfile], removing: [UUID] = []) {
+        Self.restore(restored, removing: removing, in: &profiles)
         save()
+    }
+
+    static func restore(_ restored: [SpeakerProfile], removing: [UUID], in profiles: inout [UUID: SpeakerProfile]) {
+        for id in removing { profiles[id] = nil }
+        for profile in restored { profiles[profile.id] = profile }
+    }
+
+    static func change(from before: [UUID: SpeakerProfile], to after: [UUID: SpeakerProfile]) -> Change {
+        var change = Change()
+        for (id, profile) in after {
+            guard let old = before[id] else {
+                change.created.append(id)
+                change.after.append(profile)
+                continue
+            }
+            if old != profile {
+                change.before.append(old)
+                change.after.append(profile)
+            }
+        }
+        // Deleted by the edit: undo brings them back.
+        for (id, old) in before where after[id] == nil { change.before.append(old) }
+        return change
     }
 
     // MARK: - Persistence
@@ -637,7 +708,9 @@ actor SpeakerRegistry {
         onChange?(Array(profiles.values))
     }
 
-    private func normalized(_ vector: [Float]) -> [Float] {
+    private func normalized(_ vector: [Float]) -> [Float] { Self.normalized(vector) }
+
+    static func normalized(_ vector: [Float]) -> [Float] {
         let norm = sqrt(vector.reduce(0) { $0 + $1 * $1 })
         guard norm > 0 else { return vector }
         return vector.map { $0 / norm }

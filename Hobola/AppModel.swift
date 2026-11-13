@@ -111,7 +111,10 @@ final class AppModel {
     private let briefWriter = BriefWriter()
     private var segmenterTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
-    private let clips = ClipPlayer()
+    let clips = ClipPlayer()
+    /// The naming and merge steps, and what the keyboard is on.
+    let palette = Palette()
+    let focus = RowFocus()
     /// The notes server: signing in, spaces and published notes.
     let sharing = Sharing()
     /// Tells the owner's iPhone and Apple Watch nearby that this Mac is listening.
@@ -166,6 +169,7 @@ final class AppModel {
     private static let startingDeviceKey = "startingInputDeviceUID"
 
     init() {
+        palette.model = self
         if UserDefaults.standard.string(forKey: Self.startingDeviceKey) != nil {
             UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
             usingDefaultForNow = true
@@ -203,6 +207,7 @@ final class AppModel {
     }
 
     static let pauseWhenLockedKey = "pauseWhenLocked"
+    static let auditionKey = "auditionWhileBrowsing"
     static let userPausedKey = "userPaused"
     static let showLiveTranscriptKey = "showLiveTranscript"
     static let recordCallsKey = "recordCalls"
@@ -254,7 +259,42 @@ final class AppModel {
         let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
         let start = turn?.start ?? 0
         let end = [turn?.end, limit.map { start + $0 }].compactMap { $0 }.min()
-        clips.play(store.audioURL(for: segment), from: start, to: end)
+        clips.play(store.audioURL(for: segment), segmentId: segmentId, turnIndex: turnIndex, from: start, to: end)
+    }
+
+    /// Plays a line, or stops it when it is the one playing.
+    func togglePlay(_ line: Library.Line?, limit: TimeInterval? = Library.sampleSeconds) {
+        guard let line else { return }
+        if clips.isPlaying(line.segmentId, line.turnIndex) {
+            clips.stop()
+        } else {
+            play(line.segmentId, turnIndex: line.turnIndex, limit: limit)
+        }
+    }
+
+    /// A line to hear someone by: their latest quote, or for a voice in
+    /// nothing but background noise, its longest line.
+    func sample(for id: UUID) -> Library.Line? {
+        library.people[id]?.quote ?? library.samples[id]
+    }
+
+    /// Recent things someone said, newest first, for telling who a voice is.
+    func recentLines(for id: UUID, limit: Int, excluding: Library.Line? = nil) -> [Library.Line] {
+        var lines: [Library.Line] = []
+        for segment in segments.reversed() {
+            for (index, turn) in (segment.turns ?? []).enumerated().reversed() {
+                guard turn.end - turn.start >= 2, (6...30).contains(turn.text.split(separator: " ").count),
+                    let profile = speaker(for: turn.speakerId), profile.id == id,
+                    !(excluding?.segmentId == segment.id && excluding?.turnIndex == index)
+                else { continue }
+                lines.append(
+                    Library.Line(
+                        segmentId: segment.id, turnIndex: index, start: segment.start.addingTimeInterval(turn.start),
+                        end: segment.start.addingTimeInterval(turn.end), speaker: profile, text: turn.text, isAside: false))
+                if lines.count == limit { return lines }
+            }
+        }
+        return lines
     }
 
     /// Runs the segmenter and note writer now instead of waiting for the next check.
@@ -531,6 +571,17 @@ final class AppModel {
                     arrivals = [person.id]
                 }
                 status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
+                // With a copy of the data, speakers can be named and merged
+                // without the models that recognise them.
+                if ProcessInfo.processInfo.environment["HOBOLA_DATA_DIR"] != nil {
+                    let registry = SpeakerRegistry(sortformer: OfflineSortformerDiarizer(), embeddingModels: nil)
+                    await registry.setOnChange { profiles in
+                        Task { @MainActor [weak self] in
+                            self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+                        }
+                    }
+                    self.registry = registry
+                }
                 // HOBOLA_FORGET=<seconds> forgets that much of the test data.
                 if let seconds = ProcessInfo.processInfo.environment["HOBOLA_FORGET"].flatMap(Double.init) {
                     forget(last: seconds)
@@ -633,6 +684,8 @@ final class AppModel {
                 for outcome in await noteWriter.writeDueNotes() {
                     print("Note writer: \(outcome)")
                 }
+                // A brief isn't written for a merge or rename that may still be undone.
+                if let wait = await self?.holdOff.remaining(), wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                 for outcome in await briefWriter.writeDueBriefs() {
                     print("Brief writer: \(outcome)")
                 }
@@ -767,22 +820,105 @@ final class AppModel {
     /// Hides a voice that isn't a person worth knowing, such as music or a
     /// film, or brings one back. Its lines stay in the transcript with no speaker.
     func setDiscarded(_ id: UUID, _ discarded: Bool) {
-        Task { await registry?.setDiscarded(id, discarded) }
+        let name = speakers[id]?.displayName ?? "voice"
+        edit(.setDiscarded(id, discarded), name: discarded ? "Discard" : "Restore", line: discarded ? "Discarded \(name)" : nil)
     }
 
     /// The speaker marked as the owner.
     var owner: SpeakerProfile? { activeSpeakers.first(where: \.isMe) }
 
     func rename(_ id: UUID, to name: String, contactId: String? = nil) {
-        Task { await registry?.rename(id, to: name, contactId: contactId) }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wasNamed = speakers[id]?.name != nil
+        edit(
+            .rename(id, to: name, contactId: contactId), name: wasNamed ? "Rename" : "Name",
+            line: trimmed.isEmpty ? nil : wasNamed ? "Renamed to \(trimmed)" : "Named \(trimmed)")
     }
 
     func setMe(_ id: UUID, _ isMe: Bool) {
-        Task { await registry?.setMe(id, isMe) }
+        edit(.setMe(id, isMe), name: "Mark as Me", line: isMe ? "Marked as you" : nil)
     }
 
     func merge(_ sourceId: UUID, into destinationId: UUID) {
-        Task { await registry?.merge(sourceId, into: destinationId) }
+        let source = speakers[sourceId]?.displayName ?? "voice"
+        let destination = speakers[destinationId]?.displayName ?? "voice"
+        edit(.merge(sourceId, into: destinationId), name: "Merge", line: "Merged \(source) into \(destination)")
+    }
+
+    // MARK: - Undo
+
+    /// One change made by hand, for the Edit menu.
+    struct UndoEntry {
+        let name: String
+        let change: SpeakerRegistry.Change
+    }
+
+    /// What just happened, shown for ten seconds with its undo.
+    struct UndoLine: Equatable {
+        let text: String
+        let at: Date
+    }
+
+    /// The voice the menu bar's Person items act on: the one a step is about,
+    /// the highlighted row on People, or the person whose page is open.
+    var focusedSpeaker: SpeakerProfile? {
+        (palette.voiceId ?? focus.row ?? focus.page).flatMap { speaker(for: $0) }
+    }
+
+    private(set) var undoStack: [UndoEntry] = []
+    private(set) var redoStack: [UndoEntry] = []
+    private(set) var undoLine: UndoLine?
+    /// Notes aren't sent and briefs aren't written this soon after a change
+    /// made by hand, so undoing it straight away costs nothing.
+    private(set) var holdOff = ChangeHoldOff()
+
+    var undoTitle: String { undoStack.last.map { "Undo \($0.name)" } ?? "Undo" }
+    var redoTitle: String { redoStack.last.map { "Redo \($0.name)" } ?? "Redo" }
+
+    /// Makes a change to a speaker that ⌘Z takes back.
+    private func edit(_ edit: SpeakerRegistry.Edit, name: String, line: String?) {
+        guard let registry else { return }
+        Task {
+            let change = await registry.perform(edit)
+            guard !change.isEmpty else { return }
+            undoStack.append(UndoEntry(name: name, change: change))
+            redoStack = []
+            holdOff.touch()
+            show(line)
+        }
+    }
+
+    func undo() {
+        guard let registry, let entry = undoStack.popLast() else { return }
+        redoStack.append(entry)
+        holdOff.touch()
+        show(nil)
+        Task { await registry.restore(entry.change.before, removing: entry.change.created) }
+    }
+
+    func redo() {
+        guard let registry, let entry = redoStack.popLast() else { return }
+        undoStack.append(entry)
+        holdOff.touch()
+        Task {
+            // What the change removed is whatever it had before and not after.
+            let kept = Set(entry.change.after.map(\.id))
+            let removed = entry.change.before.map(\.id).filter { !kept.contains($0) }
+            await registry.restore(entry.change.after, removing: removed)
+        }
+    }
+
+    private func show(_ text: String?) {
+        guard let text else {
+            undoLine = nil
+            return
+        }
+        let line = UndoLine(text: text, at: Date())
+        undoLine = line
+        Task {
+            try? await Task.sleep(for: .seconds(ChangeHoldOff.seconds))
+            if undoLine == line { undoLine = nil }
+        }
     }
 
     /// Links a voice to a notes server account, or unlinks it with nil.

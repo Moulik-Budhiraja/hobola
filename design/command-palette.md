@@ -243,7 +243,7 @@ A rename does the same without the voice changes. A discard only hides the voice
 - One line, "Merged Speaker 46 into Archie Shou" with "Undo ⌘Z" at its right.
 - It floats over the bottom of the list and pushes nothing. The list keeps a matching inset so its last row is never hidden.
 - It stays 10 seconds, the same as the hold-off, or until another action replaces it.
-- If the palette closes first, the same line sits in the sidebar's status row for the rest of the 10 seconds.
+- If the palette closes first, the same line sits in the sidebar's status row for the rest of the 10 seconds. The sidebar is narrow, so there the line may take two rows and shows "⌘Z" without the word Undo.
 
 ## Keys
 
@@ -315,7 +315,7 @@ Everything the palette and ⌘J can show.
 - **Sections:** Now · Not named yet · Recent · People · Notes · Said · Heard as · Settings · Commands · Spaces · Merge into · Name as · Sounds alike · Everyone · No results
 - **Preview labels:** Latest notes · Recent lines · Also said · Heard in · Both heard in
 - **Chips:** with Archie · Archie said · I said · Today · Yesterday · Tuesday · This week · Last week · November
-- **Steps:** Name Speaker 46 · Merge Speaker 46 into · Forget the last · the row's own name for ⌘J
+- **Steps:** Name Speaker 46 · Rename Jeffrey Zang · Merge Speaker 46 into · Forget the last · the row's own name for ⌘J
 - **Field verbs:** Name ↩ · Merge ↩ · Turn On ↩ · Turn Off ↩ · Search ↩
 - **Row data words:** Contact · New · Now
 - **Actions:** Play Voice · Play Clip · Name… · Rename… · Merge Into… · Mark as Me · Discard Voice · Restore Voice · Open · Open in Note · Copy Line · Change Speaker… · Copy as Markdown · Copy Link · Export… · Open in Browser · Open in Settings · Skip
@@ -378,6 +378,27 @@ Each one ships on its own.
 | 3. Chips | The who/when parser, "said", chips-only results, no-results rows, the 6 am day on Home and in the palette | "what did Archie say about pricing last week" | The midnight day logic |
 | 4. Spellings | Heard as, the typo fallback, the learning tie-break | Finding names the transcriber misspelled | — |
 | 5. Every list | The list model and ⌘F on Home, My Notes and a note's transcript; the Note menu | The same keys on every page | — |
+
+## Phase 1, as built
+
+Built as specified, with these additions found while using it:
+
+- Renaming someone who already has a name is the naming step with a "Rename …" chip and no Skip or Discard rows.
+- A new name typed all in lower case gets its capitals.
+- ⌘Z in the panel undoes the last change to a voice whenever the field is empty. With text in the field it undoes typing.
+- On the People page the cards are two across, so ← → move along a row of cards and ↑ ↓ move between rows.
+- Debug builds: `HOBOLA_MENUS=1` gives the test window its menu bar, and an offline run with a data copy can name, merge and discard.
+
+Walkthroughs, by key presses only, on a debug build with a copy of real data. Phase 1 has no ⌘K yet, so both start on the People page:
+
+| Walkthrough | Expected with ⌘K | Actual in phase 1 | Keys |
+|---|---|---|---|
+| Name a voice not named yet | 8 | 8 | ↓ → Space Return a r l Return |
+| Merge Speaker 44 into Jeffrey | 7 | 8 | ↓ ↓ ↓ → ⇧⌘L j e Return |
+
+The merge takes one more key because, without ⌘K, Speaker 44 is reached with four arrow keys where typing "44" would take two after ⌘K.
+
+Screens from that run are in `command-palette/phase-1/`.
 
 ## Tests
 

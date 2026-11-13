@@ -13,6 +13,9 @@
     /// and saved lines in `HOBOLA_DATA_DIR`, `HOBOLA_FEED=1` pretends someone
     /// talks every three seconds, for timing what live speech costs:
     /// `HOBOLA_DATA_DIR=<copy> HOBOLA_OFFLINE=1 HOBOLA_HANGS=1 HOBOLA_FEED=1 Hobola`.
+    /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
+    /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
+    /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
