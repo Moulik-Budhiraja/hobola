@@ -1,5 +1,7 @@
 import { NoteScreen } from "~/app/_components/NoteScreen";
-import { api, HydrateClient } from "~/trpc/server";
+import { Page } from "~/app/_components/Page";
+import { Missing } from "~/app/_components/Problem";
+import { api, HydrateClient, refused } from "~/trpc/server";
 
 export default async function NotePage({
   params,
@@ -7,7 +9,15 @@ export default async function NotePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  void api.notes.get.prefetch({ id });
+  // Waited for, under the note's skeleton, to know whether it's this person's to see.
+  await api.notes.get.prefetch({ id });
+  if (refused()) {
+    return (
+      <Page>
+        <Missing />
+      </Page>
+    );
+  }
   return (
     <HydrateClient>
       <NoteScreen id={id} />
