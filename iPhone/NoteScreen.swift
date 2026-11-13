@@ -9,6 +9,7 @@ struct NoteScreen: View {
     let focus: Date?
 
     @Environment(Library.self) private var library
+    @Environment(Navigation.self) private var navigation
     @State private var showsTranscript: Bool
     @State private var hasScrolled = false
     @State private var moving = false
@@ -80,6 +81,12 @@ struct NoteScreen: View {
                             TranscriptView(note: note, focus: target)
                         } else {
                             NoteMarkdown(markdown: note.body) { Self.resolve($0, in: note) }
+                                // A link to another note opens it here. The rest go to Safari.
+                                .environment(\.openURL, OpenURLAction { url in
+                                    guard case .note(let linked) = AppLink(url) else { return .systemAction }
+                                    if linked != id { navigation.open(.note(linked)) }
+                                    return .handled
+                                })
                         }
                     }
                     .padding(.top, 24)
