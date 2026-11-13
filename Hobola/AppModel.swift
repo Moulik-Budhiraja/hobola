@@ -794,6 +794,8 @@ final class AppModel {
     /// then was labelled with its whole conversation and taught the voices.
     private static let speakerPassKey = "speakerPassFinishedThrough"
 
+    private static let callRelabelKey = "callsRelabelledForCloseMatch"
+
     private var speakerPassFinishedThrough: Date {
         get { UserDefaults.standard.object(forKey: Self.speakerPassKey) as? Date ?? .distantPast }
         set { UserDefaults.standard.set(newValue, forKey: Self.speakerPassKey) }
@@ -822,6 +824,15 @@ final class AppModel {
                 self.speakerPassFinishedThrough =
                     SpeakerPass.chunks(self.segments.filter { $0.track != .mic }).last?.first?.start
                     .addingTimeInterval(-1) ?? Date()
+            }
+            if !UserDefaults.standard.bool(forKey: Self.callRelabelKey), let self {
+                // Recent calls were labelled when a voice heard at length could still
+                // match someone who only sounds alike, so they are labelled once more.
+                let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+                for call in CallStore.load() where call.speakersSettled == true && call.startedAt > cutoff {
+                    await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
+                }
+                UserDefaults.standard.set(true, forKey: Self.callRelabelKey)
             }
             while !Task.isCancelled {
                 await self?.runSpeakerPasses()
