@@ -174,3 +174,38 @@ final class CallNotesTests: XCTestCase {
         XCTAssertNil(segment.track)
     }
 }
+
+final class VoiceClusterTests: XCTestCase {
+    /// Unit vectors at an angle, so the cosine distance between two is 1 - cos(difference).
+    private func voice(_ degrees: Double) -> [Float] {
+        [Float(cos(degrees * .pi / 180)), Float(sin(degrees * .pi / 180))]
+    }
+
+    func testSimilarVoicesHeardBrieflyJoin() {
+        // 50° apart is a distance of 0.36: under the usual 0.5.
+        let groups = SpeakerRegistry.cluster(
+            [voice(0), voice(50)], seconds: [10, 10], threshold: 0.5, sureThreshold: 0.3, sureSeconds: 60)
+        XCTAssertEqual(groups.count, 1)
+    }
+
+    func testSimilarVoicesHeardAtLengthStayApart() {
+        let groups = SpeakerRegistry.cluster(
+            [voice(0), voice(50)], seconds: [900, 2000], threshold: 0.5, sureThreshold: 0.3, sureSeconds: 60)
+        XCTAssertEqual(groups.count, 2)
+    }
+
+    func testTheSameVoiceHeardAtLengthJoins() {
+        // 30° apart is a distance of 0.13.
+        let groups = SpeakerRegistry.cluster(
+            [voice(0), voice(30), voice(120)], seconds: [900, 2000, 500], threshold: 0.5, sureThreshold: 0.3, sureSeconds: 60)
+        XCTAssertEqual(groups.map(\.count).sorted(), [1, 2])
+    }
+
+    func testShortVoicesAddUpToALongOne() {
+        // Two short clips of one voice join, and together they are long
+        // enough that the similar long voice stays apart.
+        let groups = SpeakerRegistry.cluster(
+            [voice(0), voice(5), voice(55)], seconds: [40, 40, 600], threshold: 0.5, sureThreshold: 0.3, sureSeconds: 60)
+        XCTAssertEqual(groups.map(\.count).sorted(), [1, 2])
+    }
+}

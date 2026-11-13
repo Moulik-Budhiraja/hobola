@@ -24,6 +24,21 @@ struct SpeakerProfile: Codable, Identifiable, Hashable {
     var isDiscarded: Bool? = nil
     /// The contact this speaker was named after, whose picture they get.
     var contactId: String? = nil
+    /// How much solo speech the voice signature was made from. Missing on
+    /// speakers saved before this was counted.
+    var voiceSeconds: Double? = nil
+
+    /// Speakers saved before `voiceSeconds` count as heard well once they have this much speech.
+    static let wellHeardSpeechSeconds: Double = 300
+    static let wellHeardSeconds: Double = 60
+
+    var heardSeconds: Double {
+        voiceSeconds ?? (speechSeconds >= Self.wellHeardSpeechSeconds ? Self.wellHeardSeconds : 0)
+    }
+
+    /// Whether the voice signature comes from enough speech to be trusted
+    /// to tell this speaker from someone who sounds alike.
+    var isWellHeard: Bool { heardSeconds >= Self.wellHeardSeconds }
 
     var discarded: Bool { isDiscarded == true }
 
@@ -80,6 +95,15 @@ actor SpeakerRegistry {
     /// 0.7. Erring low splits one person into two profiles, which a merge fixes;
     /// erring high mixes two people into one, which is much harder to undo.
     private static let matchThreshold: Float = 0.5
+    /// A voice with a minute or more of solo speech has to be this close to
+    /// a speaker whose own signature comes from as much. Averaged over that
+    /// much audio, the same person measured under 0.3 from their saved voice
+    /// 99% of the time, while a different person with a similar voice stayed
+    /// above 0.32.
+    private static let sureThreshold: Float = 0.3
+    private static let sureSeconds = SpeakerProfile.wellHeardSeconds
+    /// How long after it is first heard a briefly heard speaker still matches a long voice loosely.
+    private static let roughLifetime: TimeInterval = 24 * 3600
     /// Below this distance (and with enough speech) the match also refines the centroid.
     private static let updateThreshold: Float = 0.3
     private static let minUpdateSeconds: Double = 2
@@ -199,11 +223,24 @@ actor SpeakerRegistry {
 
     /// The nearest speaker under the match threshold. Numbered and named
     /// speakers win over passing voices that are also close enough.
-    private func closest(to embedding: [Float], excludingOwner: Bool = false) -> (UUID, Float)? {
+    ///
+    ///
+    /// `soloSeconds` is how much solo speech the embedding comes from, heard
+    /// at `date`. With a minute or more it has to be closer. The exception is
+    /// a speaker first heard briefly within a day of it, whose rough signature
+    /// is usually this same voice from earlier in the conversation.
+    private func closest(
+        to embedding: [Float], excludingOwner: Bool = false, soloSeconds: Double = 0, at date: Date = .distantFuture
+    ) -> (UUID, Float)? {
+        func threshold(_ profile: SpeakerProfile) -> Float {
+            guard soloSeconds >= Self.sureSeconds else { return Self.matchThreshold }
+            let isRoughAndRecent = !profile.isWellHeard && abs(profile.firstSeen.timeIntervalSince(date)) < Self.roughLifetime
+            return isRoughAndRecent ? Self.matchThreshold : Self.sureThreshold
+        }
         let candidates = profiles.values
             .filter { $0.mergedInto == nil && !$0.centroid.isEmpty && !(excludingOwner && $0.isMe) }
             .map { (profile: $0, distance: SpeakerUtilities.cosineDistance(embedding, $0.centroid)) }
-            .filter { $0.distance < Self.matchThreshold }
+            .filter { $0.distance < threshold($0.profile) }
         let known = candidates.filter { !$0.profile.isProvisional && !$0.profile.discarded }
         return (known.isEmpty ? candidates : known)
             .min { $0.distance < $1.distance }
@@ -229,22 +266,33 @@ actor SpeakerRegistry {
     }
 
     /// Who each voice the pass heard in one conversation is. Voices match the
-    /// saved speakers as live matching does; a voice that matches nobody and
-    /// spoke alone for 3 s or more becomes a new passing voice. With `learn`,
+    /// saved speakers as live matching does, except that a voice heard for a
+    /// minute or more has to match closely; a voice that matches nobody and
+    /// spoke alone for 3 s or more becomes a new passing voice. An unnamed
+    /// speaker first heard briefly takes the voice's signature once the voice
+    /// has a minute of speech, which is a better one. With `learn`,
     /// close matches also refine the speaker's voice signature, which the
     /// pass only does once per conversation so the same audio isn't counted
     /// twice.
     func resolve(_ voices: [HeardVoice], learn: Bool, excludingOwner: Bool = false) -> [UUID?] {
         let ids = voices.map { voice -> UUID? in
             guard let embedding = voice.embedding else { return nil }
-            if let (id, distance) = closest(to: embedding, excludingOwner: excludingOwner) {
-                if learn, distance < Self.updateThreshold, voice.soloSeconds >= Self.minUpdateSeconds {
+            if let (id, distance) = closest(
+                to: embedding, excludingOwner: excludingOwner, soloSeconds: voice.soloSeconds, at: voice.date),
+                let profile = profiles[id]
+            {
+                if voice.soloSeconds >= Self.sureSeconds, !profile.isWellHeard, profile.name == nil, !profile.isMe,
+                    !profile.discarded
+                {
+                    profiles[id]?.centroid = embedding
+                    profiles[id]?.voiceSeconds = voice.soloSeconds
+                } else if learn, distance < Self.updateThreshold, voice.soloSeconds >= Self.minUpdateSeconds {
                     addEmbedding(embedding, seconds: voice.soloSeconds, to: id)
                 }
                 return id
             }
             guard voice.soloSeconds >= Self.minNewSpeakerSeconds else { return nil }
-            return addVoice(centroid: embedding, at: voice.date)
+            return addVoice(centroid: embedding, seconds: voice.soloSeconds, at: voice.date)
         }
         save()
         return ids
@@ -268,12 +316,15 @@ actor SpeakerRegistry {
         let core = voices.indices.filter {
             voices[$0].embedding != nil && voices[$0].soloSeconds >= Self.minNewSpeakerSeconds
         }
-        let groups = Self.cluster(core.map { voices[$0].embedding! }, threshold: Self.matchThreshold)
+        let groups = Self.cluster(
+            core.map { voices[$0].embedding! }, seconds: core.map { voices[$0].soloSeconds }, threshold: Self.matchThreshold,
+            sureThreshold: Self.sureThreshold, sureSeconds: Self.sureSeconds)
 
         // Match every group against the speakers as they were, before any changes.
         var sums: [UUID: [Float]] = [:]
-        var newVoices: [(centroid: [Float], date: Date, members: [Int])] = []
-        var anchors: [(id: UUID?, members: [Int], sum: [Float])] = []
+        var heard: [UUID: Double] = [:]
+        var newVoices: [(centroid: [Float], seconds: Double, date: Date, members: [Int])] = []
+        var anchors: [(id: UUID?, members: [Int], sum: [Float], seconds: Double)] = []
         for group in groups {
             var members = group.map { core[$0] }
             func weighted(_ members: [Int]) -> [Float] {
@@ -283,37 +334,46 @@ actor SpeakerRegistry {
                 }
                 return sum
             }
+            func seconds(_ members: [Int]) -> Double { members.reduce(0) { $0 + voices[$1].soloSeconds } }
+            func last(_ members: [Int]) -> Date { members.map { voices[$0].date }.max() ?? Date() }
             var sum = weighted(members)
-            var anchor = closest(to: normalized(sum))?.0
+            var anchor = closest(to: normalized(sum), soloSeconds: seconds(members), at: last(members))?.0
             if let id = anchor, profiles[id]?.isMe == true, members.contains(where: remote.contains) {
                 // The owner's group keeps only what the owner's microphone heard.
                 members.removeAll(where: remote.contains)
                 guard !members.isEmpty else { continue }
                 sum = weighted(members)
-                anchor = closest(to: normalized(sum))?.0
+                anchor = closest(to: normalized(sum), soloSeconds: seconds(members), at: last(members))?.0
             }
-            anchors.append((anchor, members, sum))
+            anchors.append((anchor, members, sum, seconds(members)))
         }
         for anchor in anchors {
             if let id = anchor.id {
                 sums[id] = sums[id].map { zip($0, anchor.sum).map(+) } ?? anchor.sum
+                heard[id, default: 0] += anchor.seconds
                 for index in anchor.members { ids[index] = id }
             } else {
                 let first = anchor.members.map { voices[$0].date }.min() ?? Date()
-                newVoices.append((normalized(anchor.sum), first, anchor.members))
+                newVoices.append((normalized(anchor.sum), anchor.seconds, first, anchor.members))
             }
         }
         for (id, sum) in sums {
             profiles[id]?.centroid = normalized(sum)
+            profiles[id]?.voiceSeconds = heard[id]
         }
         for voice in newVoices {
-            let id = addVoice(centroid: voice.centroid, at: voice.date)
+            let id = addVoice(centroid: voice.centroid, seconds: voice.seconds, at: voice.date)
             for index in voice.members { ids[index] = id }
         }
 
         for index in voices.indices where ids[index] == nil {
             guard let embedding = voices[index].embedding else { continue }
-            ids[index] = closest(to: embedding, excludingOwner: remote.contains(index))?.0
+            // Voices taken out of the owner's group are here too, and can be long.
+            let voice = voices[index]
+            ids[index] =
+                closest(to: embedding, excludingOwner: remote.contains(index), soloSeconds: voice.soloSeconds, at: voice.date)?.0
+                ?? (voice.soloSeconds >= Self.minNewSpeakerSeconds
+                    ? addVoice(centroid: embedding, seconds: voice.soloSeconds, at: voice.date) : nil)
         }
         save()
         return ids
@@ -357,25 +417,35 @@ actor SpeakerRegistry {
         save()
     }
 
-    private func addVoice(centroid: [Float], at date: Date) -> UUID {
+    private func addVoice(centroid: [Float], seconds: Double, at date: Date) -> UUID {
         let profile = SpeakerProfile(
             id: UUID(), number: nil, name: nil, isMe: false, centroid: centroid,
-            speechSeconds: 0, firstSeen: date, lastSeen: date, mergedInto: nil)
+            speechSeconds: 0, firstSeen: date, lastSeen: date, mergedInto: nil, voiceSeconds: seconds)
         profiles[profile.id] = profile
         return profile.id
     }
 
     /// Average-linkage clustering by cosine distance: groups keep joining
     /// while the mean distance between their members is under `threshold`.
-    /// Returns groups of indexes into `vectors`.
-    static func cluster(_ vectors: [[Float]], threshold: Float) -> [[Int]] {
+    /// Two groups that each have `sureSeconds` of speech or more only join
+    /// under `sureThreshold`, so two people with similar voices who were both
+    /// heard at length stay apart. Returns groups of indexes into `vectors`.
+    static func cluster(
+        _ vectors: [[Float]], seconds: [Double]? = nil, threshold: Float, sureThreshold: Float? = nil,
+        sureSeconds: Double = .infinity
+    ) -> [[Int]] {
         var groups = vectors.indices.map { [$0] }
+        var heard = seconds ?? [Double](repeating: 0, count: vectors.count)
+        func limit(_ a: Int, _ b: Int) -> Float {
+            heard[a] >= sureSeconds && heard[b] >= sureSeconds ? (sureThreshold ?? threshold) : threshold
+        }
         var distance = vectors.map { a in vectors.map { b in SpeakerUtilities.cosineDistance(a, b) } }
         var alive = Array(repeating: true, count: vectors.count)
         while true {
             var best: (a: Int, b: Int, distance: Float)?
             for a in groups.indices where alive[a] {
-                for b in groups.indices where b > a && alive[b] && distance[a][b] < (best?.distance ?? threshold) {
+                for b in groups.indices
+                where b > a && alive[b] && distance[a][b] < limit(a, b) && distance[a][b] < (best?.distance ?? .infinity) {
                     best = (a, b, distance[a][b])
                 }
             }
@@ -389,6 +459,7 @@ actor SpeakerRegistry {
                 distance[c][a] = merged
             }
             groups[a] += groups[b]
+            heard[a] += heard[b]
             alive[b] = false
         }
         return groups.indices.filter { alive[$0] }.map { groups[$0] }
@@ -441,6 +512,7 @@ actor SpeakerRegistry {
 
     private func addEmbedding(_ embedding: [Float], seconds: Double, to id: UUID) {
         guard let profile = profiles[id] else { return }
+        profiles[id]?.voiceSeconds = profile.heardSeconds + seconds
         if profile.centroid.isEmpty {
             profiles[id]?.centroid = embedding
             return
@@ -513,6 +585,7 @@ actor SpeakerRegistry {
             destination.centroid = normalized(
                 zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
         }
+        if !source.centroid.isEmpty { destination.voiceSeconds = destination.heardSeconds + source.heardSeconds }
         destination.speechSeconds += source.speechSeconds
         destination.firstSeen = min(destination.firstSeen, source.firstSeen)
         destination.lastSeen = max(destination.lastSeen, source.lastSeen)
