@@ -43,8 +43,10 @@ final class AppModel {
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
-    private(set) var pauseReasons: Set<PauseReason> =
-        UserDefaults.standard.bool(forKey: AppModel.userPausedKey) ? [.user] : []
+    private(set) var pauseReasons: Set<PauseReason> = AppModel.savedPause().paused ? [.user] : []
+    /// When a pause for a while ends by itself. Nil when paused until resumed.
+    var pauseUntil: Date? = AppModel.savedPause().until
+    @ObservationIgnored var pauseEndTask: Task<Void, Never>?
     private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil; todayCache = nil } }
     /// Topics from the segmenter, oldest first.
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
@@ -176,6 +178,7 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
         observeInputDevices()
+        schedulePauseEnd()
         callMonitor.onEvent = { [weak self] event in self?.callChanged(event) }
         callMonitor.onProcessesChanged = { [weak self] in self?.retargetCall() }
         callMonitor.start()
@@ -497,8 +500,7 @@ final class AppModel {
     }
 
     func togglePause() {
-        setPaused(!isUserPaused, reason: .user)
-        UserDefaults.standard.set(isUserPaused, forKey: Self.userPausedKey)
+        if isUserPaused { resume() } else { pause(for: .untilResumed) }
     }
 
     func openRecordingsFolder() {
@@ -530,7 +532,7 @@ final class AppModel {
                 {
                     arrivals = [person.id]
                 }
-                status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
+                applyDebugSwitches()
                 // HOBOLA_FORGET=<seconds> forgets that much of the test data.
                 if let seconds = ProcessInfo.processInfo.environment["HOBOLA_FORGET"].flatMap(Double.init) {
                     forget(last: seconds)
@@ -1178,7 +1180,7 @@ final class AppModel {
         }
     }
 
-    private func setPaused(_ paused: Bool, reason: PauseReason) {
+    func setPaused(_ paused: Bool, reason: PauseReason) {
         if paused {
             pauseReasons.insert(reason)
         } else {
@@ -1298,6 +1300,9 @@ final class AppModel {
     /// awaits the capture task, so calls that arrive meanwhile only set a flag
     /// and the running call loops until nothing has changed.
     private func reconcileCapture() async {
+        #if DEBUG
+            if DebugRun.isOffline { return showOfflineStatus() }
+        #endif
         needsReconcile = true
         guard transcriber != nil, !isReconciling else { return }
         isReconciling = true
@@ -1671,6 +1676,27 @@ final class AppModel {
     }
 
     #if DEBUG
+        /// An offline run captures nothing, so its status only follows what
+        /// would pause it.
+        private func showOfflineStatus() {
+            status = pauseReasons.isEmpty ? .listening : .paused
+        }
+
+        /// Puts an offline run in the state its switches ask for (see `DebugRun`).
+        private func applyDebugSwitches() {
+            let environment = ProcessInfo.processInfo.environment
+            switch environment["HOBOLA_PAUSED"] {
+            case nil, "0": break
+            case "30m": pause(for: .halfHour)
+            case "1h": pause(for: .hour)
+            case "tomorrow": pause(for: .untilTomorrow)
+            case "locked": pauseReasons.insert(.screenLocked)
+            case "asleep": pauseReasons.insert(.sleep)
+            default: pause(for: .untilResumed)
+            }
+            showOfflineStatus()
+        }
+
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the
         /// way live capture changes the model, without saving anything.
         private func feedTestSpeech() {

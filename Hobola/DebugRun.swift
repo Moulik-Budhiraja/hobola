@@ -13,6 +13,11 @@
     /// and saved lines in `HOBOLA_DATA_DIR`, `HOBOLA_FEED=1` pretends someone
     /// talks every three seconds, for timing what live speech costs:
     /// `HOBOLA_DATA_DIR=<copy> HOBOLA_OFFLINE=1 HOBOLA_HANGS=1 HOBOLA_FEED=1 Hobola`.
+    ///
+    /// An offline run's status follows what would pause it, so pausing and
+    /// resuming there change what the menu bar and the sidebar say, without
+    /// saving the pause. `HOBOLA_PAUSED` starts it paused: `1` until resumed,
+    /// `30m`, `1h` or `tomorrow` for a while, `locked` or `asleep`.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 

@@ -598,11 +598,13 @@ private struct Sidebar: View {
     }
 
     private var status: some View {
+        // Why it's paused goes where today's total is, as the menu bar's second line.
+        let paused = model.status == .paused ? model.pausedStatus : nil
         let (text, isLive): (String, Bool) =
             switch model.status {
             case .listening, .hearingSpeech: ("Listening", true)
             case .onCall(let title): ("Recording \(title) call", true)
-            case .paused: ("Paused", false)
+            case .paused: (paused?.title ?? "Paused", false)
             case .loadingModels: ("Loading models", false)
             case .needsMicrophoneAccess: ("No microphone access", false)
             case .failed: ("Couldn't start", false)
@@ -614,8 +616,13 @@ private struct Sidebar: View {
                 .frame(width: 18)
             Text(text)
                 .font(Theme.body)
+                .lineLimit(1)
             Spacer()
-            if library.todaySeconds > 0 {
+            if let detail = paused?.detail {
+                Text(detail)
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            } else if library.todaySeconds > 0 {
                 Text("\(Format.duration(library.todaySeconds)) today")
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)
