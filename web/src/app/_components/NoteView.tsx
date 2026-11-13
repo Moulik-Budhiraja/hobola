@@ -35,10 +35,11 @@ export function NoteView({
             {note.title}
           </h1>
           <div className="text-text-2 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span>
-              <When date={note.startedAt} style="dayAndTime" /> ·{" "}
-              {duration(note.durationSeconds)}
-            </span>
+            <When
+              date={note.startedAt}
+              style="dayAndTime"
+              after={` · ${duration(note.durationSeconds)}`}
+            />
           </div>
           <div className="mt-3">
             <PeopleRow
