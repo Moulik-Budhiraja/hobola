@@ -312,9 +312,14 @@ final class Library {
         await reloadLists()
     }
 
+    /// The note's share links, for its Share menu. Opening a note loads
+    /// them, so a failure isn't said out loud: offline, the note would
+    /// otherwise open with an error the person didn't ask for.
     func loadLinks(_ noteId: String) async {
         let input = JSON.object(["id": .string(noteId)])
-        if let fresh: [ServerLink] = await run({ try await $0.query("notes.links", input) }) { links[noteId] = fresh }
+        if case .success(let fresh) = await attempt({ try await $0.query("notes.links", input, as: [ServerLink].self) }) {
+            links[noteId] = fresh
+        }
     }
 
     /// Makes or reuses a share link and copies it.
