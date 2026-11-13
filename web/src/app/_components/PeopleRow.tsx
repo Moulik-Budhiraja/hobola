@@ -6,6 +6,7 @@ import type { Person } from "~/server/library";
 import { api } from "~/trpc/react";
 
 import { initial, personHue } from "./format";
+import { useToast } from "./Toast";
 
 /**
  * Who was there. People not linked to an account show the name the owner
@@ -26,6 +27,7 @@ export function PeopleRow({
 }) {
   const router = useRouter();
   const utils = api.useUtils();
+  const toast = useToast();
   // In the app the note is in the cache and changes there at once. A shared
   // link's page came from the server, so it reloads instead.
   const claim = api.notes.claim.useMutation({
@@ -62,10 +64,13 @@ export function PeopleRow({
       }
       return { previous };
     },
-    onError: (_error, _input, context) => {
+    onError: (_error, input, context) => {
       if (context?.previous) {
         utils.notes.get.setData({ id: noteId }, context.previous);
       }
+      toast(
+        input.claimed ? "Couldn't link you to them" : "Couldn't unlink you",
+      );
     },
     onSettled: () => {
       if (utils.notes.get.getData({ id: noteId })) {
@@ -117,8 +122,7 @@ export function PeopleRow({
             </span>
             {canClaim && (
               <button
-                className="text-accent-text text-[12px] hover:underline disabled:opacity-50"
-
+                className="text-accent-text text-[12px] hover:underline disabled:opacity-50 print:hidden"
                 onClick={() =>
                   claim.mutate({
                     id: noteId,
@@ -132,8 +136,7 @@ export function PeopleRow({
             )}
             {canUnclaim && (
               <button
-                className="text-text-2 text-[12px] hover:underline disabled:opacity-50"
-
+                className="text-text-2 text-[12px] hover:underline disabled:opacity-50 print:hidden"
                 onClick={() =>
                   claim.mutate({
                     id: noteId,

@@ -1,17 +1,29 @@
 "use client";
 
-import { Link as LinkIcon, Share } from "lucide-react";
+import { FileText, Link as LinkIcon, Share } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect } from "react";
 
-import { api } from "~/trpc/react";
+import { api, type RouterOutputs } from "~/trpc/react";
 
 import { useTitle } from "./Boundary";
 import { CopyLinkItems } from "./LinkItems";
 import { hrefOf, pathTo, placeOf } from "./cache";
-import { accessLabels, useCopyText } from "./links";
+import { accessLabels, useCopyText, useLinkTranscript } from "./links";
+import { noteMarkdown } from "./markdown";
 import { MoveMenu, placeIcon } from "./MoveMenu";
 import { NoteView } from "./NoteView";
-import { Icon, MenuLabel, MenuSeparator, Popover, ToolbarButton } from "./ui";
+import { useToast } from "./Toast";
+import { focusedLine } from "./Transcript";
+import {
+  Icon,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+  Popover,
+  ToolbarButton,
+} from "./ui";
 import { useViewer } from "./Viewer";
 
 /** A note in the app, from the cache. Its owner can move it and share links. */
@@ -20,6 +32,13 @@ export function NoteScreen({ id }: { id: string }) {
   const [note] = api.notes.get.useSuspenseQuery({ id });
   const { data: spaces = [] } = api.spaces.list.useQuery();
   useTitle(note.title);
+  // A line found by search: `?at=` is when it started.
+  const at = useSearchParams().get("at");
+  useEffect(() => {
+    if (at) {
+      document.getElementById(focusedLine)?.scrollIntoView({ block: "center" });
+    }
+  }, [at, id]);
   const mine = note.ownerId === viewer.id;
   const place = placeOf(spaces, note);
   const crumbs =
@@ -44,6 +63,7 @@ export function NoteScreen({ id }: { id: string }) {
         note={note}
         viewerId={viewer.id}
         viewerName={viewer.name}
+        focus={at}
         header={
           <span className="flex min-w-0 items-center gap-1.5">
             <Icon
@@ -71,10 +91,13 @@ export function NoteScreen({ id }: { id: string }) {
           mine ? (
             <>
               <MoveMenu noteId={note.id} place={note} />
-              <ShareMenu noteId={note.id} inSpace={note.spaceId !== null} />
+              <ShareMenu note={note} />
             </>
           ) : (
-            <CopyPageLink noteId={note.id} />
+            <>
+              <CopyPageLink noteId={note.id} />
+              <MarkdownMenu note={note} />
+            </>
           )
         }
       />
@@ -93,9 +116,70 @@ function CopyPageLink({ noteId }: { noteId: string }) {
   );
 }
 
+type Note = RouterOutputs["notes"]["get"];
+
+/** Puts the note on the clipboard as Markdown, like the Mac's Copy as Markdown. */
+function CopyMarkdownItem({
+  note,
+  transcript,
+  close,
+}: {
+  note: Note;
+  transcript: boolean;
+  close: () => void;
+}) {
+  const copy = useCopyText();
+  return (
+    <MenuItem
+      icon={FileText}
+      onClick={() => {
+        close();
+        copy(noteMarkdown(note, transcript), "Copied as Markdown");
+      }}
+    >
+      Copy as Markdown
+    </MenuItem>
+  );
+}
+
+/** For someone reading another person's note: copy it as Markdown, with or without the transcript. */
+function MarkdownMenu({ note }: { note: Note }) {
+  const [transcript, setTranscript] = useLinkTranscript();
+  return (
+    <Popover
+      width={220}
+      trigger={({ open, toggle }) => (
+        <ToolbarButton
+          icon={FileText}
+          title="Copy as Markdown"
+          active={open}
+          onClick={toggle}
+        />
+      )}
+    >
+      {(close) => (
+        <>
+          <MenuItem
+            checked={transcript}
+            onClick={() => setTranscript(!transcript)}
+          >
+            Include transcript
+          </MenuItem>
+          <MenuSeparator />
+          <CopyMarkdownItem note={note} transcript={transcript} close={close} />
+        </>
+      )}
+    </Popover>
+  );
+}
+
 /** Copy a link with the access chosen, and see or turn off the links already made. */
-function ShareMenu({ noteId, inSpace }: { noteId: string; inSpace: boolean }) {
+function ShareMenu({ note }: { note: Note }) {
+  const noteId = note.id;
+  const inSpace = note.spaceId !== null;
+  const include = useLinkTranscript();
   const utils = api.useUtils();
+  const toast = useToast();
   const copyText = useCopyText();
   const links = api.notes.links.useQuery({ id: noteId });
   const revoke = api.notes.revokeLink.useMutation({
@@ -107,8 +191,10 @@ function ShareMenu({ noteId, inSpace }: { noteId: string; inSpace: boolean }) {
       );
       return { previous };
     },
-    onError: (_error, _input, context) =>
-      utils.notes.links.setData({ id: noteId }, context?.previous),
+    onError: (_error, _input, context) => {
+      utils.notes.links.setData({ id: noteId }, context?.previous);
+      toast("Couldn't turn off the link");
+    },
     onSettled: () => utils.notes.links.invalidate({ id: noteId }),
   });
   const live = (links.data ?? []).filter((l) => !l.revokedAt);
@@ -129,7 +215,14 @@ function ShareMenu({ noteId, inSpace }: { noteId: string; inSpace: boolean }) {
     >
       {(close) => (
         <>
-          <CopyLinkItems noteId={noteId} inSpace={inSpace} close={close} />
+          <CopyLinkItems
+            noteId={noteId}
+            inSpace={inSpace}
+            close={close}
+            include={include}
+          />
+          <MenuSeparator />
+          <CopyMarkdownItem note={note} transcript={include[0]} close={close} />
           {live.length > 0 && (
             <>
               <MenuSeparator />

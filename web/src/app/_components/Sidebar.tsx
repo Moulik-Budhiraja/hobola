@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ChevronDown,
+  ChevronRight,
   ChevronsUpDown,
   Download,
   Folder,
@@ -13,34 +15,41 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { api } from "~/trpc/react";
 
-import { useCreateSpace, type NoteScope, type Space } from "./cache";
+import { pathTo, useCreateSpace, type NoteScope, type Space } from "./cache";
 import { childrenOf } from "./folders";
 import { initial } from "./format";
+import { SearchField, useSearch } from "./Search";
 import { Icon, InlineName } from "./ui";
 import { useViewer } from "./Viewer";
 
-/** Like the Mac's: Home, then My notes and each space with its folders, then the account. */
+/** Like the Mac's: search, Home, then My notes and each space with its folders, then the account. */
 export function Sidebar() {
+  const search = useSearch();
+  // Nothing is selected while results are in place of the page.
   const pathname = usePathname();
+  const here = search.searching ? "" : pathname;
   const router = useRouter();
   const viewer = useViewer();
   const [spaces] = api.spaces.list.useSuspenseQuery();
   const mine = api.notes.count.useQuery();
   const [adding, setAdding] = useState(false);
   const create = useCreateSpace();
+  const [collapsed, toggle] = useCollapsed(spaces, pathname);
 
   return (
     <nav className="bg-sidebar border-line flex h-full flex-col border-r px-2.5 pt-3 pb-3">
-      <div className="flex flex-col gap-0.5">
+      {/* On a phone the field is in the bar above the page. */}
+      <SearchField className="h-7 max-md:hidden" />
+      <div className="flex flex-col gap-0.5 md:mt-4">
         <Row
           href="/"
           icon={House}
           label="Home"
-          selected={pathname === "/"}
+          selected={here === "/"}
           scope={{ kind: "recent" }}
         />
       </div>
@@ -62,7 +71,7 @@ export function Sidebar() {
           icon={Lock}
           label="My notes"
           trailing={mine.data}
-          selected={pathname === "/my"}
+          selected={here === "/my"}
           scope={{ kind: "mine" }}
         />
         {spaces.map((space) => (
@@ -72,8 +81,8 @@ export function Sidebar() {
               icon={Users}
               label={space.name}
               selected={
-                pathname === `/spaces/${space.id}` ||
-                pathname === `/spaces/${space.id}/members`
+                here === `/spaces/${space.id}` ||
+                here === `/spaces/${space.id}/members`
               }
               scope={{ kind: "folder", spaceId: space.id, folderId: null }}
             />
@@ -81,7 +90,9 @@ export function Sidebar() {
               space={space}
               parentId={null}
               depth={1}
-              pathname={pathname}
+              pathname={here}
+              collapsed={collapsed}
+              toggle={toggle}
             />
           </div>
         ))}
@@ -112,13 +123,14 @@ export function Sidebar() {
           href="/download"
           icon={Download}
           label="Download for Mac"
-          selected={pathname === "/download"}
+          selected={here === "/download"}
         />
       </div>
       <div className="bg-line my-2 h-px" />
       <Link
         href="/settings"
-        className={`flex h-8 items-center gap-2 rounded-md px-2 ${pathname === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
+        onClick={() => search.setQuery("")}
+        className={`flex h-8 items-center gap-2 rounded-md px-2 ${here === "/settings" ? "bg-selection" : "hover:bg-fill"}`}
       >
         <span className="bg-bg flex size-[22px] items-center justify-center rounded-md text-[11px] font-semibold">
           {initial(viewer.name)}
@@ -132,19 +144,80 @@ export function Sidebar() {
   );
 }
 
+const collapsedKey = "hobola.collapsedFolders";
+
+/**
+ * Which folders are closed in the sidebar, remembered in this browser.
+ * Opening a folder's page opens the folders above it, so its row shows.
+ */
+function useCollapsed(spaces: Space[], pathname: string) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [loaded, setLoaded] = useState(false);
+  const change = useCallback(
+    (update: (ids: Set<string>) => void) =>
+      setCollapsed((previous) => {
+        const next = new Set(previous);
+        update(next);
+        if (next.size === previous.size) return previous;
+        try {
+          localStorage.setItem(collapsedKey, JSON.stringify([...next]));
+        } catch {}
+        return next;
+      }),
+    [],
+  );
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(
+        localStorage.getItem(collapsedKey) ?? "[]",
+      );
+      if (Array.isArray(saved)) {
+        setCollapsed(
+          new Set(saved.filter((id): id is string => typeof id === "string")),
+        );
+      }
+    } catch {}
+    setLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    const match = /^\/spaces\/([^/]+)\/folders\/([^/]+)$/.exec(pathname);
+    const space = spaces.find((s) => s.id === match?.[1]);
+    if (!space || !match) return;
+    const above = pathTo(space, match[2]!).slice(0, -1);
+    change((ids) => above.forEach((folder) => ids.delete(folder.id)));
+    // Only when the page changes, so a folder above it can be closed again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, loaded]);
+  const toggle = useCallback(
+    (id: string) =>
+      change((ids) => {
+        if (!ids.delete(id)) ids.add(id);
+      }),
+    [change],
+  );
+  return [collapsed, toggle] as const;
+}
+
 function FolderTree({
   space,
   parentId,
   depth,
   pathname,
+  collapsed,
+  toggle,
 }: {
   space: Space;
   parentId: string | null;
   depth: number;
   pathname: string;
+  collapsed: ReadonlySet<string>;
+  toggle: (id: string) => void;
 }) {
   return childrenOf(space.folders, parentId).map((folder) => {
     const href = `/spaces/${space.id}/folders/${folder.id}`;
+    const hasFolders = space.folders.some((f) => f.parentId === folder.id);
+    const open = !collapsed.has(folder.id);
     return (
       <div key={folder.id} className="flex flex-col gap-0.5">
         <Row
@@ -154,19 +227,29 @@ function FolderTree({
           selected={pathname === href}
           depth={depth}
           scope={{ kind: "folder", spaceId: space.id, folderId: folder.id }}
+          disclosure={
+            hasFolders ? { open, toggle: () => toggle(folder.id) } : undefined
+          }
         />
-        <FolderTree
-          space={space}
-          parentId={folder.id}
-          depth={depth + 1}
-          pathname={pathname}
-        />
+        {open && (
+          <FolderTree
+            space={space}
+            parentId={folder.id}
+            depth={depth + 1}
+            pathname={pathname}
+            collapsed={collapsed}
+            toggle={toggle}
+          />
+        )}
       </div>
     );
   });
 }
 
-/** A 28 pt row. Pointing at it starts loading its notes. */
+/**
+ * A 28 pt row. Pointing at it starts loading its notes. A folder with
+ * folders in it has a chevron at the end that shows or hides them.
+ */
 function Row({
   href,
   icon,
@@ -175,6 +258,7 @@ function Row({
   selected,
   depth = 0,
   scope,
+  disclosure,
 }: {
   href: string;
   icon: LucideIcon;
@@ -183,13 +267,17 @@ function Row({
   selected: boolean;
   depth?: number;
   scope?: NoteScope;
+  disclosure?: { open: boolean; toggle: () => void };
 }) {
   const utils = api.useUtils();
-  return (
+  const search = useSearch();
+  const link = (
     <Link
       href={href}
+      // Going somewhere from the sidebar ends a search.
+      onClick={() => search.setQuery("")}
       onMouseEnter={() => scope && void utils.notes.list.prefetch(scope)}
-      className={`flex h-7 shrink-0 items-center gap-2 rounded-md pr-2 ${selected ? "bg-selection" : "hover:bg-fill"}`}
+      className={`flex h-7 shrink-0 items-center gap-2 rounded-md ${disclosure ? "pr-7" : "pr-2"} ${selected ? "bg-selection" : "hover:bg-fill"}`}
       style={{ paddingLeft: 8 + depth * 12 }}
     >
       <span
@@ -202,5 +290,20 @@ function Row({
         <span className="text-text-3 text-[11px] tabular-nums">{trailing}</span>
       )}
     </Link>
+  );
+  if (!disclosure) return link;
+  return (
+    <div className="relative flex shrink-0 flex-col">
+      {link}
+      <button
+        type="button"
+        title={disclosure.open ? "Hide Folders" : "Show Folders"}
+        aria-expanded={disclosure.open}
+        onClick={disclosure.toggle}
+        className="text-text-3 hover:text-text-2 absolute top-1 right-1 flex size-5 items-center justify-center rounded"
+      >
+        <Icon icon={disclosure.open ? ChevronDown : ChevronRight} size={12} />
+      </button>
+    </div>
   );
 }

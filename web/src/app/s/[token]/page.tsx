@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { userAgent } from "next/server";
 
 import { NoteView } from "~/app/_components/NoteView";
+import { ToastProvider } from "~/app/_components/Toast";
 import { auth } from "~/server/auth";
 import { canRead, linkPreview, openLink } from "~/server/library";
 
@@ -54,20 +55,22 @@ export default async function SharedNotePage({
   const note = result.note;
   const member = userId && (await canRead(userId, note.id));
   return (
-    <div className="h-dvh">
-      <NoteView
-        note={note}
-        viewerId={member ? userId : null}
-        header={
-          member ? (
-            <a href={`/notes/${note.id}`} className="hover:underline">
-              {note.spaceName ?? "My notes"}
-            </a>
-          ) : (
-            `Shared by ${note.ownerName}`
-          )
-        }
-      />
-    </div>
+    <ToastProvider>
+      <div className="lg:h-dvh print:h-auto">
+        <NoteView
+          note={note}
+          viewerId={member ? userId : null}
+          header={
+            member ? (
+              <a href={`/notes/${note.id}`} className="hover:underline">
+                {note.spaceName ?? "My notes"}
+              </a>
+            ) : (
+              `Shared by ${note.ownerName}`
+            )
+          }
+        />
+      </div>
+    </ToastProvider>
   );
 }

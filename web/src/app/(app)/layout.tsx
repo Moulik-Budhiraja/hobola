@@ -1,5 +1,6 @@
 import { QueryBoundary } from "~/app/_components/Boundary";
-import { Sidebar } from "~/app/_components/Sidebar";
+import { SearchProvider } from "~/app/_components/Search";
+import { Shell } from "~/app/_components/Shell";
 import { ToastProvider } from "~/app/_components/Toast";
 import { ViewerProvider } from "~/app/_components/Viewer";
 import { requireUser } from "~/server/session";
@@ -21,14 +22,11 @@ export default async function AppLayout({
     <HydrateClient>
       <ViewerProvider viewer={user}>
         <ToastProvider>
-          <div className="flex h-dvh flex-col md:flex-row">
-            <div className="max-md:border-line shrink-0 max-md:max-h-[40dvh] max-md:border-b md:w-[240px]">
-              <Sidebar />
-            </div>
-            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <SearchProvider>
+            <Shell>
               <QueryBoundary>{children}</QueryBoundary>
-            </div>
-          </div>
+            </Shell>
+          </SearchProvider>
         </ToastProvider>
       </ViewerProvider>
     </HydrateClient>
