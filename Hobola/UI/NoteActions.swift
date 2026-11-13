@@ -35,6 +35,7 @@ struct NoteTitle: View {
                 }
                 // Clicking away keeps what was typed, as in Finder.
                 .onChange(of: isFocused) { _, focused in if !focused { save() } }
+                .onClickAway(save)
         } else {
             Text(thread.title)
                 .font(Theme.pageTitle)
@@ -119,6 +120,53 @@ struct NoteRowMenu: View {
                 }
             }
         }
+    }
+}
+
+extension View {
+    /// Calls `action` when the window gets a click outside this view. A
+    /// field edited in place uses it to end the edit wherever the owner
+    /// clicks, as renaming in Finder does: a click on something that takes
+    /// the keyboard already ends it, and this covers everything else.
+    func onClickAway(_ action: @escaping () -> Void) -> some View {
+        background(ClickAwayMonitor(action: action))
+    }
+}
+
+private struct ClickAwayMonitor: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) { view.action = action }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stopWatching() }
+
+    final class MonitorView: NSView {
+        var action: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopWatching()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                    !self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+                else { return event }
+                // After the click has landed, so a button it was on still works.
+                DispatchQueue.main.async { self.action?() }
+                return event
+            }
+        }
+
+        func stopWatching() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        // Clicks go to the field it sits behind.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
