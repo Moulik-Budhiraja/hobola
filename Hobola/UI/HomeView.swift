@@ -177,7 +177,7 @@ private struct NoteRow: View {
         }
         .buttonStyle(.plain)
         // A menu on the row itself, so nothing is added to it or taken away.
-        .contextMenu { NoteRowMenu(model: model, thread: thread) { navigation.push(.note(thread.id)) } }
+        .contextMenu { NoteRowMenu(model: model, navigation: navigation, thread: thread) }
         .overlay(alignment: .trailing) {
             // Always there and only shown on hover: adding and removing the
             // controls while the pointer moves over the list crashed AppKit.

@@ -32,7 +32,7 @@ struct MoveConversationMenu: View {
         Task {
             await model.move(ids, to: destination)
             // Its last conversation went, so the note is gone.
-            if model.library.thread(source) == nil, navigation.current == .note(source) { navigation.back() }
+            if model.library.thread(source) == nil { navigation.leave(.note(source)) }
         }
     }
 }

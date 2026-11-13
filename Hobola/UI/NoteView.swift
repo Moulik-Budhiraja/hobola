@@ -66,7 +66,10 @@ struct NoteView: View {
             .hidden()
         }
         // A line opened from search shows the transcript even if it was hidden.
-        .onAppear { if navigation.focus != nil { showsTranscript = true } }
+        .onAppear {
+            if navigation.focus != nil { showsTranscript = true }
+            navigation.find = find
+        }
         #if DEBUG
             // HOBOLA_FIND=<words> opens find in the transcript with them, for screenshots.
             .task {

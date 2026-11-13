@@ -69,7 +69,7 @@ struct NoteMoreMenu: View {
                 MenuDivider()
                 MenuRow(title: "Delete…", symbol: "trash", isDestructive: true) {
                     close()
-                    if model.confirmDeletingNote(thread) { navigation.back() }
+                    if model.confirmDeletingNote(thread) { navigation.leave(.note(thread.id)) }
                 }
             }
         } label: { isOpen in
@@ -88,13 +88,13 @@ struct NoteMoreMenu: View {
 /// or delete it. Links for other people stay in the row's "…".
 struct NoteRowMenu: View {
     let model: AppModel
+    let navigation: Navigation
     let thread: Library.Thread
-    let open: () -> Void
 
     @AppStorage("sharesTranscript") private var includesTranscript = true
 
     var body: some View {
-        Button("Open", action: open)
+        Button("Open") { navigation.push(.note(thread.id)) }
         if !thread.isUnsorted {
             Button("Rename…") {
                 // After the menu has closed.
@@ -114,7 +114,9 @@ struct NoteRowMenu: View {
             }
             Divider()
             Button("Delete…") {
-                DispatchQueue.main.async { model.confirmDeletingNote(thread) }
+                DispatchQueue.main.async {
+                    if model.confirmDeletingNote(thread) { navigation.leave(.note(thread.id)) }
+                }
             }
         }
     }
