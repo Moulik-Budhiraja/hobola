@@ -76,3 +76,48 @@ struct BatterySetting: View {
         }
     }
 }
+
+/// How much disk the recordings take, beside "Show in Finder". Counted off
+/// the main thread each time the page appears, since it reads every file.
+struct RecordingsSize: View {
+    @State private var size = ""
+
+    var body: some View {
+        SettingsNote(text: size)
+            .monospacedDigit()
+            .task {
+                size = await Task.detached(priority: .utility) {
+                    DiskUsage.formatted(DiskUsage.bytes(under: DiskUsage.recordingFolders))
+                }.value
+            }
+    }
+}
+
+enum DiskUsage {
+    /// The audio Hobola keeps: every line's clip beside its transcript, and
+    /// each call's two whole tracks.
+    static let recordingFolders = [TranscriptStore.rootURL, TranscriptStore.dataURL.appendingPathComponent("Calls", isDirectory: true)]
+
+    /// The space the files under these folders take on disk, which is what
+    /// deleting them would give back, not the sum of their lengths.
+    static func bytes(under folders: [URL]) -> Int64 {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        var total: Int64 = 0
+        for folder in folders {
+            guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys)) else { continue }
+            for case let file as URL in files {
+                guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+                total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    /// "12.4 GB", as Finder would say it.
+    static func formatted(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: bytes)
+    }
+}

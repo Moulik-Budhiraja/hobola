@@ -402,6 +402,7 @@ private struct AdvancedSettings: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsGroup {
                 SettingsRow(title: "Recordings") {
+                    RecordingsSize()
                     PillButton("Show in Finder") { model.openRecordingsFolder() }
                 }
                 SettingsRow(title: "Sort and write notes") {
