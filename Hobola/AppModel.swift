@@ -844,9 +844,17 @@ final class AppModel {
     /// Mac, or the other device, already has is kept and the new copy dropped.
     /// Transcribing the same recording again replaces what it added before.
     /// Returns how many utterances it added.
+    ///
+    /// `progress` hears how far through the audio it is, from 0 to 1.
     @discardableResult
-    func transcribeRecording(at url: URL, id: String, startedAt: Date, duration: TimeInterval) async throws -> Int {
+    func transcribeRecording(
+        at url: URL, id: String, startedAt: Date, duration: TimeInterval, progress: (@MainActor (Double) -> Void)? = nil
+    ) async throws -> Int {
         guard let recordingTranscriber else { throw RecordingError.modelsLoading }
+        // One at a time: an import and an iPhone recording share the transcriber.
+        while isTranscribingRecording { try? await Task.sleep(for: .milliseconds(500)) }
+        isTranscribingRecording = true
+        defer { isTranscribingRecording = false }
         let samples: [Float]
         do {
             samples = try await Task.detached { try AudioConverter().resampleAudioFile(url) }.value
@@ -882,6 +890,7 @@ final class AppModel {
             if chunk.count < size { chunk += [Float](repeating: 0, count: size - chunk.count) }
             try await keep(await recordingTranscriber.process(chunk))
             offset += size
+            progress?(min(Double(offset) / Double(samples.count), 1))
         }
         try await keep(await recordingTranscriber.flush())
         if added > 0 {
@@ -889,6 +898,11 @@ final class AppModel {
         }
         return added
     }
+
+    @ObservationIgnored private var isTranscribingRecording = false
+
+    /// Recordings brought in by hand, from Settings or dropped on the window.
+    let imports = RecordingImports()
 
     /// Whether there's already a line saying mostly the same words at the same
     /// time, heard by this Mac or in another recording, which happens when the

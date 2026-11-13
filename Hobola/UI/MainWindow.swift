@@ -198,6 +198,7 @@ struct MainView: View {
                 .background(Theme.windowBackground)
         }
         .ignoresSafeArea()
+        .importsDroppedRecordings(model, navigation: navigation)
         .environment(navigation)
         .environment(model)
         .environment(search)
