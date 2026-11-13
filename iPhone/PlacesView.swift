@@ -15,6 +15,18 @@ struct PlacesView: View {
             .buttonStyle(.plain)
 
             Spacer().frame(height: 16)
+            // The spaces come with the account. Until it's here, the page
+            // shouldn't look like there are none.
+            if library.me == nil {
+                if library.failed.contains(.me) {
+                    LoadFailed { await library.refresh(announce: true) }
+                        .padding(.top, 24)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                }
+            }
             ForEach(library.spaces) { space in
                 NavigationLink(value: Route.space(space.id)) {
                     PlaceRow(title: space.name, systemName: "person.2", count: total(space))
@@ -76,18 +88,23 @@ struct SpaceView: View {
     }
 
     var body: some View {
-        if let space = library.space(spaceId), folderId == nil || folder(in: space) != nil {
-            contents(space)
-        } else if library.me == nil {
-            if library.failed.contains(.me) {
-                LoadFailed { await library.loadMe(announce: true) }
+        Group {
+            if let space = library.space(spaceId), folderId == nil || folder(in: space) != nil {
+                contents(space)
+            } else if library.me == nil {
+                if library.failed.contains(.me) {
+                    LoadFailed { await library.loadMe(announce: true) }
+                } else {
+                    ProgressView()
+                }
             } else {
-                ProgressView()
+                ContentUnavailableView(
+                    folderId == nil ? "No such space" : "No such folder", systemImage: "questionmark.folder")
             }
-        } else {
-            ContentUnavailableView(
-                folderId == nil ? "No such space" : "No such folder", systemImage: "questionmark.folder")
         }
+        // While it loads or after it failed, the page is the app's grey too.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
     }
 
     private func folder(in space: ServerSpace) -> ServerFolder? {
