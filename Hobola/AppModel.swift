@@ -829,10 +829,24 @@ final class AppModel {
                 // Recent calls were labelled when a voice heard at length could still
                 // match someone who only sounds alike, so they are labelled once more.
                 let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+                let before = Dictionary(self.segments.map { ($0.id, $0.turns) }, uniquingKeysWith: { first, _ in first })
+                var labelledAll = true
                 for call in CallStore.load() where call.speakersSettled == true && call.startedAt > cutoff {
-                    await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
+                    let labelled = await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
+                    labelledAll = labelledAll && labelled
                 }
-                UserDefaults.standard.set(true, forKey: Self.callRelabelKey)
+                // Notes already written name the old speakers, so they are written again.
+                let stale = Set(
+                    self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
+                        .compactMap { self.topicAssignments[$0.id]?.topic }
+                        .filter { self.notes[$0] != nil })
+                if !stale.isEmpty {
+                    try? await self.noteWriter.notes.remove(stale)
+                    await self.reloadNotes()
+                    self.checkForNotesNow()
+                }
+                // A call whose audio couldn't be read is tried again next launch.
+                if labelledAll { UserDefaults.standard.set(true, forKey: Self.callRelabelKey) }
             }
             while !Task.isCancelled {
                 await self?.runSpeakerPasses()
@@ -982,8 +996,10 @@ final class AppModel {
 
     /// Labels the conversations around a time range again, for an iPhone
     /// recording transcribed after its conversation was already labelled.
-    private func relabelSpeakers(from start: Date, to end: Date) async {
-        guard let speakerPass else { return }
+    /// False when a conversation couldn't be labelled.
+    @discardableResult
+    private func relabelSpeakers(from start: Date, to end: Date) async -> Bool {
+        guard let speakerPass else { return false }
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
@@ -991,9 +1007,13 @@ final class AppModel {
             $0.track != .mic && $0.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
                 && $0.start < end.addingTimeInterval(SpeakerPass.conversationGap)
         }
+        var labelledAll = true
         for chunk in SpeakerPass.chunks(around) {
-            await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false))
+            let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false)
+            if update.turns.isEmpty { labelledAll = false }
+            await applySpeakers(update)
         }
+        return labelledAll
     }
 
     /// Runs speaker detection again over every recording. Every conversation is

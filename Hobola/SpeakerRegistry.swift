@@ -102,7 +102,7 @@ actor SpeakerRegistry {
     /// above 0.32.
     private static let sureThreshold: Float = 0.3
     private static let sureSeconds = SpeakerProfile.wellHeardSeconds
-    /// How long a briefly heard speaker still matches a long voice loosely.
+    /// How long after it is first heard a briefly heard speaker still matches a long voice loosely.
     private static let roughLifetime: TimeInterval = 24 * 3600
     /// Below this distance (and with enough speech) the match also refines the centroid.
     private static let updateThreshold: Float = 0.3
@@ -227,14 +227,14 @@ actor SpeakerRegistry {
     ///
     /// `soloSeconds` is how much solo speech the embedding comes from, heard
     /// at `date`. With a minute or more it has to be closer. The exception is
-    /// a speaker first heard briefly in the last day, whose rough signature
+    /// a speaker first heard briefly within a day of it, whose rough signature
     /// is usually this same voice from earlier in the conversation.
     private func closest(
         to embedding: [Float], excludingOwner: Bool = false, soloSeconds: Double = 0, at date: Date = .distantFuture
     ) -> (UUID, Float)? {
         func threshold(_ profile: SpeakerProfile) -> Float {
             guard soloSeconds >= Self.sureSeconds else { return Self.matchThreshold }
-            let isRoughAndRecent = !profile.isWellHeard && profile.lastSeen > date.addingTimeInterval(-Self.roughLifetime)
+            let isRoughAndRecent = !profile.isWellHeard && abs(profile.firstSeen.timeIntervalSince(date)) < Self.roughLifetime
             return isRoughAndRecent ? Self.matchThreshold : Self.sureThreshold
         }
         let candidates = profiles.values
@@ -368,7 +368,12 @@ actor SpeakerRegistry {
 
         for index in voices.indices where ids[index] == nil {
             guard let embedding = voices[index].embedding else { continue }
-            ids[index] = closest(to: embedding, excludingOwner: remote.contains(index))?.0
+            // Voices taken out of the owner's group are here too, and can be long.
+            let voice = voices[index]
+            ids[index] =
+                closest(to: embedding, excludingOwner: remote.contains(index), soloSeconds: voice.soloSeconds, at: voice.date)?.0
+                ?? (voice.soloSeconds >= Self.minNewSpeakerSeconds
+                    ? addVoice(centroid: embedding, seconds: voice.soloSeconds, at: voice.date) : nil)
         }
         save()
         return ids
@@ -580,6 +585,7 @@ actor SpeakerRegistry {
             destination.centroid = normalized(
                 zip(destination.centroid, source.centroid).map { $0 * destinationWeight + $1 * sourceWeight })
         }
+        if !source.centroid.isEmpty { destination.voiceSeconds = destination.heardSeconds + source.heardSeconds }
         destination.speechSeconds += source.speechSeconds
         destination.firstSeen = min(destination.firstSeen, source.firstSeen)
         destination.lastSeen = max(destination.lastSeen, source.lastSeen)
