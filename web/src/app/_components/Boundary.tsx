@@ -10,7 +10,7 @@ import { Failed, Missing } from "./Problem";
 import { PageSkeleton } from "./Skeleton";
 
 /** Whether the server said there's no such thing for this person, as opposed to not answering. */
-function isMissing(error: unknown) {
+export function isMissing(error: unknown) {
   return (
     error instanceof TRPCClientError &&
     ["NOT_FOUND", "FORBIDDEN"].includes(
