@@ -20,6 +20,9 @@
     /// yet" rows count a day back from, for a copy of data that has aged.
     /// `HOBOLA_PALETTE=<words>` opens ⌘K with them typed, and
     /// `HOBOLA_BENCH=palette` times it and quits (see `PaletteBenchmark`).
+    /// `HOBOLA_DARK=1` shows a `HOBOLA_ROUTE` window in dark mode whatever
+    /// the system is in, as `HOBOLA_LIGHT=1` does for light. `HOBOLA_KEYS=<file>`
+    /// plays key presses written to that file (see `DebugKeys`).
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 

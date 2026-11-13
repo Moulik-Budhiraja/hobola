@@ -59,6 +59,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
+                if ProcessInfo.processInfo.environment["HOBOLA_DARK"] == "1" { NSApp.appearance = NSAppearance(named: .darkAqua) }
                 // HOBOLA_MENUS=1 gives the test window its menu bar, so menu shortcuts can be tried.
                 if ProcessInfo.processInfo.environment["HOBOLA_MENUS"] == "1" { NSApp.setActivationPolicy(.regular) }
                 window.orderBack(nil)
@@ -343,6 +344,7 @@ struct MainView: View {
                 }
             }
             .task { await PaletteBenchmark.runIfAsked(model) }
+            .task { await DebugKeys.runIfAsked(model) }
             .task {
                 guard DebugRun.isTour else { return }
                 // Waits for the saved data to load.
