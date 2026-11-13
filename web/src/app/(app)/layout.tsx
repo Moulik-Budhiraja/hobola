@@ -1,4 +1,7 @@
+import { cookies } from "next/headers";
+
 import { QueryBoundary } from "~/app/_components/Boundary";
+import { collapsedCookie, parseCollapsed } from "~/app/_components/folders";
 import { SearchProvider } from "~/app/_components/Search";
 import { Shell } from "~/app/_components/Shell";
 import { ToastProvider } from "~/app/_components/Toast";
@@ -18,12 +21,15 @@ export default async function AppLayout({
   const user = await requireUser();
   // The sidebar renders on the server with these, so they're waited for.
   await Promise.all([api.spaces.list.prefetch(), api.notes.count.prefetch()]);
+  const collapsed = parseCollapsed(
+    (await cookies()).get(collapsedCookie)?.value,
+  );
   return (
     <HydrateClient>
       <ViewerProvider viewer={user}>
         <ToastProvider>
           <SearchProvider>
-            <Shell>
+            <Shell collapsed={collapsed}>
               <QueryBoundary>{children}</QueryBoundary>
             </Shell>
           </SearchProvider>

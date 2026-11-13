@@ -30,3 +30,22 @@ export function folderDestinations(folders: FolderNode[], folderId: string) {
   }
   return folderOptions(folders).filter(({ folder }) => !inside.has(folder.id));
 }
+
+/**
+ * The cookie that keeps which folders are closed in the sidebar, so the
+ * server draws the sidebar that way too rather than the browser closing them
+ * after the page appears.
+ */
+export const collapsedCookie = "hobola.collapsedFolders";
+
+/** The folder ids in the cookie, or none if it's missing or garbled. */
+export function parseCollapsed(value: string | undefined): string[] {
+  try {
+    const saved: unknown = JSON.parse(decodeURIComponent(value ?? "[]"));
+    return Array.isArray(saved)
+      ? saved.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}

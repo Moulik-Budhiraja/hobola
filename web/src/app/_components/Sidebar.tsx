@@ -20,14 +20,14 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "~/trpc/react";
 
 import { pathTo, useCreateSpace, type NoteScope, type Space } from "./cache";
-import { childrenOf } from "./folders";
+import { childrenOf, collapsedCookie } from "./folders";
 import { initial } from "./format";
 import { SearchField, useSearch } from "./Search";
 import { Icon, InlineName } from "./ui";
 import { useViewer } from "./Viewer";
 
 /** Like the Mac's: search, Home, then My notes and each space with its folders, then the account. */
-export function Sidebar() {
+export function Sidebar({ collapsed: saved }: { collapsed: string[] }) {
   const search = useSearch();
   // Nothing is selected while results are in place of the page.
   const pathname = usePathname();
@@ -38,7 +38,7 @@ export function Sidebar() {
   const mine = api.notes.count.useQuery();
   const [adding, setAdding] = useState(false);
   const create = useCreateSpace();
-  const [collapsed, toggle] = useCollapsed(spaces, pathname);
+  const [collapsed, toggle] = useCollapsed(spaces, pathname, saved);
 
   return (
     <nav className="bg-sidebar border-line flex h-full flex-col border-r px-2.5 pt-3 pb-3">
@@ -144,51 +144,52 @@ export function Sidebar() {
   );
 }
 
-const collapsedKey = "hobola.collapsedFolders";
+function remember(collapsed: ReadonlySet<string>) {
+  document.cookie = `${collapsedCookie}=${encodeURIComponent(JSON.stringify([...collapsed]))}; path=/; max-age=31536000; samesite=lax`;
+}
+
+/** The folders above a folder's page, which open when it does so its row shows. */
+function foldersAbove(spaces: Space[], pathname: string) {
+  const match = /^\/spaces\/([^/]+)\/folders\/([^/]+)$/.exec(pathname);
+  const space = spaces.find((s) => s.id === match?.[1]);
+  if (!space || !match) return [];
+  return pathTo(space, match[2]!)
+    .slice(0, -1)
+    .map((folder) => folder.id);
+}
 
 /**
- * Which folders are closed in the sidebar, remembered in this browser.
- * Opening a folder's page opens the folders above it, so its row shows.
+ * Which folders are closed in the sidebar, remembered in this browser in a
+ * cookie the server reads too. Opening a folder's page opens the folders
+ * above it, so its row shows.
  */
-function useCollapsed(spaces: Space[], pathname: string) {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [loaded, setLoaded] = useState(false);
+function useCollapsed(spaces: Space[], pathname: string, saved: string[]) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => {
+    const above = foldersAbove(spaces, pathname);
+    return new Set(saved.filter((id) => !above.includes(id)));
+  });
   const change = useCallback(
     (update: (ids: Set<string>) => void) =>
       setCollapsed((previous) => {
         const next = new Set(previous);
         update(next);
         if (next.size === previous.size) return previous;
-        try {
-          localStorage.setItem(collapsedKey, JSON.stringify([...next]));
-        } catch {}
+        remember(next);
         return next;
       }),
     [],
   );
   useEffect(() => {
-    try {
-      const saved: unknown = JSON.parse(
-        localStorage.getItem(collapsedKey) ?? "[]",
-      );
-      if (Array.isArray(saved)) {
-        setCollapsed(
-          new Set(saved.filter((id): id is string => typeof id === "string")),
-        );
-      }
-    } catch {}
-    setLoaded(true);
+    // Folders the page opened as it loaded stay open.
+    if (collapsed.size !== saved.length) remember(collapsed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (!loaded) return;
-    const match = /^\/spaces\/([^/]+)\/folders\/([^/]+)$/.exec(pathname);
-    const space = spaces.find((s) => s.id === match?.[1]);
-    if (!space || !match) return;
-    const above = pathTo(space, match[2]!).slice(0, -1);
-    change((ids) => above.forEach((folder) => ids.delete(folder.id)));
+    const above = foldersAbove(spaces, pathname);
+    change((ids) => above.forEach((id) => ids.delete(id)));
     // Only when the page changes, so a folder above it can be closed again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname, loaded]);
+  }, [pathname]);
   const toggle = useCallback(
     (id: string) =>
       change((ids) => {
