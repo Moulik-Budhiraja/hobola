@@ -91,6 +91,8 @@ final class RecordingImports {
                 failure = error.localizedDescription
             }
         }
+        // Nothing is waiting, so a copy still here was left by a run that was cut off.
+        try? FileManager.default.removeItem(at: Self.folderURL)
         status = failure.map(Status.failed) ?? .done(lines: lines, alreadyImported: alreadyImported)
     }
 
@@ -113,9 +115,12 @@ final class RecordingImports {
         let created = values?.creationDate ?? values?.contentModificationDate ?? Date()
         let duration = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.fileFormat.sampleRate } ?? 0
 
-        // Copied in beside the iPhone's recordings, so the original can go at any time.
-        try FileManager.default.createDirectory(at: RecordingInbox.folderURL, withIntermediateDirectories: true)
-        let local = RecordingInbox.folderURL.appendingPathComponent("\(id).\(url.pathExtension)")
+        // Copied in, so the original can go at any time. Not beside the
+        // iPhone's recordings: Forget empties that folder, which would take
+        // a recording waiting its turn here. What Forget covers is left out
+        // of an import as it's transcribed.
+        try FileManager.default.createDirectory(at: Self.folderURL, withIntermediateDirectories: true)
+        let local = Self.folderURL.appendingPathComponent("\(id).\(url.pathExtension)")
         try? FileManager.default.removeItem(at: local)
         do {
             try FileManager.default.copyItem(at: url, to: local)
@@ -132,6 +137,9 @@ final class RecordingImports {
         print("Imported recording \(url.lastPathComponent): \(added) utterances")
         return added
     }
+
+    /// Where a recording is kept while it's imported.
+    static let folderURL = TranscriptStore.dataURL.appendingPathComponent("Imports", isDirectory: true)
 
     /// Recordings imported in full, by ID.
     private static let doneKey = "importedRecordings"
