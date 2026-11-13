@@ -108,12 +108,8 @@ struct NoteScreen: View {
                         Image(systemName: placeIcon(note))
                     }
                     .accessibilityLabel("Move")
-                    ShareMenu(noteId: note.id, inSpace: note.spaceId != nil)
-                } else {
-                    Button("Copy Link", systemImage: "link") {
-                        library.copy(NotesServer.url("/notes/\(note.id)").absoluteString, "Link copied")
-                    }
                 }
+                ShareMenu(note: note, mine: mine)
             }
         }
         .sheet(isPresented: $moving) {
@@ -301,17 +297,31 @@ struct CopyLinkMenu: View {
     }
 }
 
-/// Copy a link with the access chosen, and see or turn off the links already made.
+/// The note's text as Markdown, to copy or hand to the share sheet, for
+/// anyone reading it. Its owner can also copy a link with the access chosen,
+/// and see or turn off the links already made.
 private struct ShareMenu: View {
-    let noteId: String
-    let inSpace: Bool
+    let note: SharedNote
+    let mine: Bool
 
     @Environment(Library.self) private var library
+    @AppStorage("linkTranscript") private var transcript = true
 
     var body: some View {
-        let live = (library.links[noteId] ?? []).filter { $0.revokedAt == nil }
+        let noteId = note.id
+        let live = mine ? (library.links[noteId] ?? []).filter { $0.revokedAt == nil } : []
+        let markdown = NoteExport.markdown(note, includesTranscript: transcript)
         Menu {
-            CopyLinkMenu(noteId: noteId, inSpace: inSpace)
+            if mine {
+                CopyLinkMenu(noteId: noteId, inSpace: note.spaceId != nil)
+            } else {
+                if !note.transcript.isEmpty {
+                    Toggle("Include Transcript", isOn: $transcript)
+                }
+                Button("Copy Link", systemImage: "link") {
+                    library.copy(NotesServer.url("/notes/\(noteId)").absoluteString, "Link copied")
+                }
+            }
             if !live.isEmpty {
                 Section("Links That Work Now") {
                     ForEach(live) { link in
@@ -326,11 +336,22 @@ private struct ShareMenu: View {
                     }
                 }
             }
+            Section {
+                Button("Copy as Markdown", systemImage: "doc.on.doc") {
+                    library.copy(markdown)
+                }
+                ShareLink(item: markdown, subject: Text(note.title), preview: SharePreview(note.title)) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
+                }
+            }
         } label: {
             Image(systemName: "square.and.arrow.up")
         }
         .accessibilityLabel("Share")
-        .task { await library.loadLinks(noteId) }
+        // Whose note it is isn't known until the account has loaded.
+        .task(id: mine) {
+            if mine { await library.loadLinks(noteId) }
+        }
     }
 
     private func label(_ link: ServerLink) -> String {
