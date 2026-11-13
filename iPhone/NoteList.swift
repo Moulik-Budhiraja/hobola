@@ -144,6 +144,12 @@ struct NoteSections: View {
 struct NoteRow: View {
     let note: SharedNoteSummary
     var here: Place?
+    /// In search results: text from the note, in place of the people.
+    var snippet: String?
+    /// The words searched for, marked in the title and the snippet.
+    var words: [String] = []
+    /// The day beside the title, for a list without day headings.
+    var showsDay = false
 
     @Environment(Library.self) private var library
     @State private var moving = false
@@ -154,12 +160,28 @@ struct NoteRow: View {
             HStack(spacing: 12) {
                 FaceStack(faces: note.faces ?? [])
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(note.title)
-                        .font(Theme.headline)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(detail(mine: mine))
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(Highlight.mark(note.title, words))
+                            .font(Theme.headline)
                             .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if showsDay {
+                            Text(Format.lastTalked(note.startedAt))
+                                .font(Theme.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let snippet, !snippet.isEmpty {
+                            Text(Highlight.mark(snippet.replacingOccurrences(of: "\n", with: " "), words))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        } else {
+                            Text(detail(mine: mine))
+                                .lineLimit(1)
+                        }
                         Spacer(minLength: 0)
                         if let icon = placeIcon {
                             Image(systemName: icon)
@@ -188,10 +210,11 @@ struct NoteRow: View {
         }
     }
 
-    /// "6:11 PM · Jeffrey, Moulik".
+    /// "6:11 PM · Jeffrey, Moulik", or only the names when the day is beside the title.
     private func detail(mine: Bool) -> String {
         let names = note.people.isEmpty ? [mine ? "Me" : note.ownerName ?? ""] : note.people
         let first = names.compactMap { $0.split(separator: " ").first.map(String.init) }
+        if showsDay, !first.isEmpty { return first.joined(separator: ", ") }
         let time = Format.time(note.startedAt)
         return first.isEmpty ? time : "\(time) · \(first.joined(separator: ", "))"
     }

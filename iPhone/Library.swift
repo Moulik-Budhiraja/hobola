@@ -260,6 +260,18 @@ final class Library {
         await loadCount()
     }
 
+    /// Notes and transcript lines that match what was typed. Nil when the
+    /// server couldn't be asked, or a newer search took this one's place.
+    func search(_ query: String) async -> SearchResults? {
+        let input = JSON.object(["query": .string(query)])
+        switch await attempt({ try await $0.query("notes.search", input, as: SearchResults.self) }) {
+        case .success(let results): return results
+        // A server from before there was search has no such procedure.
+        case .failure(.failed(status: 404, _)): return SearchResults()
+        case .failure: return nil
+        }
+    }
+
     // MARK: - Notes
 
     /// Moves one of the viewer's notes to a space or folder, or back to only My notes.

@@ -65,6 +65,10 @@ struct RootView: View {
                         .accessibilityLabel("Spaces")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        NavigationLink(value: Route.search("")) {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Search")
                         Button {
                             sheet = .recordings
                         } label: {
@@ -85,6 +89,8 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) {
             FloatingRecorder { sheet = .recordings }
+                // Stays put when the keyboard comes up, as in search.
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -100,12 +106,13 @@ struct RootView: View {
     #if DEBUG
         /// `HOBOLA_SCREEN` opens a screen at launch, for checking screens in
         /// the simulator: "places", "account", "recordings", "record:<seconds>", "note:<id>",
-        /// "space:<id>", "folder:<space>:<folder>" or "members:<space>".
+        /// "space:<id>", "folder:<space>:<folder>", "members:<space>" or "search:<words>".
         private func openDebugScreen() {
             guard let screen = ProcessInfo.processInfo.environment["HOBOLA_SCREEN"] else { return }
             let parts = screen.split(separator: ":").map(String.init)
             switch parts.first {
             case "places": path = [.places]
+            case "search": path = [.search(parts.dropFirst().joined(separator: ":"))]
             case "account": sheet = .account
             case "recordings": sheet = .recordings
             case "record" where parts.count == 2:
