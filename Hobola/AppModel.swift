@@ -248,11 +248,13 @@ final class AppModel {
         return lines
     }
 
-    /// Plays one line's audio.
-    func play(_ segmentId: UUID, turnIndex: Int) {
+    /// Plays one line's audio. `limit` stops a long line after that many seconds.
+    func play(_ segmentId: UUID, turnIndex: Int, limit: TimeInterval? = nil) {
         guard let segment = segments.first(where: { $0.id == segmentId }) else { return }
         let turn = segment.turns?.indices.contains(turnIndex) == true ? segment.turns?[turnIndex] : nil
-        clips.play(store.audioURL(for: segment), from: turn?.start ?? 0, to: turn?.end)
+        let start = turn?.start ?? 0
+        let end = [turn?.end, limit.map { start + $0 }].compactMap { $0 }.min()
+        clips.play(store.audioURL(for: segment), from: start, to: end)
     }
 
     /// Runs the segmenter and note writer now instead of waiting for the next check.
@@ -794,7 +796,7 @@ final class AppModel {
     /// then was labelled with its whole conversation and taught the voices.
     private static let speakerPassKey = "speakerPassFinishedThrough"
 
-    private static let callRelabelKey = "callsRelabelledForCloseMatch"
+    private static let callRelabelKey = "callsRelabelledForCloseMatch2"
 
     private var speakerPassFinishedThrough: Date {
         get { UserDefaults.standard.object(forKey: Self.speakerPassKey) as? Date ?? .distantPast }
@@ -1004,12 +1006,14 @@ final class AppModel {
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
-        let around = segments.filter {
-            $0.track != .mic && $0.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
-                && $0.start < end.addingTimeInterval(SpeakerPass.conversationGap)
+        // Whole conversations, so each voice is judged on everything it said.
+        let around = SpeakerPass.chunks(segments.filter { $0.track != .mic }).filter { chunk in
+            guard let first = chunk.first, let last = chunk.last else { return false }
+            return last.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
+                && first.start < end.addingTimeInterval(SpeakerPass.conversationGap)
         }
         var labelledAll = true
-        for chunk in SpeakerPass.chunks(around) {
+        for chunk in around {
             let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false)
             if update.turns.isEmpty { labelledAll = false }
             await applySpeakers(update)
