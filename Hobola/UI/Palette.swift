@@ -359,7 +359,12 @@ final class Palette {
     }
 
     private func playCandidate() {
-        guard let model, let line = sample(highlightedPerson?.id) else { return }
+        guard let model else { return }
+        guard let line = sample(highlightedPerson?.id) else {
+            // The candidate that was playing has left the list, or this one has nothing to play.
+            if !playsSource { model.clips.stop() }
+            return
+        }
         playsSource = false
         model.play(line.segmentId, turnIndex: line.turnIndex, limit: Library.sampleSeconds)
     }
@@ -423,6 +428,7 @@ private struct PalettePanel: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 1) {
+                                if rows.isEmpty, !palette.text.isEmpty { SectionLabel(title: "No results", isFirst: true) }
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                                     if row.section != (index > 0 ? rows[index - 1].section : nil), let section = row.section {
                                         SectionLabel(title: section, isFirst: index == 0)

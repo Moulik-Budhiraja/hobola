@@ -388,6 +388,9 @@ Built as specified, with these additions found while using it:
 - ⌘Z in the panel undoes the last change to a voice whenever the field is empty. With text in the field it undoes typing.
 - On the People page the cards are two across, so ← → move along a row of cards and ↑ ↓ move between rows.
 - Debug builds: `HOBOLA_MENUS=1` gives the test window its menu bar, and an offline run with a data copy can name, merge and discard.
+- With Audition While Browsing on, the voice the highlight leaves stops at once, including when the next one has nothing to play.
+- In the merge step, a candidate's clip stops when typing takes that candidate out of the list.
+- Every pull request that touches the app is built for release and tested on the release runner (`.github/workflows/check-app.yml`).
 
 Walkthroughs, by key presses only, on a debug build with a copy of real data. Phase 1 has no ⌘K yet, so both start on the People page:
 

@@ -121,6 +121,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func auditionRow(_ model: AppModel) {
         audition?.cancel()
         guard UserDefaults.standard.bool(forKey: AppModel.auditionKey), let id = model.focus.row else { return }
+        // The voice the highlight just left stops at once, whether or not the next one has anything to play.
+        model.clips.stop()
         audition = Task {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, model.focus.row == id, let line = model.palette.sample(id) else { return }
