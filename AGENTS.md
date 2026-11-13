@@ -11,3 +11,7 @@ Rules for every build you or your subagents launch:
 3. Before launching anything, run `scripts/check-launch.sh <app>`. It reads `codesign -dr -` and the keychain functions the main executable imports, and fails unless the build meets rule 1 or rule 2.
 
 Test runs also never take focus or show windows on the owner's screens. `HOBOLA_QUIET=1` hides the menu bar icon and opens windows off screen for an agent's own display.
+
+## Which Mac runs what
+
+Don't use Background Computer Use (BCU) or open app windows on Moulik's main Mac. Each time BCU opens a window it adds a virtual display and removes it a minute later, and every display change shrinks the windows Moulik is working in. Timing runs that launch Hobola Perf, UI driving and screenshots go to a Mac set aside for agents (Ralph's Mac mini, T3 environment 3c9d43bf-9abc-4d4f-ac6a-bdf19bb8b18d) through delegate_task, with the repo pushed so it can check out the branch. Code reading, builds, tests and headless xctrace runs that open no windows can stay on the main Mac. Pass this rule on to any agent you delegate to. scripts/perf/README.md describes the timing runs.
