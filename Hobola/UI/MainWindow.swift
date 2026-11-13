@@ -71,7 +71,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         // Don't start in a field, which SwiftUI focuses once the window shows.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { window.makeFirstResponder(nil) }
+        // Unless ⌘K opened the palette meanwhile: its field is meant to have the keyboard.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if !model.palette.isOpen { window.makeFirstResponder(nil) }
+        }
     }
 
     #if DEBUG

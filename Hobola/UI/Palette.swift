@@ -143,7 +143,7 @@ final class Palette {
     @ObservationIgnored private var instantItems: [String: PaletteItem] = [:]
     @ObservationIgnored private var slowItems: [String: PaletteItem] = [:]
     @ObservationIgnored private var index = PaletteIndex()
-    @ObservationIgnored private var indexedVersion = -1
+    @ObservationIgnored private var indexedVersion = ""
     @ObservationIgnored let search = PaletteSearch()
     /// ⌘K's text while a step is open over it.
     @ObservationIgnored private var rootText = ""
@@ -217,12 +217,28 @@ final class Palette {
         if let entry = list.land(rows.map(\.entry), for: query), step == .root, let item = item(entry.id) { run(item) }
     }
 
-    /// The same query over a library that changed: a voice named, a line heard.
+    /// Changes whenever anything ⌘K lists does: the library, the workspace's
+    /// notes, or its spaces and folders.
+    func dataVersion(_ model: AppModel) -> String {
+        _ = model.library
+        var hasher = Hasher()
+        for space in model.sharing.me?.spaces ?? [] {
+            hasher.combine(space.id)
+            hasher.combine(space.name)
+            for folder in space.folders {
+                hasher.combine(folder.id)
+                hasher.combine(folder.name)
+            }
+        }
+        return "\(model.libraryVersion)|\(model.sharing.copiesVersion)|\(hasher.finalize())"
+    }
+
+    /// The same query over data that changed: a voice named, a line heard, a note shared.
     func refresh() {
         guard let model, isOpen else { return }
-        _ = model.library
-        guard model.libraryVersion != indexedVersion else { return }
-        indexedVersion = model.libraryVersion
+        let version = dataVersion(model)
+        guard version != indexedVersion else { return }
+        indexedVersion = version
         index = Self.index(model)
         guard stack.first == .root else { return }
         let query = list.text
@@ -257,9 +273,9 @@ final class Palette {
         // Opened again within 30 seconds, the last search is back, selected so typing replaces it.
         let restored = closedAt.map { Date().timeIntervalSince($0) < 30 } == true ? lastQuery : ""
         setText(restored)
-        _ = model.library
-        if model.libraryVersion != indexedVersion {
-            indexedVersion = model.libraryVersion
+        let version = dataVersion(model)
+        if version != indexedVersion {
+            indexedVersion = version
             index = Self.index(model)
         }
         typed()
@@ -276,8 +292,7 @@ final class Palette {
     /// so the first open has no more to build than any other.
     func prime() {
         guard let model, !isOpen, list.entries.isEmpty, !model.segments.isEmpty else { return }
-        _ = model.library
-        indexedVersion = model.libraryVersion
+        indexedVersion = dataVersion(model)
         index = Self.index(model)
         typed()
         // The first row's voice is looked up now, not on the first open.
@@ -856,15 +871,15 @@ private struct PalettePanel: View {
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1) }
         .shadow(color: .black.opacity(0.35), radius: 20, y: 12)
         // The library is read here so a change to it brings the rows up to date.
-        .onChange(of: palette.isOpen ? libraryVersion : -1) { palette.refresh() }
+        .onChange(of: palette.isOpen ? dataVersion : "") { palette.refresh() }
         .onChange(of: model.segments.isEmpty, initial: true) { _, isEmpty in if !isEmpty { palette.prime() } }
         .onChange(of: palette.stack) { focus() }
         .onChange(of: palette.selectsText) { selectText() }
     }
 
-    private var libraryVersion: Int {
+    private var dataVersion: String {
         _ = library
-        return model.libraryVersion
+        return palette.dataVersion(model)
     }
 
     /// Puts the typing in the panel's field. Asked for again a moment later:
