@@ -144,6 +144,17 @@ struct RecordingsView: View {
                                         }
                                     }
                                 }
+                                // On the row, so it points at the recording rather than the record button.
+                                .confirmationDialog(
+                                    "Delete this recording?",
+                                    isPresented: Binding(
+                                        get: { deleting?.id == session.id }, set: { if !$0 { deleting = nil } }),
+                                    titleVisibility: .visible
+                                ) {
+                                    Button("Delete", role: .destructive) { recordings.discard(session) }
+                                } message: {
+                                    Text("It hasn't been transcribed yet.")
+                                }
                         }
                     }
                 }
@@ -157,14 +168,6 @@ struct RecordingsView: View {
                 }
             }
             .refreshable { await recordings.check() }
-            .confirmationDialog(
-                "Delete this recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                titleVisibility: .visible, presenting: deleting
-            ) { session in
-                Button("Delete", role: .destructive) { recordings.discard(session) }
-            } message: { _ in
-                Text("It hasn't been transcribed yet.")
-            }
         }
         .presentationDragIndicator(.visible)
     }
