@@ -17,5 +17,6 @@ for (const user of Object.values(seeded.users)) {
   console.log(
     `  document.cookie = "authjs.session-token=${user.session}; path=/; max-age=2592000"`,
   );
-  console.log(`  device token: ${user.token}\n`);
+  console.log(`  device token: ${user.token}`);
+  console.log(`  phone token: ${user.phoneToken}\n`);
 }

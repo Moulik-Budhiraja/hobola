@@ -40,7 +40,13 @@ function daysAgo(days: number, hour: number, minute = 0) {
 export type Seeded = {
   users: Record<
     "ana" | "ben" | "cara" | "dan",
-    { id: string; name: string; token: string; session: string }
+    {
+      id: string;
+      name: string;
+      token: string;
+      phoneToken: string;
+      session: string;
+    }
   >;
   spaces: { product: string; board: string };
   folders: Record<
@@ -55,7 +61,7 @@ export async function seed(client: Client): Promise<Seeded> {
     client.execute({ sql, args });
   const now = seconds(new Date());
 
-  // People, each with a Mac's token and a browser session.
+  // People, each with a Mac's token, an iPhone's token and a browser session.
   const users = {} as Seeded["users"];
   for (const [key, name] of [
     ["ana", "Ana Reyes"],
@@ -85,12 +91,19 @@ export async function seed(client: Client): Promise<Seeded> {
       "INSERT INTO hobola_session (sessionToken, userId, expires) VALUES (?, ?, ?)",
       [session, id, now + 30 * 86_400],
     );
-    users[key] = { id, name, token, session };
+    const phoneToken = randomBytes(36).toString("base64url");
+    await run(
+      "INSERT INTO hobola_device (id, userId, name, kind, home, tokenHash, createdAt) VALUES (?, ?, ?, 'phone', 0, ?, ?)",
+      [
+        crypto.randomUUID(),
+        id,
+        `${name.split(" ")[0]}'s iPhone`,
+        hash(phoneToken),
+        now,
+      ],
+    );
+    users[key] = { id, name, token, phoneToken, session };
   }
-  await run(
-    "INSERT INTO hobola_device (id, userId, name, kind, home, tokenHash, createdAt) VALUES (?, ?, 'Ana''s iPhone', 'phone', 0, ?, ?)",
-    [crypto.randomUUID(), users.ana.id, hash(randomBytes(36).toString()), now],
-  );
 
   // Spaces. Ana, Ben and Cara are in Product. Only Ben and Cara are in Board.
   const spaces = { product: "seed-product", board: "seed-board" };
@@ -282,7 +295,7 @@ export async function seed(client: Client): Promise<Seeded> {
     folder: folders.q3,
     title: "Q3 planning",
     start: daysAgo(1, 14, 30),
-    body: "We agreed on three bets for the quarter.\n\n- Search on the web and the phone\n- Faster sync\n- A launch in September\n\n@S2 will write up the plan.",
+    body: "We agreed on three bets for the quarter.\n\n- Search on the web and the phone\n- Faster sync\n- A launch in September, run as in the [launch day run-through](/notes/seed-note-launch)\n\n@S2 will write up the plan.",
     others: [["Ben", "ben"]],
     transcript: [
       conversation(daysAgo(1, 14, 30), [
