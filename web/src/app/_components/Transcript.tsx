@@ -54,8 +54,19 @@ export function Transcript({
                   key={index}
                   className="flex flex-col gap-0.5 print:break-inside-avoid"
                 >
-                  <div className="text-[12px] font-semibold" style={{ color }}>
-                    {person?.name ?? "Unknown"}
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span
+                      className="text-[12px] font-semibold"
+                      style={{ color }}
+                    >
+                      {person?.name ?? "Unknown"}
+                    </span>
+                    {/* When this person started talking, in the reader's time. */}
+                    <When
+                      date={run.lines[0]!.start}
+                      style="time"
+                      className="text-text-3 shrink-0 text-[11px] tabular-nums"
+                    />
                   </div>
                   {run.lines.map((line, i) => (
                     <p
