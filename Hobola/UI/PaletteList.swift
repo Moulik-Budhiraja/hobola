@@ -44,6 +44,18 @@ enum PaletteMatch {
     }
 }
 
+/// What ⌘Z means while a field has the keyboard: the field's own typing, or
+/// the last change to a voice.
+enum PanelUndo {
+    /// A field keeps its own undo. The panel's field gives ⌘Z to the change
+    /// while it is empty, and while the change is newer than anything typed,
+    /// which is as long as its undo line shows.
+    static func undoesChange(fieldCanUndo: Bool, fieldIsEmpty: Bool, isPanelOpen: Bool, hasChange: Bool, changeIsNewest: Bool) -> Bool {
+        guard fieldCanUndo else { return true }
+        return isPanelOpen && hasChange && (fieldIsEmpty || changeIsNewest)
+    }
+}
+
 /// Cuts a line so its match shows in a one-line row.
 enum Snippet {
     /// Characters of a said line that fit before the row's time.

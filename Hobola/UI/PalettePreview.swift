@@ -98,12 +98,13 @@ struct PaletteItemRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 0) {
                 mark.frame(width: FaceStack.width, alignment: .leading)
+                    .padding(.trailing, 10)
                 Text(title)
                     .font(Theme.body)
                     .lineLimit(1)
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 data
                     .font(Theme.subheadline)
                     .foregroundStyle(.secondary)

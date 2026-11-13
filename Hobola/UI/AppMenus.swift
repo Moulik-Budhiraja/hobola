@@ -7,33 +7,40 @@ import SwiftUI
 // main window is open.
 
 /// Undo and Redo for changes made by hand. A field being typed in keeps its
-/// own undo. The one exception is the panel's field while it is empty, as it
-/// is straight after a voice is named: there ⌘Z takes back the naming, not
-/// the typing that led to it.
+/// own undo. The one exception is the panel's field: while it is empty, as it
+/// is straight after a voice is named, or while the undo line is showing and
+/// nothing has been typed since, ⌘Z takes back the change, not the typing.
 struct UndoMenuItems: View {
     let model: AppModel
 
-    private var field: NSTextView? { NSApp.keyWindow?.firstResponder as? NSTextView }
-
     var body: some View {
-        Button(model.undoTitle) {
-            let isEmptyPanelField = model.palette.isOpen && field?.string.isEmpty == true
-            if let field, field.undoManager?.canUndo == true, !(isEmptyPanelField && !model.undoStack.isEmpty) {
-                field.undoManager?.undo()
-            } else {
-                model.undo()
-            }
+        Button(model.undoTitle) { Self.undo(model) }
+            .keyboardShortcut("z", modifiers: .command)
+        Button(model.redoTitle) { Self.redo(model) }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+    }
+
+    private static var field: NSTextView? {
+        (NSApp.keyWindow ?? MainWindowController.shared.window)?.firstResponder as? NSTextView
+    }
+
+    static func undo(_ model: AppModel) {
+        let field = field
+        let undoesChange = PanelUndo.undoesChange(
+            fieldCanUndo: field?.undoManager?.canUndo == true, fieldIsEmpty: field?.string.isEmpty == true,
+            isPanelOpen: model.palette.isOpen, hasChange: !model.undoStack.isEmpty,
+            changeIsNewest: model.undoLine.map { $0.at > model.palette.typedAt } ?? false)
+        if undoesChange { model.undo() } else { field?.undoManager?.undo() }
+    }
+
+    static func redo(_ model: AppModel) {
+        let field = field
+        let isEmptyPanelField = model.palette.isOpen && field?.string.isEmpty == true
+        if let field, field.undoManager?.canRedo == true, !(isEmptyPanelField && !model.redoStack.isEmpty) {
+            field.undoManager?.redo()
+        } else {
+            model.redo()
         }
-        .keyboardShortcut("z", modifiers: .command)
-        Button(model.redoTitle) {
-            let isEmptyPanelField = model.palette.isOpen && field?.string.isEmpty == true
-            if let field, field.undoManager?.canRedo == true, !(isEmptyPanelField && !model.redoStack.isEmpty) {
-                field.undoManager?.redo()
-            } else {
-                model.redo()
-            }
-        }
-        .keyboardShortcut("z", modifiers: [.command, .shift])
     }
 }
 

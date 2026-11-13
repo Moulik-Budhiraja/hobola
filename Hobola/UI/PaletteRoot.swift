@@ -390,9 +390,14 @@ extension Palette {
                 return nil
             }
         }
-        // Before anything has been opened, the latest notes stand in.
-        if recent.isEmpty {
-            recent = library.threads.filter { !$0.isUnsorted && !$0.isLive }.map { PaletteItem(kind: .note($0), section: "Recent") }
+        // Until five have been opened, the latest notes fill the rest.
+        if recent.count < 5 {
+            let listed = Set(recent.map(\.id))
+            recent += library.threads.lazy
+                .filter { !$0.isUnsorted && !$0.isLive }
+                .map { PaletteItem(kind: .note($0), section: "Recent") }
+                .filter { !listed.contains($0.id) }
+                .prefix(5 - recent.count)
         }
         return rows + recent.prefix(5)
     }

@@ -208,6 +208,28 @@ final class PaletteReturnTests: XCTestCase {
     }
 }
 
+final class PanelUndoTests: XCTestCase {
+    private func undoesChange(canUndo: Bool = true, isEmpty: Bool = false, isOpen: Bool = true, hasChange: Bool = true, newest: Bool) -> Bool {
+        PanelUndo.undoesChange(
+            fieldCanUndo: canUndo, fieldIsEmpty: isEmpty, isPanelOpen: isOpen, hasChange: hasChange, changeIsNewest: newest)
+    }
+
+    func testAChangeMadeFromASearchIsUndoneBeforeTheTyping() {
+        XCTAssertTrue(undoesChange(newest: true))
+        XCTAssertTrue(undoesChange(isEmpty: true, newest: false))
+    }
+
+    func testTypingAfterAChangeIsUndoneFirst() {
+        XCTAssertFalse(undoesChange(newest: false))
+    }
+
+    func testAFieldOutsideThePanelKeepsItsOwnUndo() {
+        XCTAssertFalse(undoesChange(isOpen: false, newest: true))
+        XCTAssertFalse(undoesChange(hasChange: false, newest: false))
+        XCTAssertTrue(undoesChange(canUndo: false, isOpen: false, hasChange: false, newest: false))
+    }
+}
+
 final class SnippetTests: XCTestCase {
     private let line = "so the thing I keep coming back to is that the pricing page never says what a seat costs at all"
 

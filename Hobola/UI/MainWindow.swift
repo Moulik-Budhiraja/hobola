@@ -30,7 +30,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func rememberFocus() {
-        focusBeforePalette = window?.firstResponder
+        let responder = window?.firstResponder
+        // A field being typed in has the window's shared editor as its responder, which the
+        // palette's field then takes over. The field itself is what gets the keyboard back.
+        if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSView {
+            focusBeforePalette = field
+        } else {
+            focusBeforePalette = responder
+        }
     }
 
     func restoreFocus() {

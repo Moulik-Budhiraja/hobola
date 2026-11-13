@@ -109,6 +109,7 @@ final class Palette {
             guard text != oldValue else { return }
             model?.focus.fieldHasText = !text.isEmpty
             guard !isSettingText else { return }
+            typedAt = Date()
             if step == .root { return typed() }
             let previous = highlightedPerson?.id
             isFiltering = true
@@ -122,6 +123,8 @@ final class Palette {
     var highlight: Int? {
         didSet { if highlight != oldValue, !isFiltering, case .merge = step { playCandidate() } }
     }
+    /// When the field was last typed in, for telling what ⌘Z should take back.
+    @ObservationIgnored private(set) var typedAt = Date.distantPast
     @ObservationIgnored private var isFiltering = false
     @ObservationIgnored private var isSettingText = false
     /// In the merge step, whether the voice being merged is the one playing.
@@ -370,6 +373,11 @@ final class Palette {
         subject = nil
         highlight = nil
         refresh()
+        // A clip goes on only while its row is the selected one: a voice that was merged or discarded stops.
+        if let model, model.clips.clip != nil {
+            let line = selectedItem.flatMap { clip(for: $0) }?.line
+            if line.map({ model.clips.isPlaying($0.segmentId, $0.turnIndex) }) != true { model.clips.stop() }
+        }
     }
 
     func close() {
@@ -787,10 +795,13 @@ private struct PalettePanel: View {
                 }
                 .frame(width: 360)
                 Theme.separator.frame(width: 1)
-                preview
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(Theme.paneBackground)
-                    .clipped()
+                // Always there, so the list keeps its place when nothing is selected.
+                ZStack(alignment: .topLeading) {
+                    Theme.paneBackground
+                    preview
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
             }
         }
         .background(Theme.menuBackground)
@@ -876,6 +887,9 @@ private struct PalettePanel: View {
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(Theme.selection, in: RoundedRectangle(cornerRadius: 6))
+                    // A long line leaves the field room to type in.
+                    .frame(maxWidth: 360, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
             } else {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14))
@@ -911,7 +925,8 @@ private struct PalettePanel: View {
                     palette.playOrFlip()
                     return .handled
                 }
-                .onKeyPress(.delete) {
+                // Backspace arrives as the character 7F, which isn't the one `.delete` names.
+                .onKeyPress(keys: [.delete, KeyEquivalent("\u{7F}")], phases: .down) { _ in
                     guard palette.text.isEmpty, palette.step != .root else { return .ignored }
                     palette.leaveStep()
                     return .handled
@@ -1018,12 +1033,13 @@ struct PaletteRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 0) {
                 mark.frame(width: FaceStack.width, alignment: .leading)
+                    .padding(.trailing, 10)
                 title
                     .font(Theme.body)
                     .lineLimit(1)
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 data
             }
             .padding(.horizontal, 8)
