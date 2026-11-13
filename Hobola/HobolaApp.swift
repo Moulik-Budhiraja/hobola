@@ -96,7 +96,7 @@ struct HobolaApp: App {
     /// Quiet test runs leave the owner's menu bar alone.
     private static var showsMenuBarIcon: Bool {
         #if DEBUG
-            !DebugRun.isQuiet
+            !DebugRun.isQuiet || DebugRun.showsMenuIcon
         #else
             true
         #endif
@@ -134,7 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     let updater = AppUpdater.shared
 
-    /// Opening Hobola shows its window. Starting at login only puts it in the menu bar.
+    /// Opening Hobola shows its window. Starting at login only puts it in the
+    /// menu bar, and so does the relaunch after an update installed while
+    /// Hobola was idle, unless the window was showing before it.
     func applicationDidFinishLaunching(_ notification: Notification) {
         HangWatch.start()
         #if DEBUG
@@ -143,12 +145,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
             AgentAccess.refresh()
         #endif
+        updater.attach(model)
         let event = NSAppleEventManager.shared().currentAppleEvent
-        let atLogin =
-            event?.eventID == AEEventID(kAEOpenApplication)
+        var showWindow =
+            !(event?.eventID == AEEventID(kAEOpenApplication)
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
-                == OSType(keyAELaunchedAsLogInItem)
-        if !atLogin {
+                == OSType(keyAELaunchedAsLogInItem))
+        #if DEBUG
+            // HOBOLA_LAUNCH_HIDDEN=1 starts as if at login, for update tests.
+            if ProcessInfo.processInfo.environment["HOBOLA_LAUNCH_HIDDEN"] == "1" { showWindow = false }
+        #endif
+        if let wasShowing = UpdateRelaunch.take() {
+            print("Updater: relaunched after an update; the window was \(wasShowing ? "showing" : "hidden")")
+            showWindow = wasShowing
+            if !wasShowing { UpdateRelaunch.stayInBackground() }
+        }
+        print("Main window \(showWindow ? "shown" : "not shown") at launch")
+        if showWindow {
             MainWindowController.shared.show(model)
         }
     }
