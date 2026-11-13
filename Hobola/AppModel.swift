@@ -417,36 +417,58 @@ final class AppModel {
         forgottenRanges.append(cutoff...now)
         hidesPartials = status == .hearingSpeech
         partialText = nil
-        let gone = segments.filter { $0.end > cutoff }
-        let ids = Set(gone.map(\.id))
-        // Notes already written from these lines are written again without them.
-        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
-        let written = filed.filter { notes[$0] != nil }
-        segments.removeAll { ids.contains($0.id) }
+        let removal = takeOut(segments.filter { $0.end > cutoff })
         forgotten = (seconds, now)
         Task {
             // Notes and briefs being written now read the lines before they went.
             await noteWriter.forgot()
             await forgetCallAudio(since: cutoff, at: now)
             sharing.inbox.removeLeftovers()
-            do {
-                try await store.removeSegments(ids, on: gone.map(\.start))
-                try await segmenter.topics.forget(ids)
-                try await noteWriter.notes.remove(written)
-            } catch {
-                print("Failed to forget: \(error)")
-            }
-            await briefWriter.forget(noteIds: written)
-            Vocabulary.forget(topics: written)
-            await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: !filed.isEmpty) }.value
-            await reloadNotes()
-            // A note with no lines left isn't built here any more, so its
-            // published copy has to be taken down by name.
-            let library = library
-            await sharing.unpublish(filed.filter { library.thread($0) == nil })
+            await finishRemoving(removal)
             try? await Task.sleep(for: .seconds(4))
             if forgotten?.at == now { forgotten = nil }
         }
+    }
+
+    /// Lines taken out of the transcript, and what was made from them.
+    private struct Removal {
+        let ids: Set<UUID>
+        let days: [Date]
+        /// The topics they were filed in, and the ones of those with a note.
+        var filed: Set<Int>
+        var written: Set<Int>
+    }
+
+    /// Takes lines off every page at once. `finishRemoving` deletes them.
+    private func takeOut(_ gone: [TranscriptSegment]) -> Removal {
+        let ids = Set(gone.map(\.id))
+        // Notes already written from these lines are written again without them.
+        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
+        let written = filed.filter { notes[$0] != nil }
+        segments.removeAll { ids.contains($0.id) }
+        return Removal(ids: ids, days: gone.map(\.start), filed: filed, written: written)
+    }
+
+    /// Deletes lines that were taken out: their audio, where they were filed,
+    /// the notes, briefs and words made from them, the copies the agents were
+    /// given to read, and the published copy of any note left with nothing.
+    private func finishRemoving(_ removal: Removal) async {
+        do {
+            try await store.removeSegments(removal.ids, on: removal.days)
+            try await segmenter.topics.forget(removal.ids)
+            try await noteWriter.notes.remove(removal.written)
+        } catch {
+            print("Failed to forget: \(error)")
+        }
+        await briefWriter.forget(noteIds: removal.written)
+        Vocabulary.forget(topics: removal.written)
+        let (ids, anyFiled) = (removal.ids, !removal.filed.isEmpty)
+        await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: anyFiled) }.value
+        await reloadNotes()
+        // A note with no lines left isn't built here any more, so its
+        // published copy has to be taken down by name.
+        let library = library
+        await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
     }
 
     /// Deletes the recordings of calls that ran into the forgotten stretch.
@@ -671,6 +693,36 @@ final class AppModel {
             }
             await reloadNotes()
             syncSoon()
+        }
+    }
+
+    /// Deletes a note with everything it was written from: its lines and
+    /// their audio, a call's recordings, and the published copy. The topic
+    /// goes too, so nothing writes the note again. It can't be undone.
+    func deleteNote(_ id: Int) {
+        guard id != Library.unsortedId, let thread = library.thread(id) else { return }
+        // Its lines as its page shows them, which for the open topic
+        // includes speech that hasn't been sorted yet.
+        var ids = Set(thread.lines.map(\.segmentId))
+        for (segment, assignment) in topicAssignments where assignment.topic == id { ids.insert(segment) }
+        let gone = segments.filter { ids.contains($0.id) }
+        let callIds = Set(gone.compactMap(\.callId))
+        var removal = takeOut(gone)
+        removal.filed.insert(id)
+        if notes[id] != nil { removal.written.insert(id) }
+        Task {
+            // A note being written now read these lines.
+            await noteWriter.forgot()
+            // A call that has ended and has no lines left loses its recordings.
+            for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
+                if !segments.contains(where: { $0.callId == call.id }) { try? await callStore.remove(call) }
+            }
+            do {
+                try await segmenter.topics.remove(id)
+            } catch {
+                print("Failed to delete the note's topic: \(error)")
+            }
+            await finishRemoving(removal)
         }
     }
 

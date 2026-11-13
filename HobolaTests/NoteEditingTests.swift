@@ -50,3 +50,34 @@ final class NoteRenameTests: XCTestCase {
         XCTAssertNil(decoded.topics[0].manualTitle)
     }
 }
+
+final class NoteDeleteTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    private func topic(_ id: Int, continues: Int? = nil) -> Topic {
+        Topic(
+            id: id, title: "T\(id)", description: "d", continues: continues, isClosed: true,
+            firstLineAt: t0, lastLineAt: t0, createdAt: t0, updatedAt: t0)
+    }
+
+    func testRemovingATopicTakesItsLinesAndLinksToIt() {
+        let (a, b, c, noise) = (UUID(), UUID(), UUID(), UUID())
+        var stored = TopicStore.Stored(
+            nextTopicId: 4, topics: [topic(1), topic(2, continues: 1), topic(3, continues: 2)],
+            assignments: [
+                a.uuidString: TopicAssignment(kind: .topic, topic: 1),
+                b.uuidString: TopicAssignment(kind: .aside, topic: 2, note: "lunch"),
+                c.uuidString: TopicAssignment(kind: .topic, topic: 3),
+                noise.uuidString: TopicAssignment(kind: .noise, topic: nil, note: "tv"),
+            ])
+        XCTAssertTrue(stored.removeTopic(2))
+        XCTAssertEqual(stored.topics.map(\.id), [1, 3])
+        XCTAssertNil(stored.assignments[b.uuidString])
+        XCTAssertEqual(stored.assignments.count, 3)
+        // T3 continued the deleted topic; T2's own link to T1 went with it.
+        XCTAssertNil(stored.topics[1].continues)
+        // Topic numbers are never used again, or a published copy could be mistaken for a new note.
+        XCTAssertEqual(stored.nextTopicId, 4)
+        XCTAssertFalse(stored.removeTopic(2))
+    }
+}

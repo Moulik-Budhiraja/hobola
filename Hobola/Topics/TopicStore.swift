@@ -138,6 +138,11 @@ actor TopicStore {
         if data.rename(id, to: title) { try save() }
     }
 
+    /// Deletes a topic and where its lines were filed, for a note deleted by hand.
+    func remove(_ id: Int) throws {
+        if data.removeTopic(id) { try save() }
+    }
+
     /// Drops where forgotten utterances were filed, and what the topics
     /// they were in say about them. A topic left with no lines is removed. One
     /// that keeps some loses its title and description, which were written

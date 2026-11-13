@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-// What the owner can do to a note by hand: rename it, from its page or a row.
+// What the owner can do to a note by hand: rename or delete it, from its
+// page or its row.
 
 /// A note's title. Clicking it edits it in place: Return saves, Escape puts
 /// it back.
@@ -56,12 +57,19 @@ struct NoteMoreMenu: View {
     let thread: Library.Thread
     let rename: () -> Void
 
+    @Environment(Navigation.self) private var navigation
+
     var body: some View {
         ThemedMenu(width: 200, debugName: "note-more") { close in
             VStack(spacing: 0) {
                 MenuRow(title: "Rename…", symbol: "pencil") {
                     close()
                     rename()
+                }
+                MenuDivider()
+                MenuRow(title: "Delete…", symbol: "trash", isDestructive: true) {
+                    close()
+                    if model.confirmDeletingNote(thread) { navigation.back() }
                 }
             }
         } label: { isOpen in
@@ -89,4 +97,17 @@ func promptForTitle(_ current: String) -> String? {
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = field
     return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+}
+
+extension AppModel {
+    /// Asks, then deletes the note with its transcript and audio. True when
+    /// it was deleted.
+    @discardableResult
+    func confirmDeletingNote(_ thread: Library.Thread) -> Bool {
+        guard confirmDelete("Delete “\(thread.title)”?", detail: "Its transcript and audio are deleted too.") else {
+            return false
+        }
+        deleteNote(thread.id)
+        return true
+    }
 }

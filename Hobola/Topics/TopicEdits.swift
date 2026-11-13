@@ -21,4 +21,16 @@ extension TopicStore.Stored {
         topics[index].updatedAt = now
         return true
     }
+
+    /// Deletes a topic, where its lines were filed, and links to it from
+    /// topics that continued it. False when there was nothing to delete.
+    mutating func removeTopic(_ id: Int) -> Bool {
+        let before = (topics.count, assignments.count)
+        topics.removeAll { $0.id == id }
+        assignments = assignments.filter { $0.value.topic != id }
+        for index in topics.indices where topics[index].continues == id {
+            topics[index].continues = nil
+        }
+        return before != (topics.count, assignments.count)
+    }
 }
