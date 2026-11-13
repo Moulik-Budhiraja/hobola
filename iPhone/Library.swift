@@ -115,9 +115,14 @@ final class Library {
     private func attempt<T>(_ work: (NotesServer) async throws -> T) async -> Result<T, Stopped> {
         guard let server = account.server else { return .failure(.signedOut) }
         do {
-            return .success(try await work(server))
+            let value = try await work(server)
+            // Signed out, or in as someone else, while it was on its way.
+            // What came back is the other account's and is kept nowhere.
+            guard account.server?.token == server.token else { return .failure(.cancelled) }
+            return .success(value)
         } catch NotesServer.Failure.signedOut {
-            account.signedOut()
+            // Only the account that asked is signed out, not one signed in since.
+            if account.server?.token == server.token { account.signedOut() }
             return .failure(.signedOut)
         } catch is CancellationError {
             return .failure(.cancelled)
