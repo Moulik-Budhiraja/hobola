@@ -34,6 +34,10 @@ export const createQueryClient = () =>
             )
           ) && count < 2,
       },
+      // A change made offline fails at once, so it's rolled back and the
+      // toast says so, rather than looking done while it waits for a
+      // connection that may never come back to this tab.
+      mutations: { networkMode: "always" },
       dehydrate: {
         serializeData: SuperJSON.serialize,
         shouldDehydrateQuery: (query) =>
