@@ -348,12 +348,17 @@ enum ServerToken {
         // password on every read. `HOBOLA_SERVER_TOKEN` gives a token for a
         // test server, and one saved while running lasts until the app quits.
         nonisolated(unsafe) private static var held = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"]
+        private static let lock = NSLock()
 
-        static func load() -> String? { held }
-        static func save(_ token: String) { held = token }
-        static func delete() { held = nil }
+        static func load() -> String? { lock.withLock { held } }
+        static func save(_ token: String) { lock.withLock { held = token } }
+        static func delete() { lock.withLock { held = nil } }
     #else
     static func load() -> String? {
+        #if DEBUG
+            // Test runs on the iPhone against a local server.
+            if let token = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"] { return token }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
