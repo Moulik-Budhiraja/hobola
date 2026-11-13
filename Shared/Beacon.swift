@@ -69,6 +69,16 @@ enum BeaconKey {
         return key
     }
 
+    #if DEBUG && os(macOS)
+        // A debug build never touches the keychain: see `ServerToken`.
+        // `HOBOLA_BEACON_KEY` gives a key as base64.
+        nonisolated(unsafe) private static var held = ProcessInfo.processInfo.environment["HOBOLA_BEACON_KEY"]
+            .flatMap { Data(base64Encoded: $0) }
+
+        static func load() -> Data? { held }
+        static func save(_ key: Data) { held = key }
+        static func delete() { held = nil }
+    #else
     static func load() -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -101,6 +111,7 @@ enum BeaconKey {
         ]
         SecItemDelete(query as CFDictionary)
     }
+    #endif
 }
 
 #if os(iOS) || os(watchOS)
