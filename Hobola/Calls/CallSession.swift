@@ -14,12 +14,14 @@ import Foundation
 final class CallSession {
     private(set) var record: CallRecord
     private let micCapture = AudioCapture(chunkSize: Transcriber.chunkSize)
-    private let tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
+    private var tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
     private let micTranscriber: Transcriber
     private let remoteTranscriber: Transcriber
     private let micWriter: CallTrackWriter?
     private let remoteWriter: CallTrackWriter?
     private var micTask: Task<Void, Never>?
+    /// The tap this call took over, if it was listening before the call started.
+    private var lead: CallLead?
     private var remoteTask: Task<Void, Never>?
 
     /// Microphone lines waiting for the call's audio to catch up.
@@ -70,14 +72,24 @@ final class CallSession {
     }
 
     /// Starts tapping the call's audio. The microphone starts separately, so
-    /// a microphone that won't start doesn't lose the other side.
-    func startRemote(processes: [AudioObjectID]) {
+    /// a microphone that won't start doesn't lose the other side. With `lead`,
+    /// a tap that was already listening carries on, starting with the last
+    /// few seconds it heard.
+    func startRemote(processes: [AudioObjectID], lead: CallLead? = nil) {
         // The stream's clock starts now. Starting it when the call began made
         // a session that resumes an hour-old call feed an hour of silence
         // through the transcriber first. The track's file is still lined up
         // with the call's start by its writer.
-        let start = Date()
-        let stream = tap.start(processes: processes, clockStart: start)
+        var start = Date()
+        let stream: AsyncStream<[Float]>
+        if let lead {
+            self.lead = lead
+            tap = lead.tap
+            (stream, start) = lead.handOver()
+            tap.retarget(processes)
+        } else {
+            stream = tap.start(processes: processes, clockStart: start)
+        }
         let transcriber = remoteTranscriber
         let writer = remoteWriter
         remoteTask = Task { [weak self] in
@@ -103,22 +115,77 @@ final class CallSession {
         record.appIDs = appIDs
     }
 
-    /// Starts, or restarts, the microphone side on `device`.
-    func startMic(device: InputDevice?) async throws {
+    /// What the microphone heard just before the call's own capture began.
+    struct MicLead: Sendable {
+        let samples: [Float]
+        let start: Date
+    }
+
+    /// How long after the lead the live microphone may begin and still
+    /// carry straight on from it, with silence between.
+    static let joinWithin: TimeInterval = 5
+
+    /// Whether live audio that began at `captureStart` carries on from the lead.
+    nonisolated static func joins(_ lead: MicLead, captureStart: Date, rate: Double = AudioCapture.sampleRate) -> Bool {
+        let end = lead.start.addingTimeInterval(Double(lead.samples.count) / rate)
+        return captureStart.timeIntervalSince(end) <= joinWithin
+    }
+
+    /// The audio to run through before the live microphone: the lead, with
+    /// silence after it up to when capture began if it `joins`, and silence
+    /// in front to make whole chunks. It ends where the live audio begins,
+    /// or where the lead did.
+    nonisolated static func head(_ lead: MicLead, captureStart: Date, chunkSize: Int, rate: Double = AudioCapture.sampleRate) -> [Float] {
+        var head = lead.samples
+        if joins(lead, captureStart: captureStart, rate: rate) {
+            let gap = Int(captureStart.timeIntervalSince(lead.start) * rate) - lead.samples.count
+            head += [Float](repeating: 0, count: max(gap, 0))
+        }
+        let over = head.count % chunkSize
+        return over > 0 ? [Float](repeating: 0, count: chunkSize - over) + head : head
+    }
+
+    /// Starts, or restarts, the microphone side on `device`. `lead` gives
+    /// what the microphone heard just before, once that is known; the live
+    /// audio waits in the stream meanwhile.
+    func startMic(device: InputDevice?, lead: (@MainActor @Sendable () async -> MicLead?)? = nil) async throws {
         await stopMic()
         let stream = try micCapture.start(device: device?.id)
         micDeviceUID = device?.uid
-        let start = Date()
+        let captureStart = Date()
         let transcriber = micTranscriber
         let writer = micWriter
         micTask = Task { [weak self] in
-            await transcriber.reset(streamStartDate: start)
+            let rate = AudioCapture.sampleRate
+            var start = captureStart
             var samples = 0
-            for await chunk in stream {
-                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / AudioCapture.sampleRate))
+            func take(_ chunk: [Float]) async {
+                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / rate))
                 samples += chunk.count
                 await self?.handleMic(await transcriber.process(chunk))
             }
+            if let lead = await lead?() {
+                let head = Self.head(lead, captureStart: captureStart, chunkSize: Transcriber.chunkSize)
+                let joins = Self.joins(lead, captureStart: captureStart)
+                // The head ends where the live audio begins, or where the lead did.
+                let end = joins ? captureStart : lead.start.addingTimeInterval(Double(lead.samples.count) / rate)
+                start = end.addingTimeInterval(-Double(head.count) / rate)
+                await transcriber.reset(streamStartDate: start)
+                for offset in stride(from: 0, to: head.count, by: Transcriber.chunkSize) {
+                    await take(Array(head[offset..<offset + Transcriber.chunkSize]))
+                }
+                if !joins {
+                    // The microphone took a while to start: the lead is a
+                    // line of its own, at the time it was said.
+                    await self?.handleMic(await transcriber.flush())
+                    start = captureStart
+                    samples = 0
+                    await transcriber.reset(streamStartDate: start)
+                }
+            } else {
+                await transcriber.reset(streamStartDate: start)
+            }
+            for await chunk in stream { await take(chunk) }
             await self?.handleMic(await transcriber.flush())
         }
     }
