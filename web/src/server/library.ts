@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { speakerSlot } from "~/app/_components/format";
+import { firstName, speakerSlot } from "~/app/_components/format";
 import { db } from "~/server/db";
 import {
   folderMembers,
@@ -333,8 +333,9 @@ export type Person = {
   noteId: string;
   handle: string;
   /**
-   * The account's first name when linked, otherwise the owner's label. Two
-   * people in a note with the same first name get their full names.
+   * The first name of the account's name when linked, otherwise of the
+   * owner's label. People in a note who share a first name get their full
+   * names.
    */
   name: string;
   /** The account's full name when linked, otherwise the owner's label. */
@@ -373,8 +374,7 @@ export async function peopleOf(noteIds: string[] | SQL): Promise<Person[]> {
     noteId: r.noteId,
     handle: r.handle,
     fullName: r.memberName ?? r.label,
-    // Only account names are shortened. Labels are what the owner chose.
-    shortName: r.memberName ? firstName(r.memberName) : r.label,
+    shortName: firstName(r.memberName ?? r.label),
     label: r.label,
     isOwner: r.isOwner,
     memberId: r.memberId,
@@ -395,10 +395,6 @@ export async function peopleOf(noteIds: string[] | SQL): Promise<Person[]> {
         ? person.fullName
         : shortName,
   }));
-}
-
-function firstName(name: string) {
-  return name.trim().split(/\s+/)[0] ?? name;
 }
 
 export async function canRead(userId: string | null, noteId: string) {

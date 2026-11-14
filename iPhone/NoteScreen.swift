@@ -177,7 +177,7 @@ private struct PeopleRow: View {
                     Face(
                         name: person.name, color: Theme.color(handle: person.handle, isOwner: person.isOwner),
                         size: 20, filled: linked)
-                    Text(linked ? person.name : "\(person.label)?")
+                    Text(linked ? person.name : person.name + "?")
                         .foregroundStyle(linked ? .primary : .secondary)
                     if viewerId != nil, !viewerIsIn, !linked, !person.isOwner {
                         Button("That's me") { Task { await library.claim(person.handle, in: note.id, true) } }

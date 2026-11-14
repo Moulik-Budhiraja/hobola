@@ -136,7 +136,7 @@ private struct NoteRow: View {
                     Text(thread.title)
                         .font(Theme.headline)
                         .foregroundStyle(thread.isUnsorted ? .secondary : .primary)
-                    Text(people.isEmpty ? Format.duration(thread.duration) : people.map { $0?.displayName ?? "Unknown" }.joined(separator: ", "))
+                    Text(people.isEmpty ? Format.duration(thread.duration) : people.map(Names(people).name).joined(separator: ", "))
                         .font(Theme.subheadline)
                         .foregroundStyle(.secondary)
                 }

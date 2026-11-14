@@ -328,7 +328,8 @@ private struct LivePreview: View {
     var body: some View {
         let conversation = thread.conversations.last
         let lines = Array((conversation?.lines ?? []).suffix(12))
-        let people = thread.people.compactMap { $0?.displayName }
+        let names = model.names(for: thread)
+        let people = thread.people.compactMap { $0.map(names.name) }
         VStack(alignment: .leading, spacing: 20) {
             PreviewTitle(
                 title: thread.title, detail: "Now · started \(Format.time(conversation?.start ?? thread.lastStarted))", isLive: true,
@@ -339,7 +340,7 @@ private struct LivePreview: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(lines) { line in
                         PreviewLine(
-                            time: line.start, name: line.speaker?.displayName ?? "Unknown",
+                            time: line.start, name: names.name(line.speaker),
                             color: Theme.nameColor(for: line.speaker), text: AttributedString(line.text))
                     }
                     if let partial = model.partialText {
@@ -368,17 +369,18 @@ private struct NotePreview: View {
 
     var body: some View {
         let people = thread.people.compactMap { $0 }
+        let names = model.names(for: thread)
         VStack(alignment: .leading, spacing: 20) {
             PreviewTitle(
                 title: thread.title, detail: "\(Format.dayAndTime(thread.lastStarted)) · \(Format.duration(thread.duration))",
-                people: people.map(\.displayName))
+                people: people.map(names.name))
             if let body = thread.parts.last?.note?.body, !body.isEmpty {
-                Opening(text: model.resolvingHandles(body) { _, title in title })
+                Opening(text: model.resolvingHandles(body, names: names) { _, title in title })
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(Array(thread.lines.prefix(5))) { line in
                         PreviewLine(
-                            time: line.start, name: line.speaker?.displayName ?? "Unknown",
+                            time: line.start, name: names.name(line.speaker),
                             color: Theme.nameColor(for: line.speaker), text: AttributedString(line.text))
                     }
                 }

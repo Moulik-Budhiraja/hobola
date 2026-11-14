@@ -80,3 +80,11 @@ export function personHue(handle: string) {
 export function initial(name: string) {
   return (name.trim()[0] ?? "?").toUpperCase();
 }
+
+/** The first word of a name. Labels for unnamed voices stay whole. */
+export function firstName(name: string) {
+  if (/^(Speaker \d+|Unknown voice|Me)$/.test(name.trim())) return name;
+  const first = name.trim().split(/\s+/)[0];
+  if (!first) return name;
+  return first;
+}

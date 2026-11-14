@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Person } from "~/server/library";
 import { api } from "~/trpc/react";
 
-import { initial, personHue } from "./format";
+import { firstName, initial, personHue } from "./format";
 import { useToast } from "./Toast";
 
 /**
@@ -48,14 +48,14 @@ export function PeopleRow({
                       memberId: viewerId,
                       linkedBy: "claim" as const,
                       // First names in notes, as the server sends them.
-                      name: viewerName?.trim().split(/\s+/)[0] ?? p.label,
+                      name: firstName(viewerName ?? p.label),
                       fullName: viewerName ?? p.label,
                     }
                   : {
                       ...p,
                       memberId: null,
                       linkedBy: null,
-                      name: p.label,
+                      name: firstName(p.label),
                       fullName: p.label,
                     },
             ),
@@ -118,7 +118,7 @@ export function PeopleRow({
                   : `${ownerName} calls them ${person.label}. Not linked to an account.`
               }
             >
-              {person.memberId ? person.name : `${person.label}?`}
+              {person.memberId ? person.name : `${person.name}?`}
             </span>
             {canClaim && (
               <button
