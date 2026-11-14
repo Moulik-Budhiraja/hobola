@@ -1452,7 +1452,13 @@ final class AppModel {
                 await self?.handle(events)
             }
             if let self, self.handsMicToCall {
-                self.micLead = await transcriber.takeUnfinished().map { .init(samples: $0.samples, start: $0.start) }
+                let unfinished = await transcriber.takeUnfinished()
+                // Being said when Forget was chosen: dropped, as its line would have been.
+                self.micLead = unfinished.flatMap { taken in
+                    let end = taken.start.addingTimeInterval(Double(taken.samples.count) / AudioCapture.sampleRate)
+                    let forgotten = self.forgottenRanges.contains { $0.overlaps(taken.start...end) }
+                    return forgotten ? nil : .init(samples: taken.samples, start: taken.start)
+                }
             } else {
                 await self?.handle(await transcriber.flush())
             }
