@@ -516,7 +516,12 @@ final class AppModel {
     /// to go off the record: the audio, the transcript lines, where they were
     /// filed, what's being said right now, and the copies the agents were
     /// given to read. It can't be undone.
+    /// How many times Forget has run, so work that waited on the library can
+    /// tell whether lines were taken away meanwhile.
+    @ObservationIgnored private(set) var forgetCount = 0
+
     func forget(last seconds: TimeInterval) {
+        forgetCount += 1
         let now = Date()
         let cutoff = now.addingTimeInterval(-seconds)
         forgottenRanges.append(cutoff...now)

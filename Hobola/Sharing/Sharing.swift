@@ -308,8 +308,16 @@ final class Sharing {
     }
 
     /// A copy of what notes are built from, with the library as it is now.
+    /// `currentLibrary()` only includes changes made before it was called,
+    /// so a Forget made while it waited sends it round again: a library that
+    /// still has forgotten lines must never be what a note is built from.
     private func source(_ model: AppModel) async -> SyncSource {
-        let library = await model.currentLibrary()
+        var library: Library
+        repeat {
+            let forgets = model.forgetCount
+            library = await model.currentLibrary()
+            if model.forgetCount == forgets { break }
+        } while true
         return SyncSource(model: model, library: library, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
     }
 
