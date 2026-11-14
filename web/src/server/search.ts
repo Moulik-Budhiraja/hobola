@@ -47,8 +47,8 @@ export type SearchResults = {
 const maxNotes = 20;
 const maxSaid = 10;
 const maxLines = 3;
-/** The most transcripts one search reads, newest first. */
-const maxTranscripts = 200;
+/** How many transcripts are read at a time, newest first. */
+const transcriptBatch = 200;
 
 export async function searchNotes(
   userId: string,
@@ -159,23 +159,56 @@ async function said(
   const contains = words
     .filter((w) => /^[a-z0-9]+$/.test(w))
     .map((w) => sql`${notes.transcript} LIKE ${`%${w}%`}`);
-  const likely = await db
-    .select({ id: notes.id })
-    .from(notes)
-    .where(and(visible, ...contains))
-    .orderBy(desc(notes.startedAt))
-    .limit(maxTranscripts);
-  if (likely.length === 0) return [];
-  const candidates = await db
-    .select({ id: notes.id, transcript: notes.transcript })
-    .from(notes)
-    .where(
-      inArray(
-        notes.id,
-        likely.map((n) => n.id),
-      ),
-    );
+  const groups: {
+    note: NoteListItem;
+    best: number;
+    lines: { speaker: string | null; start: string; text: string }[];
+    more: number;
+  }[] = [];
+  // A transcript can contain the words without any line saying them, such
+  // as "start" in every line's JSON, so batches are read until enough
+  // notes have lines that do, or there are no more.
+  for (let offset = 0; groups.length < maxSaid; offset += transcriptBatch) {
+    const likely = await db
+      .select({ id: notes.id })
+      .from(notes)
+      .where(and(visible, ...contains))
+      .orderBy(desc(notes.startedAt), notes.id)
+      .limit(transcriptBatch)
+      .offset(offset);
+    if (likely.length === 0) break;
+    const candidates = await db
+      .select({ id: notes.id, transcript: notes.transcript })
+      .from(notes)
+      .where(
+        inArray(
+          notes.id,
+          likely.map((n) => n.id),
+        ),
+      );
+    groups.push(...matchLines(candidates, words, items, peopleIn));
+    if (likely.length < transcriptBatch) break;
+  }
+  return groups
+    .sort(
+      (a, b) =>
+        b.best - a.best ||
+        b.note.startedAt.getTime() - a.note.startedAt.getTime(),
+    )
+    .slice(0, maxSaid)
+    .map(({ note, lines, more }) => ({ note, lines, more }));
+}
 
+/** The notes among these whose lines have every word, with their best lines. */
+function matchLines(
+  candidates: {
+    id: string;
+    transcript: (typeof notes.$inferSelect)["transcript"];
+  }[],
+  words: string[],
+  items: Map<string, NoteListItem>,
+  peopleIn: Map<string, Person[]>,
+) {
   const groups: {
     note: NoteListItem;
     best: number;
@@ -225,14 +258,7 @@ async function said(
       more: matches.length - shown.length,
     });
   }
-  return groups
-    .sort(
-      (a, b) =>
-        b.best - a.best ||
-        b.note.startedAt.getTime() - a.note.startedAt.getTime(),
-    )
-    .slice(0, maxSaid)
-    .map(({ note, lines, more }) => ({ note, lines, more }));
+  return groups;
 }
 
 /**
