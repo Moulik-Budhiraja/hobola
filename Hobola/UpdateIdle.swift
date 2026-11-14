@@ -9,7 +9,8 @@ import Foundation
 ///
 /// - No call is being recorded, paused or saved, and none is going on.
 /// - No words for `quietFor`, and none being heard now.
-/// - No backlog or iPhone recording being transcribed, and no speaker recheck.
+/// - No backlog or iPhone recording being transcribed, no speaker recheck,
+///   and no speaker or language pass running: each saves a batch at its end.
 /// - The last conversation's closing speaker pass has run. It runs 15 minutes
 ///   after the last words and is what teaches the voices.
 /// - No note writing or segmenting: those are the only work Hobola runs in
@@ -40,6 +41,7 @@ enum UpdateIdleRule {
         if model.backfillRemaining > 0 { return "transcribing a backlog" }
         if model.sharing.inbox.current != nil { return "transcribing an iPhone recording" }
         if model.speakerRecheckProgress != nil { return "rechecking speakers" }
+        if model.isPassRunning { return "checking speakers or languages" }
         if speakerPassDue(model, now: now) { return "speaker pass due" }
         if childProcessCount > 0 { return "writing notes" }
         #if DEBUG
