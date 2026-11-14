@@ -118,7 +118,7 @@ struct TranscriptTextView: NSViewRepresentable {
         let speakerNumber: Int?
         let speakerIsMe: Bool
 
-        init(_ lines: [TranscriptLine], at index: Int) {
+        init(_ lines: [TranscriptLine], at index: Int, names: Names) {
             let line = lines[index]
             segmentId = line.segmentId
             turnIndex = line.turnIndex
@@ -126,14 +126,14 @@ struct TranscriptTextView: NSViewRepresentable {
             text = line.text
             showsSpeaker = TranscriptTextView.showsSpeaker(lines, at: index)
             speakerId = line.speaker?.id
-            speakerName = line.speaker?.shortName
+            speakerName = line.speaker.map(names.shortName)
             speakerNumber = line.speaker?.number
             speakerIsMe = line.speaker?.isMe ?? false
         }
     }
 
     /// Lines `range` of the transcript, each tagged with its index for the line menu.
-    static func attributedLines(_ lines: [TranscriptLine], _ range: Range<Int>) -> NSAttributedString {
+    static func attributedLines(_ lines: [TranscriptLine], _ range: Range<Int>, names: Names) -> NSAttributedString {
         let result = NSMutableAttributedString()
         for index in range {
             let line = lines[index]
@@ -157,7 +157,7 @@ struct TranscriptTextView: NSViewRepresentable {
                 } else {
                     name[.foregroundColor] = NSColor.tertiaryLabelColor
                 }
-                result.append(NSAttributedString(string: (line.speaker?.shortName ?? "Unknown") + "\n", attributes: name))
+                result.append(NSAttributedString(string: names.shortName(line.speaker) + "\n", attributes: name))
 
                 var text = tag
                 text[.paragraphStyle] = paragraph(spacingBefore: 2)
@@ -219,7 +219,8 @@ struct TranscriptTextView: NSViewRepresentable {
         /// a relabelled speaker earlier in the day redraws from that line on.
         func show(_ lines: [TranscriptLine], partialText: String?) {
             guard let textView, let storage = textView.textStorage else { return }
-            let looks = lines.indices.map { Look(lines, at: $0) }
+            let names = Names(lines.map(\.speaker))
+            let looks = lines.indices.map { Look(lines, at: $0, names: names) }
             let first = zip(self.looks, looks).prefix { $0 == $1 }.count
             let linesChanged = first < self.looks.count || first < looks.count
             guard linesChanged || partialText != self.partialText else { return }
@@ -231,7 +232,7 @@ struct TranscriptTextView: NSViewRepresentable {
                 var offset = from
                 for index in first..<lines.count {
                     starts.append(offset)
-                    let line = TranscriptTextView.attributedLines(lines, index..<index + 1)
+                    let line = TranscriptTextView.attributedLines(lines, index..<index + 1, names: names)
                     replacement.append(line)
                     offset += line.length
                 }
