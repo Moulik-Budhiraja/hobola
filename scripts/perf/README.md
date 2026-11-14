@@ -48,7 +48,7 @@ Instruments trace (`xctrace record --instrument Hangs`) the same way.
 
 launch, window-reopen, pages, big-note, scroll-transcript, select-text,
 search, menu-panel, live, speakers, segmentation, language-pass, sync,
-settings, mic-switch, device-list, sleep-wake, call, iphone-recording,
+find-transcript, move-conversation, panel-controls, settings, mic-switch, device-list, sleep-wake, call, iphone-recording,
 forget, idle, recheck, real-panel and real-call. Each is a function in
 Hobola/PerfRun.swift, which says what it drives.
 

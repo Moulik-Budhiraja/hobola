@@ -25,7 +25,8 @@
             guard let list = environment["HOBOLA_SCENARIOS"] else { return }
             let all = [
                 "window-reopen", "pages", "big-note", "scroll-transcript", "select-text", "search", "menu-panel",
-                "live", "speakers", "segmentation", "language-pass", "sync", "settings", "device-list", "call",
+                "live", "speakers", "segmentation", "language-pass", "sync", "find-transcript", "move-conversation",
+                "panel-controls", "settings", "device-list", "call",
                 "iphone-recording", "forget", "sleep-wake", "mic-switch",
             ]
             let names = list == "all" ? all : list.split(separator: ",").map(String.init)
@@ -112,6 +113,9 @@
             case "segmentation": await segmentation(model)
             case "language-pass": await languagePass(model)
             case "sync": await sync(model)
+            case "find-transcript": await findTranscript(model)
+            case "move-conversation": await moveConversation(model)
+            case "panel-controls": await panelControls(model)
             case "settings": await settings(model)
             case "mic-switch": await micSwitch(model)
             case "device-list": await deviceList(model)
@@ -602,6 +606,167 @@
                 log("sync after rename: took \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             }
             await pause(2)
+        }
+
+        // MARK: - Find in the transcript
+
+        /// The transcript's find field in the note with the most lines: a
+        /// common seven-letter word from it typed one key at a time, then ten
+        /// steps through what it found.
+        private static func findTranscript(_ model: AppModel) async {
+            guard let navigation,
+                let thread = model.library.threads.filter({ !$0.isUnsorted }).max(by: { $0.lines.count < $1.lines.count })
+            else { return }
+            navigation.select(.note(thread.id))
+            await pause(3)
+            guard let find = navigation.find else {
+                log("find-transcript: no find on the note page")
+                return
+            }
+            var counts: [String: Int] = [:]
+            for line in thread.lines {
+                for word in line.text.lowercased().split(whereSeparator: { !$0.isLetter }) where word.count == 7 {
+                    counts[String(word), default: 0] += 1
+                }
+            }
+            let word = counts.max(by: { $0.value < $1.value })?.key ?? "meeting"
+            log("find-transcript: \(thread.lines.count) lines, typing \"\(word)\"")
+            find.open()
+            await pause(1)
+            for character in word {
+                find.query.append(character)
+                try? await Task.sleep(for: .milliseconds(140))
+            }
+            await pause(1)
+            log("find-transcript: \(find.count ?? "nothing")")
+            for _ in 0..<10 {
+                find.step(1)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            find.close()
+            await pause(2)
+        }
+
+        // MARK: - Moving a conversation
+
+        /// Moves a conversation the way the note's Move menu does: the oldest
+        /// one of the note with the most lines into the next biggest note.
+        /// Then a note with one conversation, published to a space first, has
+        /// that conversation moved away, so it's left empty and taken down.
+        private static func moveConversation(_ model: AppModel) async {
+            guard let navigation else { return }
+            func movable(_ conversation: Library.Conversation) -> Bool {
+                !conversation.isLive && conversation.lines.allSatisfy { model.topicAssignments[$0.segmentId] != nil }
+            }
+            let notes = model.library.threads.filter { !$0.isUnsorted }.sorted { $0.lines.count > $1.lines.count }
+            guard notes.count >= 3, let conversation = notes[0].conversations.first(where: movable) else {
+                log("move-conversation: nothing to move")
+                return
+            }
+            let (big, next) = (notes[0], notes[1])
+            navigation.select(.note(big.id))
+            await pause(3)
+            HangWatch.label = "move-conversation-big"
+            log("move-conversation: \(conversation.lines.count) lines from a note of \(big.lines.count) into one of \(next.lines.count)")
+            let moved = await model.move(Set(conversation.lines.map(\.segmentId)), to: next.id)
+            log("move-conversation: moved into \(moved.map(String.init) ?? "nothing")")
+            await pause(5)
+
+            // A note left empty by the move, published so it has to come down.
+            guard
+                let single = model.library.threads.first(where: {
+                    !$0.isUnsorted && $0.conversations.count == 1 && $0.id != big.id && $0.id != next.id
+                        && movable($0.conversations[0])
+                }),
+                let space = model.sharing.me?.spaces.first
+            else {
+                log("move-conversation: no one-conversation note or no space")
+                return
+            }
+            HangWatch.label = "move-conversation-publish"
+            await model.sharing.move(single, to: space.id, folderId: nil)
+            log("move-conversation: published note \(single.id): \(model.sharing.published[single.id] != nil)")
+            navigation.select(.note(single.id))
+            await pause(3)
+            HangWatch.label = "move-conversation-empty"
+            let ids = Set(single.conversations[0].lines.map(\.segmentId))
+            _ = await model.move(ids, to: big.id)
+            // As the Move menu does once its note is gone.
+            await pause(1)
+            if model.library.thread(single.id) == nil { navigation.leave(.note(single.id)) }
+            await pause(4)
+            log(
+                "move-conversation: emptied note gone=\(model.library.thread(single.id) == nil), "
+                    + "unpublished=\(model.sharing.published[single.id] == nil)")
+        }
+
+        // MARK: - The panel's own controls
+
+        /// The menu bar panel's controls, pressed the way a click does,
+        /// through accessibility: Pause, which asks for how long, then
+        /// 30 Minutes; Resume; and a clip played while recording, stopped
+        /// from a line's menu.
+        private static func panelControls(_ model: AppModel) async {
+            guard let panel = openPanel(model) else {
+                log("panel-controls: no panel window")
+                return
+            }
+            panel.makeKeyAndOrderFront(nil)
+            await pause(3)
+            HangWatch.label = "panel-pause-menu"
+            let pressedPause = press(help: "Pause", in: panel.contentView)
+            await pause(1.5)
+            HangWatch.label = "panel-pause"
+            let menu = NSApp.windows.first { $0 is NSPanel && $0.isVisible && $0 !== panel }
+            let pressedLength = press(label: PauseLength.halfHour.title, in: menu?.contentView)
+            if !pressedLength { model.pause(for: .halfHour) }
+            await pause(4)
+            log("panel-controls: pause pressed=\(pressedPause), 30 minutes pressed=\(pressedLength), paused=\(model.isUserPaused)")
+            HangWatch.label = "panel-resume"
+            let pressedResume = press(help: "Resume", in: panel.contentView)
+            if !pressedResume { model.resume() }
+            _ = await wait(30) { model.status == .listening || model.status == .hearingSpeech }
+            await pause(3)
+            log("panel-controls: resume pressed=\(pressedResume), \(model.status)")
+
+            HangWatch.label = "panel-stop-clip"
+            guard let segment = model.segments.last(where: { $0.end.timeIntervalSince($0.start) > 3 && $0.track == nil }) else {
+                log("panel-controls: no line to play")
+                return
+            }
+            let line = TranscriptLine(segmentId: segment.id, turnIndex: 0, time: segment.start, speaker: nil, text: segment.text)
+            model.play(segment.id, turnIndex: 0)
+            await pause(1)
+            let lineMenu = Hobola.lineMenu(line: line, model: model, editSpeaker: {})
+            if let index = lineMenu.items.firstIndex(where: { $0.title == "Stop Clip" }) {
+                lineMenu.performActionForItem(at: index)
+                log("panel-controls: stopped the clip from the line's menu")
+            } else {
+                model.stopClip()
+                log("panel-controls: no Stop Clip in the line's menu; stopped directly")
+            }
+            await pause(3)
+            closePanel(model)
+            await pause(1)
+        }
+
+        /// Presses the first element whose help or label matches, as
+        /// VoiceOver would. False when there's none. SwiftUI's elements
+        /// aren't all views, so they're asked through Objective-C.
+        private static func press(help: String? = nil, label: String? = nil, in view: NSView?) -> Bool {
+            func search(_ element: AnyObject, depth: Int) -> Bool {
+                guard depth < 40 else { return false }
+                let matches =
+                    (help != nil && element.accessibilityHelp?() == help)
+                    || (label != nil && (element.accessibilityLabel?() == label || element.accessibilityTitle?() == label))
+                if matches, element.accessibilityPerformPress?() == true { return true }
+                for child in element.accessibilityChildren?() ?? [] {
+                    if search(child as AnyObject, depth: depth + 1) { return true }
+                }
+                return false
+            }
+            guard let view else { return false }
+            return search(view, depth: 0)
         }
 
         // MARK: - Settings
