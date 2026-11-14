@@ -74,6 +74,11 @@ final class CallLead {
         return Array(chunks[(last + 1)...])
     }
 
+    /// Throws away what has been kept so far.
+    func forget() {
+        kept = []
+    }
+
     func retarget(_ processes: [AudioObjectID]) {
         let gone = targets.subtracting(processes)
         if !gone.isEmpty {

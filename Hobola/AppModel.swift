@@ -398,6 +398,9 @@ final class AppModel {
         let written = filed.filter { notes[$0] != nil }
         segments.removeAll { ids.contains($0.id) }
         forgotten = (seconds, now)
+        // Sound held from before a call that hasn't started is forgotten too.
+        callLead?.forget()
+        micLead = nil
         Task {
             // Notes being written now read the lines before they went.
             await noteWriter.forgot()
