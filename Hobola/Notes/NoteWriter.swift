@@ -147,11 +147,24 @@ actor NoteWriter {
 
         // A title the owner gave by hand stays, even one given while this ran.
         let manualTitle = await TopicStore().data.topics.first { $0.id == topic.id }?.manualTitle
+        // Forget can run while that's read, and while the note saves. A note
+        // written for the first time isn't one Forget knows to remove, so it
+        // goes here, and the next batch writes it from what's left.
+        let forgotten = "Forget ran while the note was being written."
+        guard forgets == forgetsBefore else {
+            try? FileManager.default.removeItem(at: folder)
+            return .failed(topic: topic.id, folder: nil, reason: forgotten)
+        }
         do {
             try await notes.save(
                 Note(topicId: topic.id, title: manualTitle ?? parsed.title, body: parsed.body, writtenAt: Date()))
         } catch {
             return .failed(topic: topic.id, folder: folder, reason: "\(error)")
+        }
+        guard forgets == forgetsBefore else {
+            try? await notes.remove([topic.id])
+            try? FileManager.default.removeItem(at: folder)
+            return .failed(topic: topic.id, folder: nil, reason: forgotten)
         }
         // Names and terms the agent worked out, for every later run.
         if let words = try? TopicStore.decoder.decode(
