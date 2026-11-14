@@ -135,8 +135,12 @@ enum EchoCanceller {
     }
 
     /// How long the microphone heard something the filter couldn't take
-    /// out. Counted in tenths of a second that are as loud as the stretch
-    /// is on average and keep at least a quarter of their energy afterwards.
+    /// out. Counted in tenths of a second that keep at least a quarter of
+    /// their energy afterwards, and where what is kept is more than a
+    /// twentieth of the stretch's average loudness, so it isn't the room's
+    /// hiss. A word said in a pause of a video counts, as does one said
+    /// over it. On recorded calls, moments that were only the call's sound
+    /// kept 3 to 20%.
     static func other(mic: [Float], residual: [Float]) -> TimeInterval {
         let frame = 1600
         let count = min(mic.count, residual.count) / frame
@@ -151,7 +155,7 @@ enum EchoCanceller {
                     var left: Float = 0
                     vDSP_measqv(mic.baseAddress! + index * frame, 1, &heard, vDSP_Length(frame))
                     vDSP_measqv(residual.baseAddress! + index * frame, 1, &left, vDSP_Length(frame))
-                    if heard >= mean, left >= 0.25 * heard { kept += 1 }
+                    if left >= 0.25 * heard, left >= 0.05 * mean { kept += 1 }
                 }
             }
         }

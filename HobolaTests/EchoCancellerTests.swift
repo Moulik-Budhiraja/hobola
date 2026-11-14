@@ -73,6 +73,11 @@ final class EchoCancellerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(result.removed, EchoCanceller.onlyTheMac)
         XCTAssertGreaterThanOrEqual(result.other, EchoCanceller.someoneSpoke)
         XCTAssertFalse(result.isOnlyTheMac)
+        // A word in a pause of the video, quieter than the video is on average.
+        var paused = echo
+        for index in 20000..<36000 { paused[index] = 0 }
+        for index in 0..<8000 { paused[24000 + index] += word[index] * 0.5 }
+        XCTAssertFalse(EchoCanceller.cancel(mic: paused, reference: played).isOnlyTheMac)
         // The video alone has no such moments.
         XCTAssertTrue(EchoCanceller.cancel(mic: echo, reference: played).isOnlyTheMac)
     }
