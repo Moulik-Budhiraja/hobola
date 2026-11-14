@@ -99,6 +99,8 @@ struct Library {
     }
 
     static let unsortedId = -1
+    /// The most of a line the People page plays to let a voice be heard.
+    static let sampleSeconds: TimeInterval = 15
     /// Silence longer than this splits a conversation.
     static let conversationGap: TimeInterval = 15 * 60
     /// Unsorted speech this soon after the open topic is shown as part of it.
@@ -110,6 +112,9 @@ struct Library {
     var threads: [Thread] = []
     var threadIdByTopic: [Int: Int] = [:]
     var people: [UUID: PersonStats] = [:]
+    /// A line to hear each voice by when none of their speech is in a
+    /// thread: voices in something filed as background noise.
+    var samples: [UUID: Line] = [:]
     /// Speech heard today, in seconds.
     var todaySeconds: TimeInterval = 0
 
@@ -187,6 +192,17 @@ struct Library {
                 continue
             }
             guard assignment.kind != .noise, let topic = assignment.topic, let thread = threadIdByTopic[topic] else {
+                // Not shown anywhere, but its voices can still be heard on the People page.
+                for (index, turn) in (segment.turns ?? []).enumerated() where turn.end - turn.start >= 2 {
+                    guard let profile = resolve(turn.speakerId).profile else { continue }
+                    // The longest thing they said, up to what a sample plays.
+                    let length = min(turn.end - turn.start, Self.sampleSeconds)
+                    if let known = samples[profile.id], known.end.timeIntervalSince(known.start) >= length { continue }
+                    samples[profile.id] = Line(
+                        segmentId: segment.id, turnIndex: index, start: segment.start.addingTimeInterval(turn.start),
+                        end: segment.start.addingTimeInterval(turn.start + length), speaker: profile, text: turn.text,
+                        isAside: false)
+                }
                 continue
             }
             membersByThread[thread, default: []].append((segment, assignment.kind == .aside))

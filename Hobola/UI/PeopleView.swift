@@ -19,6 +19,10 @@ struct PeopleContent: View {
             .sorted { ($0.isMe ? 1 : 0, lastHeard($0)) > ($1.isMe ? 1 : 0, lastHeard($1)) }
         let passing = speakers.filter(\.isProvisional).sorted { lastHeard($0) > lastHeard($1) }
 
+        let focus = model.focus
+        // The rows the arrow keys move through, in the order shown.
+        let listed = named.map(\.id) + (showsPassing ? passing.map(\.id) : [])
+        ScrollViewReader { proxy in
         VStack(alignment: .leading, spacing: 0) {
             if !unnamed.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
@@ -29,7 +33,10 @@ struct PeopleContent: View {
                         alignment: .leading, spacing: 16
                     ) {
                         ForEach(unnamed) { speaker in
-                            UnnamedCard(model: model, speaker: speaker, stats: stats(speaker))
+                            UnnamedCard(
+                                model: model, speaker: speaker, stats: stats(speaker), sample: library.samples[speaker.id],
+                                selected: focus.row == speaker.id)
+                                .id(speaker.id)
                         }
                     }
                 }
@@ -37,7 +44,7 @@ struct PeopleContent: View {
             }
 
             if !named.isEmpty {
-                PeopleTable(model: model, library: library, speakers: named) {
+                PeopleTable(model: model, library: library, speakers: named, selected: focus.row) {
                     Text("Named").font(Theme.headline)
                 }
             }
@@ -51,7 +58,7 @@ struct PeopleContent: View {
                 }
                 .padding(.top, 16)
                 if showsPassing {
-                    PeopleTable(model: model, library: library, speakers: passing) {
+                    PeopleTable(model: model, library: library, speakers: passing, selected: focus.row) {
                         Text("Passing voices").font(Theme.headline)
                     }
                     .padding(.top, 16)
@@ -88,6 +95,15 @@ struct PeopleContent: View {
                 }
             }
         }
+        .onChange(of: [unnamed.map(\.id), listed], initial: true) {
+            focus.grid = unnamed.map(\.id)
+            focus.list = listed
+            // A voice that was named, merged or discarded takes its highlight with it.
+            if let row = focus.row, !focus.grid.contains(row), !listed.contains(row) { focus.row = nil }
+        }
+        .onDisappear { focus.row = nil }
+        .onChange(of: focus.row) { _, row in if let row { proxy.scrollTo(row) } }
+        }
     }
 
     private func stats(_ speaker: SpeakerProfile) -> Library.PersonStats {
@@ -103,8 +119,11 @@ private struct UnnamedCard: View {
     let model: AppModel
     let speaker: SpeakerProfile
     let stats: Library.PersonStats
+    /// A line to hear them by when they have no quote.
+    let sample: Library.Line?
+    /// The arrow keys are on this card.
+    let selected: Bool
 
-    @State private var isNaming = false
     @Environment(Navigation.self) private var navigation
 
     var body: some View {
@@ -126,9 +145,9 @@ private struct UnnamedCard: View {
             }
             .buttonStyle(.plain)
 
-            if let quote = stats.quote {
+            if let quote = stats.quote ?? sample {
                 HStack(alignment: .top, spacing: 8) {
-                    PlayButton { model.play(quote.segmentId, turnIndex: quote.turnIndex) }
+                    PlayButton(isPlaying: model.clips.isPlaying(quote.segmentId, quote.turnIndex)) { model.togglePlay(quote) }
                     Text("\"\(quote.text)\"")
                         .font(Theme.body)
                         .lineSpacing(3)
@@ -139,17 +158,17 @@ private struct UnnamedCard: View {
             }
 
             HStack(spacing: 16) {
-                LinkButton("Name…") { isNaming = true }
-                    .popover(isPresented: $isNaming, arrowEdge: .bottom) {
-                        SpeakerEditor(speaker: speaker, model: model)
-                    }
-                MergeMenu(model: model, speaker: speaker)
+                LinkButton("Name…") { model.palette.openNaming(at: speaker.id) }
+                LinkButton("Merge into…") { model.palette.openMerge(speaker.id) }
                 LinkButton("Discard", role: .secondary) { model.setDiscarded(speaker.id, true) }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            if selected { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.35), lineWidth: 1.5) }
+        }
     }
 }
 
@@ -157,6 +176,8 @@ private struct PeopleTable<Header: View>: View {
     let model: AppModel
     let library: Library
     let speakers: [SpeakerProfile]
+    /// The row the arrow keys are on.
+    var selected: UUID? = nil
     @ViewBuilder let header: () -> Header
 
     @Environment(Navigation.self) private var navigation
@@ -202,10 +223,14 @@ private struct PeopleTable<Header: View>: View {
                         .foregroundStyle(.primary.opacity(0.8))
                     }
                     .frame(height: 44)
+                    .padding(.horizontal, 8)
+                    .background(selected == speaker.id ? Theme.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, -8)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .overlay(alignment: .bottom) { Theme.rowSeparator.frame(height: 1) }
+                .id(speaker.id)
             }
         }
     }
@@ -241,18 +266,19 @@ struct PersonView: View {
                 Spacer(minLength: 16)
                 HStack(spacing: 8) {
                     Button {
-                        if let quote = stats.quote { model.play(quote.segmentId, turnIndex: quote.turnIndex) }
+                        if let quote = stats.quote ?? library.samples[speaker.id] {
+                            model.play(quote.segmentId, turnIndex: quote.turnIndex, limit: Library.sampleSeconds)
+                        }
                     } label: {
                         Label("Voice", systemImage: "play.fill")
                     }
-                    .disabled(stats.quote == nil)
+                    .disabled(stats.quote == nil && library.samples[speaker.id] == nil)
+                    // The editor stays here: it also links an account and unsets "This is me".
                     Button("Rename") { isRenaming = true }
                         .popover(isPresented: $isRenaming, arrowEdge: .bottom) {
                             SpeakerEditor(speaker: speaker, model: model)
                         }
-                    SpeakerMergeMenu(model: model, speaker: speaker) { isOpen, _ in
-                        PillLabel(title: "Merge into…", symbol: "arrow.triangle.merge", isOpen: isOpen)
-                    }
+                    Button("Merge Into…") { model.palette.openMerge(speaker.id) }
                     if !speaker.isMe {
                         Button("Discard") {
                             model.setDiscarded(speaker.id, true)
@@ -269,10 +295,12 @@ struct PersonView: View {
                     .padding(.top, 24)
             }
 
-            NoteList(threads: threads, excluding: speaker.id)
+            NoteList(threads: threads)
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(.top, 40)
         }
+        .onAppear { model.focus.page = speaker.id }
+        .onDisappear { if model.focus.page == speaker.id { model.focus.page = nil } }
     }
 
 
@@ -282,20 +310,6 @@ struct PersonView: View {
         if speaker.isMe { return "\(notes) · \(talk)" }
         let lastHeard = max(stats.lastHeard, speaker.lastSeen)
         return "\(notes) · \(talk) together · last heard \(Format.lastTalked(lastHeard).lowercasedFirstWord)"
-    }
-}
-
-/// A "Merge into…" link with a themed menu of speakers.
-private struct MergeMenu: View {
-    let model: AppModel
-    let speaker: SpeakerProfile
-
-    var body: some View {
-        SpeakerMergeMenu(model: model, speaker: speaker) { _, isEmpty in
-            Text("Merge into…")
-                .font(Theme.body)
-                .foregroundStyle(isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.live))
-        }
     }
 }
 
@@ -311,11 +325,12 @@ private struct MeTag: View {
 }
 
 private struct PlayButton: View {
+    var isPlaying = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "play.fill")
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 8))
                 .foregroundStyle(.primary)
                 .frame(width: 24, height: 24)

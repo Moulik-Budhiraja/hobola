@@ -134,6 +134,18 @@ enum BeaconKey {
         return key
     }
 
+    #if DEBUG && os(macOS)
+        // A debug build never touches the keychain: see `ServerToken`.
+        // `HOBOLA_BEACON_KEY` gives a key as base64.
+        nonisolated(unsafe) private static var held = ProcessInfo.processInfo.environment["HOBOLA_BEACON_KEY"]
+            .flatMap { Data(base64Encoded: $0) }
+
+        private static let lock = NSLock()
+
+        static func load() -> Data? { lock.withLock { held } }
+        static func save(_ key: Data) { lock.withLock { held = key } }
+        static func delete() { lock.withLock { held = nil } }
+    #else
     static func load() -> Data? {
         Secrets.load(service: service, account: account)
     }
@@ -145,6 +157,7 @@ enum BeaconKey {
     static func delete() {
         Secrets.delete(service: service, account: account)
     }
+    #endif
 }
 
 #if os(iOS) || os(watchOS)

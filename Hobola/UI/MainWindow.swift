@@ -7,8 +7,46 @@ import SwiftUI
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
 
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
     private var navigation: Navigation?
+    /// What had the keyboard before the palette opened, to give it back.
+    private weak var focusBeforePalette: NSResponder?
+
+    /// The page the window is showing.
+    var currentRoute: Route? { navigation?.current }
+
+    /// Opens what a palette row points at, on top of the page being shown.
+    func open(_ target: SearchTarget, focus: Navigation.LineFocus?) {
+        navigation?.open(target, focus: focus)
+    }
+
+    /// Goes to one of the sidebar's pages.
+    func select(_ route: Route) {
+        navigation?.select(route)
+    }
+
+    func openSettings(_ section: SettingsSection) {
+        navigation?.openSettings(section)
+    }
+
+    func rememberFocus() {
+        let responder = window?.firstResponder
+        // A field being typed in has the window's shared editor as its responder, which the
+        // palette's field then takes over. The field itself is what gets the keyboard back.
+        if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSView {
+            focusBeforePalette = field
+        } else {
+            focusBeforePalette = responder
+        }
+    }
+
+    func restoreFocus() {
+        guard let window else { return }
+        let responder = focusBeforePalette
+        focusBeforePalette = nil
+        // After the panel's field has let go of the keyboard.
+        DispatchQueue.main.async { window.makeFirstResponder(responder === window ? nil : responder) }
+    }
 
     #if DEBUG
         /// For scripted test runs.
@@ -34,6 +72,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
+                if ProcessInfo.processInfo.environment["HOBOLA_DARK"] == "1" { NSApp.appearance = NSAppearance(named: .darkAqua) }
+                // HOBOLA_MENUS=1 gives the test window its menu bar, so menu shortcuts can be tried.
+                if ProcessInfo.processInfo.environment["HOBOLA_MENUS"] == "1" { NSApp.setActivationPolicy(.regular) }
                 window.orderBack(nil)
                 if route == "popover" { showPreview(model) }
                 return
@@ -42,8 +83,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        // Don't start in the search field, which SwiftUI focuses once the window shows.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { window.makeFirstResponder(nil) }
+        // Don't start in a field, which SwiftUI focuses once the window shows.
+        // Unless ⌘K opened the palette meanwhile: its field is meant to have the keyboard.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if !model.palette.isOpen { window.makeFirstResponder(nil) }
+        }
     }
 
     #if DEBUG
@@ -101,7 +145,110 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         #endif
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+            // ⌘⌫ in any field with text deletes text, in a popover's field
+            // too. Without this the menu bar's Discard Voice would take it.
+            if event.keyCode == 51, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                let field = event.window?.firstResponder as? NSTextView, !field.string.isEmpty
+            {
+                field.deleteToBeginningOfLine(nil)
+                return nil
+            }
+            guard let self, let window, event.window === window else { return event }
+            return self.handleKey(event, in: window, model: model) ? nil : event
+        }
         return window
+    }
+
+    private var keyMonitor: Any?
+    private var audition: Task<Void, Never>?
+
+    /// The digits' key codes, 1 to 9.
+    private static let digitKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+
+    /// The palette's keys that a text field would otherwise keep or never
+    /// see: ⌘K and ⌘J, and in ⌘K itself ⌘↑ ⌘↓, ⌘Return, ⌃N ⌃P and ⌘1 to ⌘9.
+    private func handlePaletteKey(_ event: NSEvent, model: AppModel) -> Bool {
+        let palette = model.palette
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        switch (flags, event.keyCode) {
+        case (.command, 40):
+            palette.toggleRoot()
+            return true
+        case (.command, 38):
+            palette.openActions()
+            return true
+        case (.control, 45) where palette.isOpen, (.control, 35) where palette.isOpen:
+            palette.move(event.keyCode == 45 ? 1 : -1)
+            return true
+        default:
+            break
+        }
+        guard palette.step == .root, flags == .command else { return false }
+        switch event.keyCode {
+        case 125, 126:
+            palette.jumpSection(event.keyCode == 125 ? 1 : -1)
+        case 36:
+            palette.commit(keepsOpen: true)
+        default:
+            guard let digit = Self.digitKeys.firstIndex(of: event.keyCode) else { return false }
+            palette.runRow(digit + 1)
+        }
+        return true
+    }
+
+    /// The keys a list answers to when no field is being typed in: arrows
+    /// move the highlight, Return acts on it and Space plays it. For now
+    /// that list is the People page.
+    private func handleKey(_ event: NSEvent, in window: NSWindow, model: AppModel) -> Bool {
+        if handlePaletteKey(event, model: model) { return true }
+        guard let navigation, !model.palette.isOpen,
+            !(window.firstResponder is NSText),
+            event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+        else { return false }
+        let focus = model.focus
+        switch (navigation.current, event.keyCode) {
+        case (.people, 125), (.people, 126), (.people, 123), (.people, 124):
+            let step: (Int, Int) = [125: (0, 1), 126: (0, -1), 123: (-1, 0), 124: (1, 0)][event.keyCode]!
+            focus.move(dx: step.0, dy: step.1)
+            auditionRow(model)
+            return true
+        case (.people, 36):
+            guard let id = focus.row, let speaker = model.speaker(for: id) else { return false }
+            if speaker.name == nil && !speaker.isMe {
+                model.palette.openNaming(at: id)
+            } else {
+                navigation.push(.person(id))
+            }
+            return true
+        case (.people, 49):
+            guard let id = focus.row else { return false }
+            model.togglePlay(model.palette.sample(id))
+            return true
+        case (.people, 53):
+            guard focus.row != nil else { return false }
+            focus.row = nil
+            model.clips.stop()
+            return true
+        case (.person(let id), 49):
+            model.togglePlay(model.palette.sample(id))
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// With Audition While Browsing on, the row the highlight rests on plays.
+    private func auditionRow(_ model: AppModel) {
+        audition?.cancel()
+        guard UserDefaults.standard.bool(forKey: AppModel.auditionKey), let id = model.focus.row else { return }
+        // The voice the highlight just left stops at once, whether or not the next one has anything to play.
+        model.clips.stop()
+        audition = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, model.focus.row == id, let line = model.palette.sample(id) else { return }
+            model.play(line.segmentId, turnIndex: line.turnIndex, limit: Library.sampleSeconds)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -126,8 +273,6 @@ enum Route: Hashable {
     case sharedNote(String)
     /// Who is in a space.
     case spaceMembers(String)
-    /// The search a result was opened from. Only ever under another page.
-    case search
 
     /// Where a back link goes when there's nothing to go back to.
     var parent: Route {
@@ -141,19 +286,15 @@ enum Route: Hashable {
 @MainActor
 @Observable
 final class Navigation {
-    /// One line of a transcript, for opening a note at what a search found.
+    /// One line of a transcript, for opening a note at what the palette found.
     struct LineFocus: Hashable {
         let segmentId: UUID
         let turnIndex: Int
     }
 
     private(set) var path: [Route] = [.home]
-    var query = ""
     /// The transcript line the note on screen was opened at.
     private(set) var focus: LineFocus?
-
-    /// The search to go back to after opening one of its results.
-    private var savedQuery = ""
 
     var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
@@ -161,26 +302,19 @@ final class Navigation {
     /// From the sidebar: starts over.
     func select(_ route: Route) {
         path = [route]
-        query = ""
         focus = nil
     }
 
-    /// Opens a page. From search results, Back returns to the search.
+    /// Opens a page on top of the one being shown, so Back returns to it.
     func push(_ route: Route, focus: LineFocus? = nil) {
-        if !query.isEmpty {
-            savedQuery = query
-            if path.last != .search { path.append(.search) }
-        }
         if path.last != route { path.append(route) }
         self.focus = focus
-        query = ""
     }
 
     /// Opens Settings on top of the page being shown, or changes its section.
     func openSettings(_ section: SettingsSection = .general) {
         if case .settings = current { path.removeLast() }
         path.append(.settings(section))
-        query = ""
     }
 
     func back() {
@@ -190,19 +324,12 @@ final class Navigation {
         } else {
             path = [current.parent]
         }
-        if path.last == .search {
-            path.removeLast()
-            if path.isEmpty { path = [.home] }
-            query = savedQuery
-        }
     }
 }
 
 struct MainView: View {
     let model: AppModel
     let navigation: Navigation
-
-    @State private var search = SearchModel()
 
     var body: some View {
         let library = model.library
@@ -213,17 +340,18 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.windowBackground)
         }
+        // Always there and hidden until ⌘K, so the first open draws nothing new.
+        .overlay { PaletteOverlay(model: model, library: library, sidebarWidth: 240) }
         .ignoresSafeArea()
         .environment(navigation)
         .environment(model)
-        .environment(search)
-        .onChange(of: navigation.query) { _, query in search.update(query, model: model) }
-        // A search on screen follows what it searches: new and forgotten
-        // lines, new notes, and notes shared or taken away.
-        // The library's version goes up whenever it's rebuilt, which covers
-        // lines corrected or relabelled without any count changing.
-        .onChange(of: [model.libraryVersion, model.sharing.copiesVersion]) {
-            if !navigation.query.isEmpty { search.update(navigation.query, model: model) }
+        // The notes opened, for the palette's Recent rows.
+        .onChange(of: navigation.current) { _, route in
+            switch route {
+            case .note(let id): model.opens.record(.note(id))
+            case .sharedNote(let id): model.opens.record(.shared(id))
+            default: break
+            }
         }
         #if DEBUG
             // HOBOLA_ROUTE=people, settings:<section>, note:<id>, person:<uuid>, shared-space:<id> or
@@ -245,14 +373,17 @@ struct MainView: View {
                 case "members": route?.last.map { navigation.select(.spaceMembers($0)) }
                 default: break
                 }
-                // HOBOLA_QUERY=<words> shows the search results for them.
-                if let query = ProcessInfo.processInfo.environment["HOBOLA_QUERY"] {
+                // HOBOLA_PALETTE=<words> opens ⌘K with them typed, and HOBOLA_PALETTE= opens it empty.
+                if let query = ProcessInfo.processInfo.environment["HOBOLA_PALETTE"] {
                     Task {
                         while model.segments.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
-                        navigation.query = query
+                        model.palette.openRoot()
+                        model.palette.text = query
                     }
                 }
             }
+            .task { await PaletteBenchmark.runIfAsked(model) }
+            .task { await DebugKeys.runIfAsked(model) }
             .task {
                 guard DebugRun.isTour else { return }
                 // Waits for the saved data to load.
@@ -281,14 +412,6 @@ struct MainView: View {
                     DebugRun.log("\(name): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
                     try? await Task.sleep(for: .seconds(1))
                 }
-                DebugRun.step = "search"
-                for query in ["d", "de", "dec", "deck"] {
-                    let started = Date()
-                    navigation.query = query
-                    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-                    try? await Task.sleep(for: .milliseconds(50))
-                    DebugRun.log("search \(query): \(Int(Date().timeIntervalSince(started) * 1000) - 50) ms")
-                }
                 NSApp.terminate(nil)
             }
         #endif
@@ -309,41 +432,35 @@ struct MainView: View {
 
     @ViewBuilder
     private func detail(_ library: Library) -> some View {
-        if !navigation.query.isEmpty {
-            SearchView(model: model, search: search)
-        } else {
-            switch navigation.current {
-            case .home, .people:
-                HomeView(model: model, library: library)
-            case .space:
-                SpaceView(model: model, library: library)
-            case .settings(let section):
-                SettingsView(model: model, section: section)
-            case .note(let id):
-                if let thread = library.thread(id) {
-                    NoteView(model: model, library: library, thread: thread)
-                        .id(id)
-                } else {
-                    HomeView(model: model, library: library)
-                }
-            case .person(let id):
-                if let speaker = model.speaker(for: id) {
-                    PersonView(model: model, library: library, speaker: speaker)
-                } else {
-                    HomeView(model: model, library: library)
-                }
-            case .sharedSpace(let id, let folder):
-                SharedSpaceView(model: model, spaceId: id, folderId: folder)
-                    .id("\(id)/\(folder ?? "")")
-            case .sharedNote(let id):
-                SharedNoteView(model: model, noteId: id)
+        switch navigation.current {
+        case .home, .people:
+            HomeView(model: model, library: library)
+        case .space:
+            SpaceView(model: model, library: library)
+        case .settings(let section):
+            SettingsView(model: model, section: section)
+        case .note(let id):
+            if let thread = library.thread(id) {
+                NoteView(model: model, library: library, thread: thread)
                     .id(id)
-            case .spaceMembers(let id):
-                MembersView(model: model, spaceId: id)
-                    .id(id)
-            case .search:
+            } else {
                 HomeView(model: model, library: library)
             }
+        case .person(let id):
+            if let speaker = model.speaker(for: id) {
+                PersonView(model: model, library: library, speaker: speaker)
+            } else {
+                HomeView(model: model, library: library)
+            }
+        case .sharedSpace(let id, let folder):
+            SharedSpaceView(model: model, spaceId: id, folderId: folder)
+                .id("\(id)/\(folder ?? "")")
+        case .sharedNote(let id):
+            SharedNoteView(model: model, noteId: id)
+                .id(id)
+        case .spaceMembers(let id):
+            MembersView(model: model, spaceId: id)
+                .id(id)
         }
     }
 }
@@ -355,8 +472,6 @@ private struct Sidebar: View {
     let library: Library
 
     @Environment(Navigation.self) private var navigation
-    @Environment(SearchModel.self) private var search
-    @FocusState private var isSearching: Bool
     @State private var isAddingSpace = false
     @State private var newSpaceName = ""
     @FocusState private var isNamingSpace: Bool
@@ -364,7 +479,7 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 52)
-            if case .settings(let section) = navigation.current, navigation.query.isEmpty {
+            if case .settings(let section) = navigation.current {
                 settingsRows(section)
                 Spacer(minLength: 12)
                 status
@@ -380,18 +495,10 @@ private struct Sidebar: View {
             Theme.separator.frame(width: 1)
         }
         .background {
-            // ⌘K jumps to search, and ⌘, opens Settings.
-            Group {
-                Button("") {
-                    if case .settings = navigation.current { navigation.back() }
-                    // After the search field is back in the sidebar.
-                    DispatchQueue.main.async { isSearching = true }
-                }
-                .keyboardShortcut("k", modifiers: .command)
-                Button("") { navigation.openSettings() }
-                    .keyboardShortcut(",", modifiers: .command)
-            }
-            .hidden()
+            // ⌘, opens Settings.
+            Button("") { navigation.openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+                .hidden()
         }
     }
 
@@ -423,13 +530,20 @@ private struct Sidebar: View {
 
     @ViewBuilder
     private var notesRows: some View {
-            searchField
+            // Looks the same whether or not the palette is open.
+            SidebarRow(title: "Search", trailing: "⌘K", selected: false, isQuiet: true) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+            } action: {
+                model.palette.toggleRoot()
+            }
             SidebarRow(title: "Home", selected: isSelected(.home)) {
                 icon("house", selected: isSelected(.home))
             } action: {
                 navigation.select(.home)
             }
-            .padding(.top, 16)
+            .padding(.top, 2)
 
             HStack {
                 Text("Spaces")
@@ -491,7 +605,6 @@ private struct Sidebar: View {
     }
 
     private func isSelected(_ route: Route) -> Bool {
-        guard navigation.query.isEmpty else { return false }
         switch (navigation.current, route) {
         case (.people, .home), (.person, .home): return true
         default: return navigation.current == route
@@ -548,46 +661,6 @@ private struct Sidebar: View {
             .foregroundStyle(selected ? .primary : .secondary)
     }
 
-    private var searchField: some View {
-        @Bindable var navigation = navigation
-        return HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-            TextField("Search", text: $navigation.query)
-                .textFieldStyle(.plain)
-                .font(Theme.body)
-                .focused($isSearching)
-                .onExitCommand {
-                    navigation.query = ""
-                    isSearching = false
-                }
-                // The arrow keys move through the results, and Return opens one.
-                .onKeyPress(.downArrow) {
-                    search.move(1)
-                    return .handled
-                }
-                .onKeyPress(.upArrow) {
-                    search.move(-1)
-                    return .handled
-                }
-                .onSubmit {
-                    let rows = search.rows
-                    guard rows.indices.contains(search.selection) else { return }
-                    let row = rows[search.selection]
-                    navigation.open(row.target, focus: row.focus)
-                }
-            if navigation.query.isEmpty {
-                Text("⌘K")
-                    .font(Theme.caption)
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7))
-    }
-
     /// Whose notes these are. Clicking it opens Settings. When a newer
     /// release is out, a blue button beside the gear installs it.
     private var account: some View {
@@ -633,17 +706,36 @@ private struct Sidebar: View {
         }
     }
 
-    private var status: some View {
-        let (text, isLive): (String, Bool) =
-            switch model.status {
-            case .listening, .hearingSpeech: ("Listening", true)
-            case .onCall(let title): ("Recording \(title) call", true)
-            case .paused: ("Paused", false)
-            case .loadingModels: ("Loading models", false)
-            case .needsMicrophoneAccess: ("No microphone access", false)
-            case .failed: ("Couldn't start", false)
-            }
-        return HStack(spacing: 8) {
+    private var status: AnyView {
+        let (text, isLive) = model.statusLine
+        // What was just changed by hand, with its undo, once the panel has closed.
+        if let line = model.undoLine, !model.palette.isOpen {
+            return AnyView(
+                Button {
+                    model.undo()
+                } label: {
+                    HStack(spacing: 8) {
+                        // The sidebar is narrow, so a long line takes two rows and the key stands for Undo.
+                        Text(line.text)
+                            .font(Theme.subheadline)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text("⌘Z").font(Theme.caption).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Undo"))
+        }
+        return AnyView(statusRow(text, isLive))
+    }
+
+    private func statusRow(_ text: String, _ isLive: Bool) -> some View {
+        HStack(spacing: 8) {
             Circle()
                 .fill(isLive ? AnyShapeStyle(Theme.live) : AnyShapeStyle(.tertiary))
                 .frame(width: 8, height: 8)
@@ -790,7 +882,6 @@ extension Navigation {
                 ?? "Space"
         case .sharedNote: "Note"
         case .spaceMembers: "Members"
-        case .search: "Search"
         }
     }
 }

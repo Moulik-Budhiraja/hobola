@@ -342,9 +342,21 @@ enum ServerToken {
     private static let service = "dev.moulik.hobola.notes-server"
     private static let account = NotesServer.baseURL.host ?? "notes"
 
+    #if DEBUG && os(macOS)
+        // A debug build never touches the keychain. It is signed ad hoc, so
+        // the real items don't trust it and macOS asks for the login
+        // password on every read. `HOBOLA_SERVER_TOKEN` gives a token for a
+        // test server, and one saved while running lasts until the app quits.
+        nonisolated(unsafe) private static var held = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"]
+        private static let lock = NSLock()
+
+        static func load() -> String? { lock.withLock { held } }
+        static func save(_ token: String) { lock.withLock { held = token } }
+        static func delete() { lock.withLock { held = nil } }
+    #else
     static func load() -> String? {
         #if DEBUG
-            // Test runs against a local server, without touching the keychain.
+            // Test runs on the iPhone against a local server.
             if let token = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"] { return token }
         #endif
         return Secrets.load(service: service, account: account).flatMap { String(data: $0, encoding: .utf8) }
@@ -357,4 +369,5 @@ enum ServerToken {
     static func delete() {
         Secrets.delete(service: service, account: account)
     }
+    #endif
 }

@@ -45,7 +45,7 @@ final class ContactsBook {
     func requestAccess() {
         #if DEBUG
             // Test runs never ask for anything on the owner's screen.
-            if DebugRun.usesTestData { return }
+            if DebugRun.usesTestData || DebugRun.isOffline { return }
         #endif
         guard CNContactStore.authorizationStatus(for: .contacts) == .notDetermined else { return }
         Task {

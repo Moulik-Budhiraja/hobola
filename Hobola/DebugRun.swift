@@ -21,6 +21,17 @@
     /// `HOBOLA_AUDIO_FILE=<file>` makes the microphone hear that file instead,
     /// at its own pace and over and over, and `HOBOLA_SCENARIOS` runs the
     /// scripted steps in `PerfRun`.
+    ///
+    /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
+    /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
+    /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.
+    /// `HOBOLA_NOW=2026-11-12T18:00:00Z` is the time the palette's "Not named
+    /// yet" rows count a day back from, for a copy of data that has aged.
+    /// `HOBOLA_PALETTE=<words>` opens ⌘K with them typed, and
+    /// `HOBOLA_BENCH=palette` times it and quits (see `PaletteBenchmark`).
+    /// `HOBOLA_DARK=1` shows a `HOBOLA_ROUTE` window in dark mode whatever
+    /// the system is in, as `HOBOLA_LIGHT=1` does for light. `HOBOLA_KEYS=<file>`
+    /// plays key presses written to that file (see `DebugKeys`).
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
@@ -32,6 +43,7 @@
         /// window on the owner's screens. Windows open off screen, for an
         /// agent's private display to take.
         static let isQuiet = environment["HOBOLA_QUIET"] == "1"
+        static let now = environment["HOBOLA_NOW"].flatMap { ISO8601DateFormatter().date(from: $0) }
 
         static func log(_ message: String) {
             FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))
