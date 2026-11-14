@@ -452,12 +452,15 @@ final class AppModel {
 
     /// Takes lines off every page at once. `finishRemoving` deletes them.
     private func takeOut(_ gone: [TranscriptSegment]) -> Removal {
-        let ids = Set(gone.map(\.id))
+        takeOut(ids: Set(gone.map(\.id)), days: gone.map(\.start))
+    }
+
+    private func takeOut(ids: Set<UUID>, days: [Date]) -> Removal {
         // Notes already written from these lines are written again without them.
         let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
         let written = filed.filter { notes[$0] != nil }
         segments.removeAll { ids.contains($0.id) }
-        return Removal(ids: ids, days: gone.map(\.start), filed: filed, written: written)
+        return Removal(ids: ids, days: days, filed: filed, written: written)
     }
 
     /// Deletes lines that were taken out: their audio, where they were filed,
@@ -873,8 +876,13 @@ final class AppModel {
         }
 
         let days = [startedAt, startedAt.addingTimeInterval(max(duration, Double(samples.count) / AudioCapture.sampleRate))]
+        // Lines from an earlier go that was cut off, which may have been sorted
+        // into notes and published since. They go the way Forget takes lines.
         let removed = try await store.removeSegments(fromRecording: id, on: days)
-        if !removed.isEmpty { segments.removeAll { removed.contains($0.id) } }
+        if !removed.isEmpty {
+            await noteWriter.forgot()
+            await finishRemoving(takeOut(ids: removed, days: days))
+        }
 
         var added = 0
         func keep(_ events: [TranscriberEvent]) async throws {
