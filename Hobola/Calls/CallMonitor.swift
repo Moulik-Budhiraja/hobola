@@ -112,6 +112,11 @@ final class CallMonitor {
         processes.filter { $0.isRunningOutput && $0.pid != ownPID }
     }
 
+    /// Processes to listen to ahead of a call (`CallDetection.leadTargets`).
+    var leadTargets: [AudioProcess] {
+        CallDetection.leadTargets(processes, excludingPID: ownPID)
+    }
+
     /// What to call the call in notes: `Zoom`, or `Google Meet` for a
     /// browser on a Meet.
     func label(for call: CallDetection.Call) -> String {

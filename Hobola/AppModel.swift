@@ -83,6 +83,16 @@ final class AppModel {
     /// microphone hears in person.
     private let macSound = MacSound()
     private var macSoundTap: ProcessTapCapture?
+    /// Listens to apps that may be about to be on a call, so the call's
+    /// first seconds are kept.
+    private var callLead: CallLead?
+    /// What the microphone was in the middle of hearing when a call took it over.
+    private var micLead: CallSession.MicLead?
+    /// Set while in-person capture stops for a call, so its unfinished
+    /// speech goes to the call instead of being cut in two.
+    private var handsMicToCall = false
+    /// Since when someone has been speaking in person, if they are now.
+    private var inPersonSpeechSince: Date?
     /// The call going on now, recorded or not.
     private(set) var detectedCall: CallDetection.Call?
     /// Calls that have finished, whose conversation pass can run straight away.
@@ -392,6 +402,9 @@ final class AppModel {
         let written = filed.filter { notes[$0] != nil }
         segments.removeAll { ids.contains($0.id) }
         forgotten = (seconds, now)
+        // Sound held from before a call that hasn't started is forgotten too.
+        callLead?.forget()
+        micLead = nil
         Task {
             // Notes being written now read the lines before they went.
             await noteWriter.forgot()
@@ -1421,10 +1434,12 @@ final class AppModel {
             if captureTask != nil && (!shouldRun || onCall || restart) {
                 if onCall, callSession == nil {
                     capture.stop()
-                    await startCallCapture()
+                    handsMicToCall = callMicTranscriber != nil && callRemoteTranscriber != nil
+                    await startCallCapture(after: captureTask)
                     startedCall = true
                 }
                 await stopCapture()
+                handsMicToCall = false
             }
             if onCall {
                 if let callSession {
@@ -1440,6 +1455,7 @@ final class AppModel {
             }
         }
         updateMacSound()
+        updateCallLead()
     }
 
     /// Listens to what the Mac plays while the microphone is listening in
@@ -1515,7 +1531,17 @@ final class AppModel {
                 let events = await transcriber.process(chunk)
                 await self?.handle(events)
             }
-            await self?.handle(await transcriber.flush())
+            if let self, self.handsMicToCall {
+                let unfinished = await transcriber.takeUnfinished()
+                // Being said when Forget was chosen: dropped, as its line would have been.
+                self.micLead = unfinished.flatMap { taken in
+                    let end = taken.start.addingTimeInterval(Double(taken.samples.count) / AudioCapture.sampleRate)
+                    let forgotten = self.forgottenRanges.contains { $0.overlaps(taken.start...end) }
+                    return forgotten ? nil : .init(samples: taken.samples, start: taken.start)
+                }
+            } else {
+                await self?.handle(await transcriber.flush())
+            }
         }
     }
 
@@ -1527,6 +1553,7 @@ final class AppModel {
         captureTask = nil
         captureDeviceUID = nil
         partialText = nil
+        inPersonSpeechSince = nil
     }
 
     // MARK: - Calls
@@ -1565,22 +1592,51 @@ final class AppModel {
     /// a browser starting a new audio process.
     private func retargetCall() {
         updateMacSound()
+        updateCallLead()
         guard let callSession, let call = callMonitor.call else { return }
         callSession.retarget(processes: callMonitor.tapTargets(for: call).map(\.objectID))
     }
 
-    private func startCallCapture() async {
+    /// Listens ahead of a call while an app looks about to be on one, and
+    /// stops when none does. Nothing it hears is kept unless the call starts.
+    private func updateCallLead() {
+        let targets = callMonitor.leadTargets.map(\.objectID)
+        guard recordCalls, pauseReasons.isEmpty, callSession == nil, callRemoteTranscriber != nil, !targets.isEmpty else {
+            callLead?.stop()
+            callLead = nil
+            return
+        }
+        if let callLead {
+            callLead.retarget(targets)
+        } else {
+            callLead = CallLead(processes: targets)
+        }
+    }
+
+    /// `inPerson` is the in-person capture that is stopping for this call.
+    private func startCallCapture(after inPerson: Task<Void, Never>? = nil) async {
         guard let call = detectedCall, let callMicTranscriber, let callRemoteTranscriber else { return }
         let title = callMonitor.label(for: call)
         var record: CallRecord
+        let lead = callLead
+        callLead = nil
+        let targets = callMonitor.tapTargets(for: call)
+        lead?.keep(onlyFrom: targets.map(\.objectID))
         if let paused = pausedCall, paused.detectedAt == call.startedAt {
             // Resuming after a pause during the same call continues it.
             record = paused.record
             record.parts = (record.parts ?? 1) + 1
             record.title = title
         } else {
+            // The call began when the audio kept from before it did: the
+            // other side's, or what the microphone is handing over, which is
+            // the utterance being said or its last second. The speech was
+            // noticed a little after it began.
+            let now = Date()
+            let handedOver = inPerson == nil ? 0 : inPersonSpeechSince.map { now.timeIntervalSince($0) + 1.5 } ?? 1
             record = CallRecord.new(
-                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current())
+                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current(),
+                at: now.addingTimeInterval(-max(lead?.keptSeconds ?? 0, handedOver)))
         }
         pausedCall = nil
         let callId = record.id
@@ -1593,21 +1649,28 @@ final class AppModel {
         }
         callSession = session
         status = .onCall(title)
+        // Both sides start before anything is awaited, so nothing more is missed.
+        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
+        session.startRemote(processes: targets.map(\.objectID), lead: lead)
+        await startCallMic(session, after: inPerson)
         do {
             try await callStore.save(record)
         } catch {
             print("Couldn't save the call: \(error)")
         }
-        let targets = callMonitor.tapTargets(for: call)
-        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
-        session.startRemote(processes: targets.map(\.objectID))
-        await startCallMic(session)
     }
 
-    private func startCallMic(_ session: CallSession) async {
+    private func startCallMic(_ session: CallSession, after inPerson: Task<Void, Never>? = nil) async {
         let device = callInputDevice()
         do {
-            try await session.startMic(device: device)
+            // What the in-person capture was in the middle of hearing goes
+            // first. It waits here if the microphone doesn't start, for the retry.
+            let lead: @MainActor @Sendable () async -> CallSession.MicLead? = { [weak self] in
+                await inPerson?.value
+                defer { self?.micLead = nil }
+                return self?.micLead
+            }
+            try await session.startMic(device: device, lead: lead)
             startFailures = 0
             print("Call microphone: \(device?.name ?? "none")")
         } catch {
@@ -1633,6 +1696,8 @@ final class AppModel {
     private func stopCallCapture() async {
         guard let session = callSession else { return }
         callSession = nil
+        // Left by a call whose microphone never started.
+        micLead = nil
         // Still counts as recording while the last lines are saved, so
         // quitting waits for them.
         finishingCalls += 1
@@ -1773,14 +1838,18 @@ final class AppModel {
             switch event {
             case .speechStarted:
                 if status == .listening { status = .hearingSpeech }
+                inPersonSpeechSince = Date()
             case .speechEnded:
                 if status == .hearingSpeech { status = .listening }
+                inPersonSpeechSince = nil
                 partialText = nil
                 hidesPartials = false
             case .partial(let text):
                 if !hidesPartials { partialText = text }
             case .utterance(let utterance):
                 partialText = nil
+                // A long stretch is cut into lines while the speech goes on.
+                if inPersonSpeechSince != nil { inPersonSpeechSince = utterance.end }
                 // Being said when Forget was chosen.
                 if wasForgotten(utterance) { continue }
                 do {

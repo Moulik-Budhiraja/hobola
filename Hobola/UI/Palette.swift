@@ -792,7 +792,6 @@ extension Array {
 struct PaletteOverlay: View {
     let model: AppModel
     let library: Library
-    let sidebarWidth: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -801,7 +800,7 @@ struct PaletteOverlay: View {
     var body: some View {
         let isOpen = model.palette.isOpen
         GeometryReader { geometry in
-            let width = min(Self.size.width, geometry.size.width - sidebarWidth - 80)
+            let width = min(Self.size.width, geometry.size.width - 80)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(colorScheme == .dark ? 0.38 : 0.2)
                     .contentShape(Rectangle())
@@ -809,7 +808,7 @@ struct PaletteOverlay: View {
                 PalettePanel(model: model, library: library)
                     .frame(width: width, height: Self.size.height)
                     .offset(
-                        x: sidebarWidth + (geometry.size.width - sidebarWidth - width) / 2,
+                        x: (geometry.size.width - width) / 2,
                         y: min(140, max(16, (geometry.size.height - Self.size.height) / 2)))
             }
         }

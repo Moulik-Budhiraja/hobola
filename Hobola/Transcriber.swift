@@ -92,6 +92,8 @@ actor Transcriber {
         }
         return result.removed >= EchoCanceller.worthUsing ? result.residual : samples
     }
+    /// Where the last finished utterance ended.
+    private var lastFinished = 0
 
     init(
         vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry, emitsPartials: Bool = true,
@@ -114,6 +116,7 @@ actor Transcriber {
         processed = 0
         speechStart = nil
         lastPartialAt = 0
+        lastFinished = 0
     }
 
     func process(_ chunk: [Float]) async -> [TranscriberEvent] {
@@ -170,7 +173,20 @@ actor Transcriber {
         return await finish(from: start, to: processed) + [.speechEnded]
     }
 
+    /// Gives up what a stopping stream hasn't finished, for the stream that
+    /// takes over to start with: the utterance being said, or the last
+    /// second when nobody is speaking. Nothing in it has been transcribed.
+    func takeUnfinished() -> (samples: [Float], start: Date)? {
+        let wanted = speechStart.map { $0 - Self.sampleRate / 2 } ?? processed - Self.sampleRate
+        let from = max(wanted, lastFinished, bufferStart)
+        speechStart = nil
+        let samples = slice(from, processed)
+        guard !samples.isEmpty else { return nil }
+        return (samples, date(at: from))
+    }
+
     private func finish(from start: Int, to end: Int) async -> [TranscriberEvent] {
+        lastFinished = max(lastFinished, end)
         guard end - start >= Self.minUtteranceSamples else { return [] }
         let startDate = date(at: start)
         // A line that was only the Mac playing something is dropped here,
