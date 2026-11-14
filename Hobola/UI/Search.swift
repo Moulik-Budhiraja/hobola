@@ -28,8 +28,10 @@ struct SearchSource {
         /// Markdown as saved, with `@S2` handles and `[[T42]]` links.
         let body: String
         let description: String
-        /// Names, for matching and for the row's second line.
+        /// Full names, for matching.
         let people: [String]
+        /// What the row's second line calls them.
+        let names: [String]
         let faces: [FaceStack.Face]
         let date: Date
     }
@@ -70,7 +72,7 @@ struct SearchSource {
                     target: .note(thread.id), title: thread.title,
                     body: thread.parts.compactMap { $0.note?.body }.joined(separator: "\n"),
                     description: thread.parts.map(\.topic.description).joined(separator: " "),
-                    people: people.map(threadNames.name), faces: people.map(FaceStack.Face.init), date: thread.lastStarted))
+                    people: people.map(\.displayName), names: people.map(threadNames.name), faces: people.map(FaceStack.Face.init), date: thread.lastStarted))
             let index = notes.count - 1
             for conversation in thread.conversations {
                 for line in conversation.lines {
@@ -94,7 +96,7 @@ struct SearchSource {
             notes.append(
                 Note(
                     target: .shared(note.id), title: note.title, body: body, description: "",
-                    people: people.map(\.name),
+                    people: people.map { $0.fullName ?? $0.name }, names: people.map(\.name),
                     faces: people.map {
                         FaceStack.Face(color: Color(nsColor: .systemGray), initial: String($0.name.prefix(1)).uppercased())
                     },
@@ -202,7 +204,7 @@ actor SearchEngine {
             let note = source.notes[Int(row.id)]
             let snippet = row.values[1].contains(Self.start) ? Self.attributed(Self.flat(row.values[1])) : nil
             return SearchResults.NoteHit(
-                target: note.target, title: Self.attributed(row.values[0]), snippet: snippet, people: note.people,
+                target: note.target, title: Self.attributed(row.values[0]), snippet: snippet, people: note.names,
                 faces: note.faces, date: note.date)
         }
 
