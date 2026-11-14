@@ -254,9 +254,10 @@
 
         // MARK: - Search
 
-        private static func typeText(_ text: String, into navigation: Navigation) async {
+        /// Types into ⌘K one letter at a time, the way the palette is used.
+        private static func typeText(_ text: String, into palette: Palette) async {
             for character in text {
-                navigation.query.append(character)
+                palette.text.append(character)
                 try? await Task.sleep(for: .milliseconds(140))
             }
         }
@@ -265,15 +266,19 @@
             guard let navigation else { return }
             navigation.select(.home)
             await pause(1)
+            let palette = model.palette
+            palette.openRoot()
+            await pause(1)
             for word in ["meeting", "the", "deck", "zqx"] {
-                await typeText(word, into: navigation)
+                await typeText(word, into: palette)
                 await pause(1.5)
-                while !navigation.query.isEmpty {
-                    navigation.query.removeLast()
+                while !palette.text.isEmpty {
+                    palette.text.removeLast()
                     try? await Task.sleep(for: .milliseconds(90))
                 }
                 await pause(1)
             }
+            palette.close()
         }
 
         // MARK: - Menu bar
