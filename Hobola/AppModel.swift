@@ -1236,15 +1236,19 @@ final class AppModel {
             if UserDefaults.standard.object(forKey: Self.speakerPassKey) == nil, let self {
                 // First run: start from the latest conversation. Older ones keep
                 // their labels until Recheck.
+                let started = DispatchTime.now().uptimeNanoseconds
                 self.speakerPassFinishedThrough =
                     SpeakerPass.chunks(self.segments.filter { $0.track != .mic }).last?.first?.start
                     .addingTimeInterval(-1) ?? Date()
+                HangWatch.markIfSlow("speaker chunks: first run", since: started)
             }
             if !UserDefaults.standard.bool(forKey: Self.callRelabelKey), let self {
                 // Recent calls were labelled when a voice heard at length could still
                 // match someone who only sounds alike, so they are labelled once more.
                 let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+                let beforeStarted = DispatchTime.now().uptimeNanoseconds
                 let before = Dictionary(self.segments.map { ($0.id, $0.turns) }, uniquingKeysWith: { first, _ in first })
+                HangWatch.markIfSlow("call relabel: lines before", since: beforeStarted)
                 var labelledAll = true
                 HangWatch.mark("relabel calls")
                 for call in CallStore.load() where call.speakersSettled == true && call.startedAt > cutoff {
@@ -1253,9 +1257,11 @@ final class AppModel {
                 }
                 // Notes already written name the old speakers, so they are written
                 // again, and so is one being written now, which read the old labels.
+                let staleStarted = DispatchTime.now().uptimeNanoseconds
                 let stale = Set(
                     self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
                         .compactMap { self.topicAssignments[$0.id]?.topic })
+                HangWatch.markIfSlow("call relabel: changed lines", since: staleStarted)
                 if !stale.isEmpty {
                     await self.noteWriter.forgot()
                     try? await self.noteWriter.notes.remove(stale)
@@ -1397,7 +1403,9 @@ final class AppModel {
         defer { isSpeakerPassRunning = false }
 
         let finished = speakerPassFinishedThrough
+        let chunksStarted = DispatchTime.now().uptimeNanoseconds
         let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished && $0.track != .mic })
+        HangWatch.markIfSlow("speaker chunks: pass", since: chunksStarted)
         let now = Date()
         for (index, chunk) in chunks.enumerated() {
             guard let last = chunk.last else { continue }
@@ -1427,11 +1435,13 @@ final class AppModel {
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
         // Whole conversations, so each voice is judged on everything it said.
+        let chunksStarted = DispatchTime.now().uptimeNanoseconds
         let around = SpeakerPass.chunks(segments.filter { $0.track != .mic }).filter { chunk in
             guard let first = chunk.first, let last = chunk.last else { return false }
             return last.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
                 && first.start < end.addingTimeInterval(SpeakerPass.conversationGap)
         }
+        HangWatch.markIfSlow("speaker chunks: relabel", since: chunksStarted)
         var labelledAll = true
         for chunk in around {
             let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false)
@@ -1448,14 +1458,18 @@ final class AppModel {
     /// by hand keep it.
     func recheckSpeakers() {
         guard let speakerPass, let registry, speakerRecheckProgress == nil, backfillRemaining == 0 else { return }
+        let countStarted = DispatchTime.now().uptimeNanoseconds
         speakerRecheckProgress = (0, SpeakerPass.chunks(segments.filter { $0.track != .mic }).count)
+        HangWatch.markIfSlow("speaker chunks: recheck count", since: countStarted)
         speakerRecheckSummary = nil
         Task {
             while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
             isSpeakerPassRunning = true
             defer { isSpeakerPassRunning = false }
             // Read after the wait: the pass that just finished may have changed the lines.
+            let chunksStarted = DispatchTime.now().uptimeNanoseconds
             let chunks = SpeakerPass.chunks(segments.filter { $0.track != .mic })
+            HangWatch.markIfSlow("speaker chunks: recheck", since: chunksStarted)
             speakerRecheckProgress = (0, chunks.count)
 
             var heard: [(found: SpeakerPass.Heard, offset: Int)] = []
@@ -1500,7 +1514,9 @@ final class AppModel {
     @discardableResult
     private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
         HangWatch.mark("apply speakers: \(update.turns.count) lines")
+        let indexStarted = DispatchTime.now().uptimeNanoseconds
         let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        HangWatch.markIfSlow("apply speakers: index", since: indexStarted)
         var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
         var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
         var changed = 0
