@@ -343,7 +343,7 @@ struct SharedNote: Codable, Hashable {
 
 // MARK: - Keychain
 
-/// The device's server token, kept with `Secrets`.
+/// The device's server token, in the keychain.
 enum ServerToken {
     private static let service = "dev.moulik.hobola.notes-server"
     private static let account = NotesServer.baseURL.host ?? "notes"
@@ -365,15 +365,38 @@ enum ServerToken {
             // Test runs on the iPhone against a local server.
             if let token = ProcessInfo.processInfo.environment["HOBOLA_SERVER_TOKEN"] { return token }
         #endif
-        return Secrets.load(service: service, account: account).flatMap { String(data: $0, encoding: .utf8) }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 
     static func save(_ token: String) {
-        Secrets.save(Data(token.utf8), service: service, account: account)
+        delete()
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
     }
 
     static func delete() {
-        Secrets.delete(service: service, account: account)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
     #endif
 }

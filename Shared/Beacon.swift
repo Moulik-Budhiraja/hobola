@@ -51,73 +51,8 @@ enum Beacon {
     }
 }
 
-/// The account's secrets: the notes server token and the beacon key.
-///
-/// A released build keeps them in the keychain. A debug Mac build never
-/// touches the keychain. The released app's items trust only its own
-/// signature (Developer ID, dev.moulik.hobola), and an item a debug build
-/// saves trusts only that build, so any other build that reads either one
-/// makes macOS ask the owner for their password. Debug builds signed
-/// another way, and ad-hoc builds whose signature changes with every build,
-/// would set each other off too. So a debug Mac build keeps them in its own
-/// defaults instead. scripts/check-launch.sh refuses to launch a test build
-/// whose binary calls the keychain; see AGENTS.md.
-enum Secrets {
-    static func load(service: String, account: String) -> Data? {
-        #if DEBUG && os(macOS)
-            return UserDefaults.standard.data(forKey: debugKey(service, account))
-        #else
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecReturnData as String: true,
-            ]
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-            return item as? Data
-        #endif
-    }
-
-    /// Readable after the first unlock, since the iPhone looks for the Mac
-    /// while it's locked.
-    static func save(_ data: Data, service: String, account: String) {
-        #if DEBUG && os(macOS)
-            UserDefaults.standard.set(data, forKey: debugKey(service, account))
-        #else
-            delete(service: service, account: account)
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ]
-            SecItemAdd(query as CFDictionary, nil)
-        #endif
-    }
-
-    static func delete(service: String, account: String) {
-        #if DEBUG && os(macOS)
-            UserDefaults.standard.removeObject(forKey: debugKey(service, account))
-        #else
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-            ]
-            SecItemDelete(query as CFDictionary)
-        #endif
-    }
-
-    #if DEBUG && os(macOS)
-        private static func debugKey(_ service: String, _ account: String) -> String {
-            "debugSecret.\(service).\(account)"
-        }
-    #endif
-}
-
-/// The account's beacon key.
+/// The account's beacon key, in the keychain: readable after the first
+/// unlock, since the iPhone looks for the Mac while it's locked.
 enum BeaconKey {
     private static let service = "dev.moulik.hobola.beacon"
     private static let account = NotesServer.baseURL.host ?? "notes"
@@ -147,15 +82,36 @@ enum BeaconKey {
         static func delete() { lock.withLock { held = nil } }
     #else
     static func load() -> Data? {
-        Secrets.load(service: service, account: account)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
     }
 
     static func save(_ key: Data) {
-        Secrets.save(key, service: service, account: account)
+        delete()
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: key,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
     }
 
     static func delete() {
-        Secrets.delete(service: service, account: account)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
     #endif
 }

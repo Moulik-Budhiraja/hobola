@@ -24,6 +24,13 @@
     /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
     /// In any debug run, `HOBOLA_BATTERY=15` pretends the Mac is on battery
     /// at 15%, and `HOBOLA_BATTERY=15+` that it's plugged in.
+    ///
+    /// Without `HOBOLA_OFFLINE`, a run on `HOBOLA_DATA_DIR` listens and runs
+    /// the models as usual but still leaves the `hobola` command alone.
+    /// `HOBOLA_AUDIO_FILE=<file>` makes the microphone hear that file instead,
+    /// at its own pace and over and over, and `HOBOLA_SCENARIOS` runs the
+    /// scripted steps in `PerfRun`.
+    ///
     /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
     /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
     /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.
@@ -34,24 +41,18 @@
     /// `HOBOLA_DARK=1` shows a `HOBOLA_ROUTE` window in dark mode whatever
     /// the system is in, as `HOBOLA_LIGHT=1` does for light. `HOBOLA_KEYS=<file>`
     /// plays key presses written to that file (see `DebugKeys`).
-    ///
-    /// Without `HOBOLA_OFFLINE`, a run on `HOBOLA_DATA_DIR` listens and runs
-    /// the models as usual but still leaves the `hobola` command alone.
-    /// `HOBOLA_AUDIO_FILE=<file>` makes the microphone hear that file instead,
-    /// at its own pace and over and over, and `HOBOLA_SCENARIOS` runs the
-    /// scripted steps in `PerfRun`.
     enum DebugRun {
         private static let environment = ProcessInfo.processInfo.environment
 
         static let isOffline = environment["HOBOLA_OFFLINE"] == "1" || environment["HOBOLA_NO_CAPTURE"] == "1"
         static let isTour = environment["HOBOLA_TOUR"] == "1"
-        static let now = environment["HOBOLA_NOW"].flatMap { ISO8601DateFormatter().date(from: $0) }
         /// Running on a copy of the data rather than the real thing.
         static let usesTestData = environment["HOBOLA_DATA_DIR"] != nil
         /// `HOBOLA_QUIET=1`: never take focus, add a menu bar icon or show a
         /// window on the owner's screens. Windows open off screen, for an
         /// agent's private display to take.
         static let isQuiet = environment["HOBOLA_QUIET"] == "1"
+        static let now = environment["HOBOLA_NOW"].flatMap { ISO8601DateFormatter().date(from: $0) }
 
         static func log(_ message: String) {
             FileHandle.standardError.write(Data("[debug] \(message)\n".utf8))

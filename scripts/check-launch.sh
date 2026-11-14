@@ -7,9 +7,11 @@
 # Budhiraja (242F463YCQ). Any other build that reads them shows a keychain
 # prompt. So a build passes only if it is:
 #   1. bundle ID dev.moulik.hobola signed with that Developer ID identity, or
-#   2. a build that never calls the keychain: its main executable imports
-#      no SecItem or SecKeychain function. Debug Mac builds keep their
-#      secrets in their own defaults (Secrets in Shared/Beacon.swift).
+#   2. a build that never calls the keychain: nothing in Contents/MacOS
+#      imports a SecItem or SecKeychain function. That covers the main
+#      executable and, in a Debug build, Hobola.debug.dylib, which holds the
+#      app's code. Debug Mac builds keep their secrets in memory (ServerToken
+#      and BeaconKey).
 set -euo pipefail
 
 app=${1:?usage: check-launch.sh <app>}
@@ -29,12 +31,18 @@ if [[ $identifier == dev.moulik.hobola && $authority == "Developer ID Applicatio
     exit 0
 fi
 
-keychain=$(nm -u "$executable" 2>/dev/null | grep -E '^_Sec(Item|Keychain)' || true)
+[[ -f $executable ]] || { echo "REFUSED: no executable at $executable" >&2; exit 1; }
+keychain=""
+for binary in "$app"/Contents/MacOS/*; do
+    [[ -f $binary ]] || continue
+    found=$(nm -u "$binary" 2>/dev/null | grep -E '^_Sec(Item|Keychain)' || true)
+    [[ -n $found ]] && keychain+="$(basename "$binary"): $(tr '\n' ' ' <<<"$found") "
+done
 if [[ -z $keychain ]]; then
-    echo "OK: rule 2, the main executable makes no keychain calls."
+    echo "OK: rule 2, nothing in Contents/MacOS makes keychain calls."
     exit 0
 fi
-echo "  keychain calls: $(tr '\n' ' ' <<<"$keychain")" >&2
+echo "  keychain calls: $keychain" >&2
 echo "REFUSED: not the released identity, and it calls the keychain." >&2
 echo "Launching it would show the owner a keychain password prompt. See AGENTS.md." >&2
 exit 1
