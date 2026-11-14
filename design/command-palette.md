@@ -233,7 +233,6 @@ What a merge triggers, and what ⌘Z has to do:
 | Notes | No rewrite: 245 of 267 note bodies name people by handle | Nothing to do |
 | Titles | 20 have a name written out and go stale | Nothing; they were not changed |
 | Shared notes | Re-sent on the next sync, every two minutes | Held for 10 s; after that, sent again with the old names |
-| Briefs | The person's brief is rewritten by Codex on its next pass | Held for 10 s; after that, rewritten again |
 | Lines heard in between | Labelled with the merged person | Stay with them |
 
 A rename does the same without the voice changes. A discard only hides the voice and was already reversible.
@@ -339,7 +338,7 @@ Everything the palette and ⌘J can show.
 | Name suggestions | Contacts by typed prefix | Names said in the conversations a voice spoke in (said in about a third of them) |
 | Voice samples | `Library.samples`, the person's quote | Nothing |
 | Undo | Restore for a discarded voice | Profile snapshots in the registry, registered with the window's undo manager |
-| Hold-off | A two-minute sync loop; brief writing on its own pass | A 10 s gate on both after a merge, rename or discard |
+| Hold-off | A two-minute sync loop | A 10 s gate on it after a merge, rename or discard |
 | Chips | None | A pure parser: text and today's date in, chips and remaining words out |
 | Day boundary | Calendar midnight in four places | One shared function, 6 am |
 | List selection | Arrow keys only in the search field and the name suggestions | A shared selection model: highlighted row, keys, and the highlighted row published to the menu bar |
