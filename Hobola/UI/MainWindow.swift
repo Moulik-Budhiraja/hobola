@@ -142,7 +142,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.contentView = hosting
         #if DEBUG
             if DebugRun.isQuiet {
-                window.center()
+                // Past the right edge of every attached screen, so ordering it
+                // front shows nothing on the owner's displays.
+                let screens = NSScreen.screens.map(\.frame).reduce(NSRect.null) { $0.union($1) }
+                window.setFrameOrigin(NSPoint(x: (screens.isNull ? 0 : screens.maxX) + 200, y: screens.isNull ? 0 : screens.minY))
                 return window
             }
         #endif
