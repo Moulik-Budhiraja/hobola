@@ -15,22 +15,6 @@ struct MenuContentView: View {
         #endif
         VStack(spacing: 0) {
             header
-            let arrived = model.arrivedSpeakers.prefix(2)
-            if !arrived.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(Array(arrived)) { speaker in
-                        BriefCard(
-                            model: model, speaker: speaker,
-                            dismiss: { model.dismissArrival(speaker.id) },
-                            open: { id in
-                                dismiss()
-                                MainWindowController.shared.show(model, route: .note(id))
-                            })
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-            }
             let lines = model.todayLines
             if showsTranscript && (!lines.isEmpty || model.partialText != nil) {
                 Theme.separator.frame(height: 1)
@@ -48,7 +32,6 @@ struct MenuContentView: View {
         }
         .frame(width: 410)
         .background(Theme.windowBackground)
-        .onAppear { model.sawArrivals() }
     }
 
     private var header: some View {

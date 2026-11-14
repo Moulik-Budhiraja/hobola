@@ -38,8 +38,7 @@ enum VoiceRanking {
 }
 
 /// Changes made by hand wait this long before they leave the Mac, so an
-/// undo straight after costs nothing: no note is sent twice and no brief is
-/// written twice.
+/// undo straight after costs nothing: no note is sent twice.
 struct ChangeHoldOff: Sendable {
     static let seconds: TimeInterval = 10
     private(set) var changedAt: Date = .distantPast

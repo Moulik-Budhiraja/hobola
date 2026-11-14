@@ -8,7 +8,6 @@ import SwiftUI
 ///     Hobola notes <command> ...    the note writer agent's ./notes tool
 ///     Hobola segment-now            run the segmenter until it has caught up, then exit
 ///     Hobola write-notes-now        write notes for closed topics that have none, then exit
-///     Hobola write-briefs-now       write the briefs that are out of date, then exit
 ///     Hobola agent-access install|remove
 ///                                   add or remove the hobola command and agent skill
 ///     hobola <command> ...          the read-only command for coding agents, when
@@ -73,8 +72,6 @@ enum Entry {
         #endif
         case "write-notes-now":
             runBlocking { for outcome in await NoteWriter().writeDueNotes() { print(outcome) } }
-        case "write-briefs-now":
-            runBlocking { for outcome in await BriefWriter().writeDueBriefs() { print(outcome) } }
         default:
             HobolaApp.main()
         }
