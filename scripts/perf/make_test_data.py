@@ -8,8 +8,8 @@ real: a clone of the live folder (APFS clones, so audio costs no disk), with
       sharing state emptied (published.json = {}), and without Runs/ (agent
       scratch) and Workspace/ (the notes server's copy for the signed-in
       account; pass --keep-workspace to keep it).
-x4:   real plus three replicas of every day, 32, 64 and 96 calendar days
-      earlier in local time, with fresh segment, call and recording IDs and
+x4:   real plus three replicas of every day, one, two and three spans of
+      the data (rounded up to 32 days) earlier in local time, with fresh segment, call and recording IDs and
       topics renumbered to +3000, +2000 and +1000.
 
 The source is only ever read. Files are copied in dependency order (things
@@ -32,9 +32,15 @@ from zoneinfo import ZoneInfo
 SOURCE = os.path.expanduser("~/Library/Application Support/Hobola")
 DEST = os.path.join(os.environ.get("PERF_DIR", os.path.expanduser("~/hobola-perf")), "data")
 
-# Replica shift in days -> topic ID offset. Older replicas get lower IDs, so
-# IDs rise with time within the replicas.
-REPLICAS = [(32, 3000), (64, 2000), (96, 1000)]
+# Replica shift in spans of the data -> topic ID offset. Older replicas get
+# lower IDs, so IDs rise with time within the replicas.
+REPLICAS = [(1, 3000), (2, 2000), (3, 1000)]
+
+
+def span_days(days):
+    """How far apart replicas are: the days the data covers, rounded up to 32."""
+    covered = (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days + 1
+    return -(-covered // 32) * 32
 
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # TranscriptStore.isoFormatter: internet date time with fractional seconds.
@@ -204,7 +210,9 @@ def build_x4(real, dest):
     real_notes = list(notes["notes"])
     used_ids = set(real_topic_ids)
 
-    for days_back, offset in REPLICAS:
+    span = span_days(days)
+    for spans_back, offset in REPLICAS:
+        days_back = spans_back * span
         rng = random.Random(f"hobola-x4-{days_back}")
         remap_topic = lambda i: None if i is None else i + offset
         replica_ids = {i + offset for i in real_topic_ids}
