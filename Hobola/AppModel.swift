@@ -1528,6 +1528,9 @@ final class AppModel {
         let lead = callLead
         callLead = nil
         let targets = callMonitor.tapTargets(for: call)
+        lead?.keep(onlyFrom: targets.map(\.objectID))
+        // Left by a call whose microphone never started.
+        micLead = nil
         if let paused = pausedCall, paused.detectedAt == call.startedAt {
             // Resuming after a pause during the same call continues it.
             record = paused.record
@@ -1564,12 +1567,18 @@ final class AppModel {
     private func startCallMic(_ session: CallSession, after inPerson: Task<Void, Never>? = nil) async {
         let device = callInputDevice()
         do {
-            try await session.startMic(device: device) { [weak self] in
-                // What the in-person capture was in the middle of hearing.
-                await inPerson?.value
-                defer { self?.micLead = nil }
-                return self?.micLead
-            }
+            // What the in-person capture was in the middle of hearing goes
+            // first. Only for the start that takes over from it: a later
+            // retry would put those words at the wrong time.
+            let lead: (@MainActor @Sendable () async -> CallSession.MicLead?)? =
+                inPerson.map { inPerson in
+                    { [weak self] in
+                        await inPerson.value
+                        defer { self?.micLead = nil }
+                        return self?.micLead
+                    }
+                }
+            try await session.startMic(device: device, lead: lead)
             startFailures = 0
             print("Call microphone: \(device?.name ?? "none")")
         } catch {

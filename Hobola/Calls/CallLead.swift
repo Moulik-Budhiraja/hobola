@@ -12,11 +12,19 @@ final class CallLead {
     nonisolated static let seconds: TimeInterval = 3
 
     let tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
-    private var kept: [[Float]] = []
+    /// The last few seconds, each chunk with the processes it was heard from.
+    private var kept: [Kept] = []
+    private var targets: Set<AudioObjectID>
+
+    struct Kept {
+        let samples: [Float]
+        let targets: Set<AudioObjectID>
+    }
     private var forward: AsyncStream<[Float]>.Continuation?
     private var pump: Task<Void, Never>?
 
     init(processes: [AudioObjectID]) {
+        targets = Set(processes)
         let stream = tap.start(processes: processes, clockStart: Date())
         // Holds on to the lead until its tap is stopped, which ends the stream.
         pump = Task {
@@ -24,7 +32,7 @@ final class CallLead {
                 if let forward = self.forward {
                     forward.yield(chunk)
                 } else {
-                    self.kept.append(chunk)
+                    self.kept.append(Kept(samples: chunk, targets: self.targets))
                     Self.trim(&self.kept)
                 }
             }
@@ -33,21 +41,34 @@ final class CallLead {
     }
 
     /// Drops the oldest chunks past what is kept.
-    nonisolated static func trim(_ chunks: inout [[Float]], rate: Double = AudioCapture.sampleRate) {
-        var total = chunks.reduce(0) { $0 + $1.count }
+    nonisolated static func trim(_ chunks: inout [Kept], rate: Double = AudioCapture.sampleRate) {
+        var total = chunks.reduce(0) { $0 + $1.samples.count }
         let limit = Int(seconds * rate)
         while total > limit, let first = chunks.first {
-            total -= first.count
+            total -= first.samples.count
             chunks.removeFirst()
         }
     }
 
     /// How much has been kept so far.
     var keptSeconds: TimeInterval {
-        Double(kept.reduce(0) { $0 + $1.count }) / AudioCapture.sampleRate
+        Double(kept.reduce(0) { $0 + $1.samples.count }) / AudioCapture.sampleRate
+    }
+
+    /// Drops everything up to the last chunk that heard a process outside
+    /// `processes`, so a call never starts with another app's sound: a
+    /// browser that held the microphone for something else, say.
+    func keep(onlyFrom processes: [AudioObjectID]) {
+        kept = Self.only(kept, from: Set(processes))
+    }
+
+    nonisolated static func only(_ chunks: [Kept], from processes: Set<AudioObjectID>) -> [Kept] {
+        guard let last = chunks.lastIndex(where: { !$0.targets.isSubset(of: processes) }) else { return chunks }
+        return Array(chunks[(last + 1)...])
     }
 
     func retarget(_ processes: [AudioObjectID]) {
+        targets = Set(processes)
         tap.retarget(processes)
     }
 
@@ -56,7 +77,7 @@ final class CallLead {
     func handOver() -> (AsyncStream<[Float]>, start: Date) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
         let start = Date().addingTimeInterval(-keptSeconds)
-        for chunk in kept { continuation.yield(chunk) }
+        for chunk in kept { continuation.yield(chunk.samples) }
         kept = []
         forward = continuation
         return (stream, start)

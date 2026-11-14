@@ -32,9 +32,20 @@ final class CallStartTests: XCTestCase {
     }
 
     func testKeepsOnlyTheLastSeconds() {
-        var chunks = [[Float]](repeating: [Float](repeating: 0, count: 4000), count: 20)
+        var chunks = [CallLead.Kept](
+            repeating: CallLead.Kept(samples: [Float](repeating: 0, count: 4000), targets: [1]), count: 20)
         CallLead.trim(&chunks, rate: 16000)
         XCTAssertEqual(chunks.count, 12)  // 3 s at 16 kHz
+    }
+
+    func testACallDoesNotStartWithAnotherAppsSound() {
+        // Chrome (2) held the microphone for something else, then FaceTime (1) rang.
+        let chunks = [
+            CallLead.Kept(samples: [1], targets: [2]), CallLead.Kept(samples: [2], targets: [1, 2]),
+            CallLead.Kept(samples: [3], targets: [1]), CallLead.Kept(samples: [4], targets: [1]),
+        ]
+        XCTAssertEqual(CallLead.only(chunks, from: [1, 5]).map(\.samples), [[3], [4]])
+        XCTAssertEqual(CallLead.only(chunks, from: [1, 2]).count, 4)
     }
 
     func testMicrophoneLeadIsFollowedBySilenceUpToCapture() {
