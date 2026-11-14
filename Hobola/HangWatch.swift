@@ -11,8 +11,14 @@ import Foundation
 /// Instruments shows one, plus the app's own functions it spent most time in.
 /// `label` names what was going on, for the summary.
 enum HangWatch {
-    /// What the next stall is blamed on.
-    nonisolated(unsafe) static var label = "launch"
+    /// What the next stall is blamed on. Set on the main thread and read by
+    /// the watcher's thread, so it is kept behind a lock.
+    static var label: String {
+        get { labelLock.withLock { storedLabel } }
+        set { labelLock.withLock { storedLabel = newValue } }
+    }
+    private static let labelLock = NSLock()
+    nonisolated(unsafe) private static var storedLabel = "launch"
 
     static let isOn = ProcessInfo.processInfo.environment["HOBOLA_HANGS"] == "1"
 
