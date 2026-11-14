@@ -60,43 +60,6 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(navigation.path, [.people, .person(id)])
     }
 
-    func testBackFromASearchResultReturnsToTheSearchThenLeavesIt() {
-        let navigation = Navigation()
-        navigation.query = "deck"
-        navigation.push(.note(4))
-        XCTAssertEqual(navigation.query, "")
-        XCTAssertEqual(navigation.current, .note(4))
-
-        navigation.goBack()
-        XCTAssertEqual(navigation.query, "deck")
-        XCTAssertEqual(navigation.current, .home)
-        XCTAssertTrue(navigation.canGoBack)
-        XCTAssertEqual(navigation.ahead, [.note(4)])
-
-        // Forward from the results opens the note over the search again.
-        navigation.forward()
-        XCTAssertEqual(navigation.current, .note(4))
-        XCTAssertEqual(navigation.query, "")
-        navigation.goBack()
-        XCTAssertEqual(navigation.query, "deck")
-
-        // Back again leaves the search, and the note is still ahead.
-        navigation.goBack()
-        XCTAssertEqual(navigation.query, "")
-        XCTAssertEqual(navigation.current, .home)
-        navigation.forward()
-        XCTAssertEqual(navigation.path, [.home, .note(4)])
-    }
-
-    func testASearchResultOnThePageItWasSearchedFromIsStillAhead() {
-        let navigation = Navigation()
-        navigation.push(.note(4))
-        navigation.query = "deck"
-        navigation.push(.note(4))
-        navigation.goBack()
-        XCTAssertEqual(navigation.query, "deck")
-        XCTAssertEqual(navigation.ahead, [.note(4)])
-    }
 
     func testForwardReturnsToSettings() {
         let navigation = Navigation()
@@ -123,13 +86,5 @@ final class NavigationTests: XCTestCase {
         navigation.leave(.note(3))
         XCTAssertEqual(navigation.current, .note(1))
         XCTAssertFalse(navigation.canGoForward)
-    }
-
-    func testSearchFromSettingsLeavesSettingsFirst() {
-        let navigation = Navigation()
-        navigation.openSettings()
-        navigation.focusSearch()
-        XCTAssertEqual(navigation.current, .home)
-        XCTAssertEqual(navigation.searchRequests, 1)
     }
 }

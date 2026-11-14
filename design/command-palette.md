@@ -1,6 +1,6 @@
 # Command palette
 
-The plan for replacing the sidebar search field with a ⌘K palette. Nothing here is built yet. Screens are in the Paper file "Hobola — Unified design" and exported under `design/command-palette/`.
+The plan for replacing the sidebar search field with a ⌘K palette. Phases 1 and 2 are built; what each built is under "as built" below. Screens are in the Paper file "Hobola — Unified design" and exported under `design/command-palette/`.
 
 ## The model
 
@@ -233,7 +233,6 @@ What a merge triggers, and what ⌘Z has to do:
 | Notes | No rewrite: 245 of 267 note bodies name people by handle | Nothing to do |
 | Titles | 20 have a name written out and go stale | Nothing; they were not changed |
 | Shared notes | Re-sent on the next sync, every two minutes | Held for 10 s; after that, sent again with the old names |
-| Briefs | The person's brief is rewritten by Codex on its next pass | Held for 10 s; after that, rewritten again |
 | Lines heard in between | Labelled with the merged person | Stay with them |
 
 A rename does the same without the voice changes. A discard only hides the voice and was already reversible.
@@ -339,7 +338,7 @@ Everything the palette and ⌘J can show.
 | Name suggestions | Contacts by typed prefix | Names said in the conversations a voice spoke in (said in about a third of them) |
 | Voice samples | `Library.samples`, the person's quote | Nothing |
 | Undo | Restore for a discarded voice | Profile snapshots in the registry, registered with the window's undo manager |
-| Hold-off | A two-minute sync loop; brief writing on its own pass | A 10 s gate on both after a merge, rename or discard |
+| Hold-off | A two-minute sync loop | A 10 s gate on it after a merge, rename or discard |
 | Chips | None | A pure parser: text and today's date in, chips and remaining words out |
 | Day boundary | Calendar midnight in four places | One shared function, 6 am |
 | List selection | Arrow keys only in the search field and the name suggestions | A shared selection model: highlighted row, keys, and the highlighted row published to the menu bar |
@@ -405,6 +404,49 @@ Walkthroughs, by key presses only, on a debug build with a copy of real data. Ph
 The merge takes one more key because, without ⌘K, Speaker 44 is reached with four arrow keys where typing "44" would take two after ⌘K.
 
 Screens from that run are in `command-palette/phase-1/`.
+
+## Phase 2, as built
+
+Built as specified, with these differences:
+
+- **Change Speaker…** shows "Changed to Archie Shou" with no Undo. Giving a line to someone else isn't one of the undoable changes yet.
+- **Copy Link** copies a link for the note's space when it is in one, and otherwise for anyone signed in at proletic.co. It never makes a public link; those stay in the Share menu.
+- **Names** match by word start and initials. Aliases aren't matched: people have none yet.
+- **Forget the Last…** opens a step with nothing preselected, which is its confirmation.
+- **Settings** lists the five switches that work (Launch at login, Live transcript in menu bar, Record calls, Stop listening when locked, Let agents read notes) and the six pages of Settings. Return on a page opens it.
+- **Spaces** lists My notes, each space and each folder.
+- **Recent** shows the latest notes until five have been opened.
+- A said heading shows how many more lines its note has ("3 more").
+- ⌘Z in the palette's field undoes the last change to a voice while that change's undo line is showing, even with a search typed.
+- The ⌘J chip is the row's name without its face.
+- Debug builds: `HOBOLA_PALETTE=<words>` opens ⌘K with them typed, `HOBOLA_NOW` sets the time "Not named yet" counts back from, `HOBOLA_DARK=1` forces dark, and `HOBOLA_KEYS=<file>` plays key presses from a file through the app's own event queue.
+
+Walkthroughs, on a debug build with a copy of real data. The keys were played through the app's own event queue (`HOBOLA_KEYS`), not by an outside tool, and the menu bar's shortcuts (⇧⌘L, ⌘Z) ran their menu actions directly, because a background app's menu items stay disabled:
+
+| Walkthrough | Expected | Actual | Keys |
+|---|---|---|---|
+| Jump to the note being written | 2 | 2 | ⌘K Return |
+| Turn a working setting on | 8 | 8 | ⌘K r e c o r d Return |
+| Name a voice not named yet, something live | 8 | 7 | ⌘K ↓ Return a r l Return (8 with the fourth letter typed) |
+| Name a voice not named yet, nothing live | 8 | 6 | ⌘K Return a r l Return |
+| Merge Speaker 44 into Jeffrey | 7 | 7 | ⌘K 4 4 ⇧⌘L j e Return |
+
+After the naming and the merge, ⌘Z put every profile back exactly. All four were run again on the last commit before merging, with the same counts.
+
+The benchmark, three runs, medians (worst):
+
+| What | Budget | Measured |
+|---|---|---|
+| ⌘K to first frame, warm | 16 ms | 18–23 ms (31 ms): over |
+| ⌘K to first frame, first time | 50 ms | 66–123 ms: over |
+| Instant tier, per keystroke | 4 ms | 0.1 ms (0.8 ms) |
+| Slow tier, one letter | 33 ms | 18–22 ms (30 ms) |
+| Slow tier, two letters or more | 16 ms | 6–7 ms (39 ms) |
+| Preview after the selection moves | 16 ms | 9–12 ms (25 ms) |
+
+The two open budgets are missed, in six runs out of six. The runs were on a busy machine and the window may have been behind others; what is left in the warm open is SwiftUI's own update and the move of focus to the field. Getting under 16 ms is still open work.
+
+Screens from that run are in `command-palette/phase-2/`.
 
 ## Tests
 

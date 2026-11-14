@@ -142,13 +142,14 @@ final class AppModel {
     private var lastOpenPassAt = Date.distantPast
     private let segmenter = Segmenter()
     private let noteWriter = NoteWriter()
-    private let briefWriter = BriefWriter()
     private var segmenterTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     let clips = ClipPlayer()
-    /// The naming and merge steps, and what the keyboard is on.
+    /// The ⌘K palette and its steps, and what the keyboard is on.
     let palette = Palette()
     let focus = RowFocus()
+    /// The notes opened most recently, for the palette's Recent rows.
+    @ObservationIgnored var opens = OpensLog()
     /// The notes server: signing in, spaces and published notes.
     let sharing = Sharing()
     /// Tells the owner's iPhone and Apple Watch nearby that this Mac is listening.
@@ -223,7 +224,6 @@ final class AppModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
                 self?.minute = Date()
-                self?.expireArrivals()
             }
         }
         sharing.model = self
@@ -358,8 +358,6 @@ final class AppModel {
     }
 
     var menuBarSymbol: String {
-        // Someone's brief is waiting to be read.
-        if hasUnseenArrival { return "person.wave.2.fill" }
         switch status {
         case .onCall: return "phone.fill"
         case .hearingSpeech: return "waveform.circle.fill"
@@ -382,80 +380,6 @@ final class AppModel {
             print("Failed to update launch at login: \(error)")
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
-    }
-
-    // MARK: - Briefs
-
-    /// What's open with each person, by speaker ID.
-    private(set) var briefs: [UUID: Brief] = [:]
-    /// People who started talking in the conversation going on now, newest
-    /// first, whose briefs the menu bar shows.
-    private(set) var arrivals: [UUID] = []
-    /// An arrival the owner hasn't opened the menu bar to see yet.
-    private(set) var hasUnseenArrival = false
-
-    /// Someone counts as arriving when they haven't been heard for this long.
-    private static let arrivalGap: TimeInterval = 60 * 60
-    /// They must talk this much first, since one short line is often
-    /// given to the wrong person.
-    private static let arrivalSeconds: TimeInterval = 4
-    @ObservationIgnored private var lastHeard: [UUID: Date]?
-    @ObservationIgnored private var arriving: [UUID: (first: Date, seconds: TimeInterval)] = [:]
-
-    /// The people whose briefs to show now, who each have something to show.
-    var arrivedSpeakers: [SpeakerProfile] {
-        arrivals.compactMap { speaker(for: $0) }
-    }
-
-    func dismissArrival(_ id: UUID) {
-        arrivals.removeAll { $0 == id }
-        if arrivals.isEmpty { hasUnseenArrival = false }
-    }
-
-    func sawArrivals() {
-        if hasUnseenArrival { hasUnseenArrival = false }
-    }
-
-    /// Notices a named person starting to talk after a while away, from a
-    /// line just heard.
-    private func noteArrivals(in segment: TranscriptSegment) {
-        if lastHeard == nil {
-            // When everyone was last heard, from the lines before this one.
-            var heard: [UUID: Date] = [:]
-            for earlier in segments where earlier.id != segment.id {
-                for turn in earlier.turns ?? [] {
-                    guard let id = speaker(for: turn.speakerId)?.id else { continue }
-                    heard[id] = max(heard[id] ?? .distantPast, earlier.end)
-                }
-            }
-            lastHeard = heard
-        }
-        arriving = arriving.filter { segment.start.timeIntervalSince($0.value.first) < 180 }
-        for turn in segment.turns ?? [] {
-            guard let person = speaker(for: turn.speakerId), !person.isMe, !(person.name ?? "").isEmpty else { continue }
-            if let last = lastHeard?[person.id], segment.start.timeIntervalSince(last) < Self.arrivalGap {
-                lastHeard?[person.id] = segment.end
-                continue
-            }
-            var candidate = arriving[person.id] ?? (segment.start, 0)
-            candidate.seconds += turn.end - turn.start
-            arriving[person.id] = candidate
-            guard candidate.seconds >= Self.arrivalSeconds else { continue }
-            arriving[person.id] = nil
-            lastHeard?[person.id] = segment.end
-            arrivals.removeAll { $0 == person.id }
-            arrivals.insert(person.id, at: 0)
-            hasUnseenArrival = true
-        }
-    }
-
-    /// Briefs go away once the conversation has been over for a while.
-    private func expireArrivals() {
-        guard !arrivals.isEmpty, let last = segments.last,
-            Date().timeIntervalSince(last.end) > Library.conversationGap
-        else { return }
-        arrivals = []
-        hasUnseenArrival = false
     }
 
     // MARK: - Forget
@@ -507,7 +431,7 @@ final class AppModel {
         let removal = takeOut(segments.filter { $0.end > cutoff })
         forgotten = (seconds, now)
         Task {
-            // Notes and briefs being written now read the lines before they went.
+            // Notes being written now read the lines before they went.
             await noteWriter.forgot()
             await forgetCallAudio(since: cutoff, at: now)
             sharing.inbox.removeLeftovers()
@@ -537,7 +461,7 @@ final class AppModel {
     }
 
     /// Deletes lines that were taken out: their audio, where they were filed,
-    /// the notes, briefs and words made from them, the copies the agents were
+    /// the notes and words made from them, the copies the agents were
     /// given to read, and the published copy of any note left with nothing.
     private func finishRemoving(_ removal: Removal) async {
         do {
@@ -547,7 +471,6 @@ final class AppModel {
         } catch {
             print("Failed to forget: \(error)")
         }
-        await briefWriter.forget(noteIds: removal.written)
         Vocabulary.forget(topics: removal.written)
         let (ids, anyFiled) = (removal.ids, !removal.filed.isEmpty)
         await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: anyFiled) }.value
@@ -629,15 +552,13 @@ final class AppModel {
         segments = all.sorted { $0.start < $1.start }
         await finishInterruptedCalls()
         await reloadNotes()
+        // Briefs on people are gone. Remove what an older version wrote.
+        for name in ["briefs.json", "Runs/briefs"] {
+            try? FileManager.default.removeItem(at: TranscriptStore.dataURL.appendingPathComponent(name))
+        }
         speakers = Dictionary(SpeakerRegistry.savedProfiles().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         #if DEBUG
             if DebugRun.isOffline {
-                // HOBOLA_ARRIVAL=<name> shows that person's brief in the menu bar.
-                if let name = ProcessInfo.processInfo.environment["HOBOLA_ARRIVAL"],
-                    let person = activeSpeakers.first(where: { $0.name == name })
-                {
-                    arrivals = [person.id]
-                }
                 applyDebugSwitches()
                 // With a copy of the data, speakers can be named and merged
                 // without the models that recognise them.
@@ -744,21 +665,13 @@ final class AppModel {
     /// Runs in the background, never live.
     private func startSegmenting() {
         guard segmenterTask == nil else { return }
-        segmenterTask = Task.detached { [weak self, segmenter, noteWriter, briefWriter] in
+        segmenterTask = Task.detached { [weak self, segmenter, noteWriter] in
             while !Task.isCancelled {
                 for outcome in await segmenter.runUntilCaughtUp() {
                     print("Segmenter: \(outcome)")
                 }
                 for outcome in await noteWriter.writeDueNotes() {
                     print("Note writer: \(outcome)")
-                }
-                // A brief isn't written for a merge or rename that may still be undone.
-                // Checked again after each wait, since another change restarts it.
-                while let wait = await self?.holdOff.remaining(), wait > 0, !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(wait))
-                }
-                for outcome in await briefWriter.writeDueBriefs() {
-                    print("Brief writer: \(outcome)")
                 }
                 await self?.reloadNotes()
                 try? await Task.sleep(for: .seconds(5 * 60))
@@ -773,7 +686,6 @@ final class AppModel {
         let noteData = await NoteStore().data
         topics = topicData.topics
         notes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
-        briefs = Dictionary(BriefWriter.load().map { ($0.speakerId, $0) }, uniquingKeysWith: { _, last in last })
         topicAssignments = Dictionary(
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
             uniquingKeysWith: { first, _ in first })
@@ -849,7 +761,6 @@ final class AppModel {
             await reloadNotes()
             return nil
         }
-        await briefWriter.forget(noteIds: moved.emptied)
         Vocabulary.forget(topics: moved.emptied)
         await reloadNotes()
         let library = library
@@ -1092,13 +1003,15 @@ final class AppModel {
     /// The voice the menu bar's Person items act on: the one a step is about,
     /// the highlighted row on People, or the person whose page is open.
     var focusedSpeaker: SpeakerProfile? {
-        (palette.voiceId ?? focus.row ?? focus.page).flatMap { speaker(for: $0) }
+        // With the palette open, only what it has in hand: not the page behind it.
+        let id = palette.isOpen ? palette.voiceId ?? palette.selectedItem?.speakerId : focus.row ?? focus.page
+        return id.flatMap { speaker(for: $0) }
     }
 
     private(set) var undoStack: [UndoEntry] = []
     private(set) var redoStack: [UndoEntry] = []
     private(set) var undoLine: UndoLine?
-    /// Notes aren't sent and briefs aren't written this soon after a change
+    /// Notes aren't sent this soon after a change
     /// made by hand, so undoing it straight away costs nothing.
     private(set) var holdOff = ChangeHoldOff()
 
@@ -2029,7 +1942,6 @@ final class AppModel {
                         continue
                     }
                     segments.append(segment)
-                    noteArrivals(in: segment)
                 } catch {
                     print("Failed to save segment: \(error)")
                 }

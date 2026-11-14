@@ -2,17 +2,12 @@ import AppKit
 import SwiftUI
 
 extension Navigation {
-    var canGoBack: Bool { !query.isEmpty || path.count > 1 || current.parent != current }
+    var canGoBack: Bool { path.count > 1 || current.parent != current }
     var canGoForward: Bool { !ahead.isEmpty }
 
-    /// Back from the keyboard, a swipe or the mouse: out of a search that's
-    /// showing first, then to the page before.
+    /// Back from the keyboard, a swipe or the mouse.
     func goBack() {
-        if !query.isEmpty {
-            query = ""
-        } else {
-            back()
-        }
+        back()
     }
 
     /// Returns to the page Back last left.
@@ -27,7 +22,7 @@ extension Navigation {
     /// Leaves a page that's gone, such as a deleted note, which Forward
     /// shouldn't return to.
     func leave(_ route: Route) {
-        if current == route, query.isEmpty { back() }
+        if current == route { back() }
         ahead.removeAll { $0 == route }
     }
 }
@@ -94,7 +89,6 @@ final class NavigationInput {
         guard modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
         if let text = window.firstResponder as? NSTextView, text.isEditable { return false }
         if !(window.childWindows ?? []).isEmpty { return false }
-        guard navigation.query.isEmpty else { return false }
         // The panel and the People page's highlight have their own Escape.
         if model.palette.isOpen || navigation.current == .people { return false }
         if case .note = navigation.current, let find = navigation.find, find.isOpen {
@@ -139,10 +133,10 @@ final class NavigationInput {
 
 extension MainWindowController {
     enum Destination {
-        case back, forward, home, search
+        case back, forward, home
     }
 
-    /// From the Go menu. Home and Search open the window if it's closed.
+    /// From the Go menu. Home opens the window if it's closed.
     func go(_ destination: Destination, _ model: AppModel) {
         switch destination {
         case .back: navigation?.goBack()
@@ -150,13 +144,6 @@ extension MainWindowController {
         case .home:
             show(model)
             navigation?.select(.home)
-        case .search:
-            let wasKey = window?.isKeyWindow == true
-            if !wasKey { show(model) }
-            // Showing the window clears its focus a moment later.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (wasKey ? 0 : 0.3)) { [weak self] in
-                self?.navigation?.focusSearch()
-            }
         }
     }
 }
@@ -174,8 +161,6 @@ struct GoCommands: Commands {
             Divider()
             Button("Home") { MainWindowController.shared.go(.home, model) }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Search") { MainWindowController.shared.go(.search, model) }
-                .keyboardShortcut("k", modifiers: .command)
         }
     }
 }
