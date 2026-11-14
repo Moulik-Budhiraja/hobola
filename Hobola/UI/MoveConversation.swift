@@ -32,7 +32,8 @@ struct MoveConversationMenu: View {
         Task {
             await model.move(ids, to: destination)
             // Its last conversation went, so the note is gone.
-            if model.library.thread(source) == nil { navigation.leave(.note(source)) }
+            // The library is built off the main thread, so wait for one with the move in it.
+            if await model.currentLibrary().thread(source) == nil { navigation.leave(.note(source)) }
         }
     }
 }

@@ -901,7 +901,8 @@ final class AppModel {
         }
         Vocabulary.forget(topics: moved.emptied)
         await reloadNotes()
-        let library = library
+        // Built off the main thread: wait for a library that has the move in it.
+        let library = await currentLibrary()
         await sharing.unpublish(moved.emptied.filter { library.thread($0) == nil })
         #if DEBUG
             // Test runs don't start the agents.
