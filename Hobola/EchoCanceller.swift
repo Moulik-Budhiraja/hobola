@@ -19,9 +19,21 @@ enum EchoCanceller {
         let playing: Float
         /// The share of all the microphone's energy that was taken out.
         let removed: Float
+        /// How long something other than the Mac was heard: the moments,
+        /// not silent, where most of the sound was still there afterwards.
+        let other: TimeInterval
 
-        static func untouched(_ mic: [Float]) -> Result { Result(residual: mic, explained: 0, playing: 0, removed: 0) }
+        /// Whether the Mac's sound was all there was: most of the energy
+        /// went, and nobody spoke over it for even a moment.
+        var isOnlyTheMac: Bool { removed >= EchoCanceller.onlyTheMac && other < EchoCanceller.someoneSpoke }
+
+        static func untouched(_ mic: [Float]) -> Result {
+            Result(residual: mic, explained: 0, playing: 0, removed: 0, other: Double(mic.count) / 16000)
+        }
     }
+
+    /// This much sound that wasn't the Mac's keeps a line, however loud the Mac was.
+    static let someoneSpoke: TimeInterval = 0.3
 
     /// A line with this much of it taken out was only the Mac's sound. On
     /// recorded speakerphone calls such lines lost 94 to 96%, and lines the
@@ -118,7 +130,32 @@ enum EchoCanceller {
         vDSP_svesq(residual, 1, &after, vDSP_Length(residual.count))
         return Result(
             residual: residual, explained: explained, playing: frames > 0 ? Float(playingFrames) / Float(frames) : 0,
-            removed: before > 0 ? max(0, min(1, 1 - after / before)) : 0)
+            removed: before > 0 ? max(0, min(1, 1 - after / before)) : 0,
+            other: other(mic: mic, residual: residual))
+    }
+
+    /// How long the microphone heard something the filter couldn't take
+    /// out. Counted in tenths of a second that are as loud as the stretch
+    /// is on average and keep at least a quarter of their energy afterwards.
+    static func other(mic: [Float], residual: [Float]) -> TimeInterval {
+        let frame = 1600
+        let count = min(mic.count, residual.count) / frame
+        guard count > 0 else { return 0 }
+        var mean: Float = 0
+        vDSP_measqv(mic, 1, &mean, vDSP_Length(count * frame))
+        var kept = 0
+        mic.withUnsafeBufferPointer { mic in
+            residual.withUnsafeBufferPointer { residual in
+                for index in 0..<count {
+                    var heard: Float = 0
+                    var left: Float = 0
+                    vDSP_measqv(mic.baseAddress! + index * frame, 1, &heard, vDSP_Length(frame))
+                    vDSP_measqv(residual.baseAddress! + index * frame, 1, &left, vDSP_Length(frame))
+                    if heard >= mean, left >= 0.25 * heard { kept += 1 }
+                }
+            }
+        }
+        return Double(kept) * Double(frame) / 16000
     }
 
     /// How many samples after the reference plays a sound the microphone

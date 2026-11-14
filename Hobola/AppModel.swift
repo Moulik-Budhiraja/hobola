@@ -1243,6 +1243,14 @@ final class AppModel {
     /// Refreshes the microphone list when one connects or disconnects, or
     /// the system default changes.
     private func observeInputDevices() {
+        // Sound moving between headphones and speakers changes whether the
+        // microphone can hear what the Mac plays.
+        var output = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &output, .main) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateMacSound() }
+        }
         for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
             var address = AudioObjectPropertyAddress(
                 mSelector: selector,

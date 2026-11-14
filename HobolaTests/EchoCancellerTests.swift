@@ -62,6 +62,21 @@ final class EchoCancellerTests: XCTestCase {
         XCTAssertLessThan(after, before * 0.5)
     }
 
+    func testABriefWordOverALouderVideoIsKept() {
+        let played = speech(length + 2 * slack, seed: 1)
+        let echo = Array(heard(played, delay: 120)[slack..<slack + length])
+        // Half a second of someone, quieter than the video, in four seconds of it.
+        var mic = echo
+        let word = speech(8000, seed: 42, level: 0.04)
+        for index in 0..<8000 { mic[24000 + index] += word[index] }
+        let result = EchoCanceller.cancel(mic: mic, reference: played)
+        XCTAssertGreaterThanOrEqual(result.removed, EchoCanceller.onlyTheMac)
+        XCTAssertGreaterThanOrEqual(result.other, EchoCanceller.someoneSpoke)
+        XCTAssertFalse(result.isOnlyTheMac)
+        // The video alone has no such moments.
+        XCTAssertTrue(EchoCanceller.cancel(mic: echo, reference: played).isOnlyTheMac)
+    }
+
     func testSomeoneTalkingOverUnrelatedSoundIsLeftAlone() {
         // The Mac plays into headphones the detection got wrong, say: none of it reaches the microphone.
         let played = speech(length + 2 * slack, seed: 1)

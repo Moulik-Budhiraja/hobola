@@ -86,7 +86,7 @@ actor Transcriber {
     /// out. Nil when the Mac's sound was all there was.
     private func cleaned(_ samples: [Float], at date: Date) -> [Float]? {
         guard let result = cleaner?(samples, date) else { return samples }
-        if result.removed >= EchoCanceller.onlyTheMac {
+        if result.isOnlyTheMac {
             print(String(format: "Left out %.1f s that was the Mac's own sound (%.0f%% of it)", Double(samples.count) / Double(Self.sampleRate), result.removed * 100))
             return nil
         }
