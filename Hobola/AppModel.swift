@@ -23,6 +23,11 @@ final class AppModel {
         case user
         case sleep
         case screenLocked
+        /// Running on a battery that's below the level chosen in Settings.
+        case battery
+        /// The call going on isn't recorded: the owner stopped it, or it's on
+        /// an app that's never recorded. Nothing is heard until it ends.
+        case callNotRecorded
     }
 
     private(set) var status: Status = .loadingModels(progress: nil) {
@@ -43,8 +48,30 @@ final class AppModel {
     private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
-    private(set) var pauseReasons: Set<PauseReason> =
-        UserDefaults.standard.bool(forKey: AppModel.userPausedKey) ? [.user] : []
+    private(set) var pauseReasons: Set<PauseReason> = AppModel.savedPause().paused ? [.user] : []
+    /// Stop listening when the battery is low, and how low that is, in percent.
+    var pausesOnLowBattery = UserDefaults.standard.object(forKey: AppModel.lowBatteryPauseKey) as? Bool ?? true {
+        didSet {
+            guard pausesOnLowBattery != oldValue else { return }
+            UserDefaults.standard.set(pausesOnLowBattery, forKey: Self.lowBatteryPauseKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    var lowBatteryThreshold =
+        UserDefaults.standard.object(forKey: AppModel.lowBatteryThresholdKey) as? Int ?? BatteryRule.defaultThreshold
+    {
+        didSet {
+            guard lowBatteryThreshold != oldValue else { return }
+            UserDefaults.standard.set(lowBatteryThreshold, forKey: Self.lowBatteryThresholdKey)
+            applyBatteryRule(afterSettingsChange: true)
+        }
+    }
+    /// What the Mac is running on, kept current by `powerMonitor`.
+    var power = PowerState.current()
+    @ObservationIgnored let powerMonitor = PowerMonitor()
+    /// When a pause for a while ends by itself. Nil when paused until resumed.
+    var pauseUntil: Date? = AppModel.savedPause().until
+    @ObservationIgnored var pauseEndTask: Task<Void, Never>?
     private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil; todayCache = nil } }
     /// Topics from the segmenter, oldest first.
     private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
@@ -99,9 +126,16 @@ final class AppModel {
         didSet {
             guard recordCalls != oldValue else { return }
             UserDefaults.standard.set(recordCalls, forKey: Self.recordCallsKey)
+            skipCallIfNeverRecorded()
             Task { await reconcileCapture() }
         }
     }
+    /// Apps whose calls are never recorded, by `CallApp.id`.
+    var neverRecordApps = UserDefaults.standard.stringArray(forKey: AppModel.neverRecordAppsKey) ?? [] {
+        didSet { if neverRecordApps != oldValue { neverRecordAppsChanged() } }
+    }
+    /// The call that's left unrecorded, if the one going on is.
+    @ObservationIgnored var callSkip = CallSkip()
     private(set) var systemAudioAccess = SystemAudioPermission.status()
     /// Accessibility lets Hobola see a browser's tabs, which is how it tells
     /// a Meet from dictation. Without it, browsers never count as calls.
@@ -191,6 +225,8 @@ final class AppModel {
         UserDefaults.standard.register(defaults: [Self.pauseWhenLockedKey: true, Self.showLiveTranscriptKey: true])
         observeSystemEvents()
         observeInputDevices()
+        schedulePauseEnd()
+        watchPower()
         callMonitor.onEvent = { [weak self] event in self?.callChanged(event) }
         callMonitor.onProcessesChanged = { [weak self] in self?.retargetCall() }
         callMonitor.start()
@@ -311,6 +347,17 @@ final class AppModel {
         return lines
     }
 
+    /// The line whose audio is playing now.
+    var playingClip: ClipPlayer.Clip? { clips.clip }
+
+    func isPlaying(_ segmentId: UUID, turnIndex: Int) -> Bool {
+        clips.isPlaying(segmentId, turnIndex)
+    }
+
+    func stopClip() {
+        clips.stop()
+    }
+
     /// Runs the segmenter and note writer now instead of waiting for the next check.
     func checkForNotesNow() {
         segmenterTask?.cancel()
@@ -395,12 +442,7 @@ final class AppModel {
         forgottenRanges.append(cutoff...now)
         hidesPartials = status == .hearingSpeech
         partialText = nil
-        let gone = segments.filter { $0.end > cutoff }
-        let ids = Set(gone.map(\.id))
-        // Notes already written from these lines are written again without them.
-        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
-        let written = filed.filter { notes[$0] != nil }
-        segments.removeAll { ids.contains($0.id) }
+        let removal = takeOut(segments.filter { $0.end > cutoff })
         forgotten = (seconds, now)
         // Sound held from before a call that hasn't started is forgotten too.
         callLead?.forget()
@@ -410,23 +452,53 @@ final class AppModel {
             await noteWriter.forgot()
             await forgetCallAudio(since: cutoff, at: now)
             sharing.inbox.removeLeftovers()
-            do {
-                try await store.removeSegments(ids, on: gone.map(\.start))
-                try await segmenter.topics.forget(ids)
-                try await noteWriter.notes.remove(written)
-            } catch {
-                print("Failed to forget: \(error)")
-            }
-            Vocabulary.forget(topics: written)
-            await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: !filed.isEmpty) }.value
-            await reloadNotes()
-            // A note with no lines left isn't built here any more, so its
-            // published copy has to be taken down by name.
-            let library = library
-            await sharing.unpublish(filed.filter { library.thread($0) == nil })
+            await finishRemoving(removal)
             try? await Task.sleep(for: .seconds(4))
             if forgotten?.at == now { forgotten = nil }
         }
+    }
+
+    /// Lines taken out of the transcript, and what was made from them.
+    private struct Removal {
+        let ids: Set<UUID>
+        let days: [Date]
+        /// The topics they were filed in, and the ones of those with a note.
+        var filed: Set<Int>
+        var written: Set<Int>
+    }
+
+    /// Takes lines off every page at once. `finishRemoving` deletes them.
+    private func takeOut(_ gone: [TranscriptSegment]) -> Removal {
+        takeOut(ids: Set(gone.map(\.id)), days: gone.map(\.start))
+    }
+
+    private func takeOut(ids: Set<UUID>, days: [Date]) -> Removal {
+        // Notes already written from these lines are written again without them.
+        let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
+        let written = filed.filter { notes[$0] != nil }
+        segments.removeAll { ids.contains($0.id) }
+        return Removal(ids: ids, days: days, filed: filed, written: written)
+    }
+
+    /// Deletes lines that were taken out: their audio, where they were filed,
+    /// the notes and words made from them, the copies the agents were
+    /// given to read, and the published copy of any note left with nothing.
+    private func finishRemoving(_ removal: Removal) async {
+        do {
+            try await store.removeSegments(removal.ids, on: removal.days)
+            try await segmenter.topics.forget(removal.ids)
+            try await noteWriter.notes.remove(removal.written)
+        } catch {
+            print("Failed to forget: \(error)")
+        }
+        Vocabulary.forget(topics: removal.written)
+        let (ids, anyFiled) = (removal.ids, !removal.filed.isEmpty)
+        await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: anyFiled) }.value
+        await reloadNotes()
+        // A note with no lines left isn't built here any more, so its
+        // published copy has to be taken down by name.
+        let library = library
+        await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
     }
 
     /// Deletes the recordings of calls that ran into the forgotten stretch.
@@ -439,13 +511,19 @@ final class AppModel {
             await stopCallCapture()
             await reconcileCapture()
         }
-        let fm = FileManager.default
         for call in await callStore.calls where (call.endedAt ?? now) > cutoff {
-            let files = (try? fm.contentsOfDirectory(at: call.folderURL, includingPropertiesForKeys: [.creationDateKey])) ?? []
-            for file in files where file.pathExtension == "m4a" {
-                let created = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-                if created <= now { try? fm.removeItem(at: file) }
-            }
+            Self.removeWholeTracks(of: call, madeBy: now)
+        }
+    }
+
+    /// Deletes a call's recordings of each side whole, made by `date`. The
+    /// lines keep their own audio.
+    private nonisolated static func removeWholeTracks(of call: CallRecord, madeBy date: Date = .distantFuture) {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: call.folderURL, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        for file in files where file.pathExtension == "m4a" {
+            let created = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            if created <= date { try? fm.removeItem(at: file) }
         }
     }
 
@@ -477,8 +555,7 @@ final class AppModel {
     }
 
     func togglePause() {
-        setPaused(!isUserPaused, reason: .user)
-        UserDefaults.standard.set(isUserPaused, forKey: Self.userPausedKey)
+        if isUserPaused { resume() } else { pause(for: .untilResumed) }
     }
 
     func openRecordingsFolder() {
@@ -508,7 +585,7 @@ final class AppModel {
         speakers = Dictionary(SpeakerRegistry.savedProfiles().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         #if DEBUG
             if DebugRun.isOffline {
-                status = ProcessInfo.processInfo.environment["HOBOLA_PAUSED"] == "1" ? .paused : .listening
+                applyDebugSwitches()
                 // With a copy of the data, speakers can be named and merged
                 // without the models that recognise them.
                 if ProcessInfo.processInfo.environment["HOBOLA_DATA_DIR"] != nil {
@@ -641,6 +718,157 @@ final class AppModel {
             uniquingKeysWith: { first, _ in first })
     }
 
+    // MARK: - Changes by hand
+
+    /// Gives a note the owner's title. It's kept on the topic, so the
+    /// segmenter and note writer leave it alone when they write again.
+    func renameNote(_ id: Int, to title: String) {
+        let title = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return }
+        Task {
+            do {
+                try await segmenter.topics.rename(id, to: title)
+                try await noteWriter.notes.rename(id, to: title)
+            } catch {
+                print("Failed to rename the note: \(error)")
+            }
+            await reloadNotes()
+            syncSoon()
+        }
+    }
+
+    /// Deletes a note with everything it was written from: its lines and
+    /// their audio, a call's recordings, and the published copy. The topic
+    /// goes too, so nothing writes the note again. It can't be undone.
+    func deleteNote(_ id: Int) {
+        guard id != Library.unsortedId, let thread = library.thread(id) else { return }
+        // Its lines as its page shows them, which for the open topic
+        // includes speech that hasn't been sorted yet.
+        var ids = Set(thread.lines.map(\.segmentId))
+        for (segment, assignment) in topicAssignments where assignment.topic == id { ids.insert(segment) }
+        let gone = segments.filter { ids.contains($0.id) }
+        let callIds = Set(gone.compactMap(\.callId))
+        var removal = takeOut(gone)
+        removal.filed.insert(id)
+        if notes[id] != nil { removal.written.insert(id) }
+        Task {
+            // A note being written now read these lines.
+            await noteWriter.forgot()
+            // A call that has ended and has no lines left loses its recordings.
+            // One with lines left in another note loses the two recordings of
+            // the whole call, which hold this note's part too, and keeps the
+            // other note's line clips.
+            for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
+                if segments.contains(where: { $0.callId == call.id }) {
+                    Self.removeWholeTracks(of: call)
+                } else {
+                    try? await callStore.remove(call)
+                }
+            }
+            do {
+                try await segmenter.topics.remove(id)
+            } catch {
+                print("Failed to delete the note's topic: \(error)")
+            }
+            await finishRemoving(removal)
+        }
+    }
+
+    /// Moves a conversation's lines to another note, or to a new one when
+    /// `destination` is nil, and has both notes written again. A note left
+    /// with no lines goes, with its published copy. Returns the note the
+    /// lines are in now, or nil when nothing moved.
+    @discardableResult
+    func move(_ segmentIds: Set<UUID>, to destination: Int?) async -> Int? {
+        let times = Dictionary(segments.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first })
+        let moved: TopicStore.Stored.Move
+        do {
+            guard let result = try await segmenter.topics.move(segmentIds, to: destination, segmentTimes: times) else {
+                return nil
+            }
+            moved = result
+            // A note being written now read the lines where they were.
+            await noteWriter.forgot()
+            try await noteWriter.notes.remove(moved.sources.union([moved.destination]))
+        } catch {
+            print("Failed to move the conversation: \(error)")
+            await reloadNotes()
+            return nil
+        }
+        Vocabulary.forget(topics: moved.emptied)
+        await reloadNotes()
+        let library = library
+        await sharing.unpublish(moved.emptied.filter { library.thread($0) == nil })
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return moved.destination }
+        #endif
+        checkForNotesNow()
+        return moved.destination
+    }
+
+    /// Corrects a line the transcriber misheard. It shows and is saved at
+    /// once, and saved again after any speaker or language pass that was
+    /// rewriting lines meanwhile, which worked from the old words.
+    func correctLine(_ segmentId: UUID, turnIndex: Int, to text: String) {
+        guard let position = segments.firstIndex(where: { $0.id == segmentId }),
+            let heard = segments[position].lineText(turnIndex),
+            let corrected = segments[position].correcting(turn: turnIndex, to: text),
+            let wanted = corrected.lineText(turnIndex)
+        else { return }
+        segments[position] = corrected
+        let line = "\(segmentId.uuidString)/\(turnIndex)"
+        let turn = (lineCorrections[line] ?? 0) + 1
+        lineCorrections[line] = turn
+        Task {
+            do {
+                try await store.replace([corrected], on: corrected.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            // The passes rewrite the same lines, so the rest takes its turn.
+            while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+            // The line was corrected again while this waited. That one
+            // finishes the job, and this one's copy is the older words.
+            guard lineCorrections[line] == turn else { return }
+            isSpeakerPassRunning = true
+            defer { isSpeakerPassRunning = false }
+            // Deleted while it waited, or nothing touched it.
+            guard let now = segments.first(where: { $0.id == segmentId }), now != corrected else { return }
+            var final = corrected
+            if now.lineText(turnIndex) == wanted {
+                // Still corrected, perhaps with a speaker given by hand since.
+                final = now
+            } else if let turns = now.turns,
+                let index = turns.indices.contains(turnIndex) && turns[turnIndex].text == heard
+                    ? turnIndex : turns.firstIndex(where: { $0.text == heard }),
+                let redone = now.correcting(turn: index, to: text)
+            {
+                // A pass that finished meanwhile built the line from the old
+                // words. Its speakers are kept and the correction made again.
+                final = redone
+            }
+            do {
+                try await store.replace([final], on: final.start)
+            } catch {
+                print("Failed to save the corrected line: \(error)")
+            }
+            if let position = segments.firstIndex(where: { $0.id == segmentId }) { segments[position] = final }
+        }
+    }
+
+    /// How many times each line has been corrected since launch, by
+    /// utterance and turn, so only the newest correction is saved last.
+    @ObservationIgnored private var lineCorrections: [String: Int] = [:]
+
+    /// Sends what changed to the notes server now, not at the next check.
+    private func syncSoon() {
+        #if DEBUG
+            if DebugRun.isOffline { return }
+        #endif
+        Task { await sharing.sync() }
+    }
+
     // MARK: - iPhone recordings
 
     enum RecordingError: LocalizedError {
@@ -660,9 +888,17 @@ final class AppModel {
     /// Mac, or the other device, already has is kept and the new copy dropped.
     /// Transcribing the same recording again replaces what it added before.
     /// Returns how many utterances it added.
+    ///
+    /// `progress` hears how far through the audio it is, from 0 to 1.
     @discardableResult
-    func transcribeRecording(at url: URL, id: String, startedAt: Date, duration: TimeInterval) async throws -> Int {
+    func transcribeRecording(
+        at url: URL, id: String, startedAt: Date, duration: TimeInterval, progress: (@MainActor (Double) -> Void)? = nil
+    ) async throws -> Int {
         guard let recordingTranscriber else { throw RecordingError.modelsLoading }
+        // One at a time: an import and an iPhone recording share the transcriber.
+        while isTranscribingRecording { try? await Task.sleep(for: .milliseconds(500)) }
+        isTranscribingRecording = true
+        defer { isTranscribingRecording = false }
         let samples: [Float]
         do {
             samples = try await Task.detached { try AudioConverter().resampleAudioFile(url) }.value
@@ -671,8 +907,13 @@ final class AppModel {
         }
 
         let days = [startedAt, startedAt.addingTimeInterval(max(duration, Double(samples.count) / AudioCapture.sampleRate))]
+        // Lines from an earlier go that was cut off, which may have been sorted
+        // into notes and published since. They go the way Forget takes lines.
         let removed = try await store.removeSegments(fromRecording: id, on: days)
-        if !removed.isEmpty { segments.removeAll { removed.contains($0.id) } }
+        if !removed.isEmpty {
+            await noteWriter.forgot()
+            await finishRemoving(takeOut(ids: removed, days: days))
+        }
 
         var added = 0
         func keep(_ events: [TranscriberEvent]) async throws {
@@ -698,6 +939,7 @@ final class AppModel {
             if chunk.count < size { chunk += [Float](repeating: 0, count: size - chunk.count) }
             try await keep(await recordingTranscriber.process(chunk))
             offset += size
+            progress?(min(Double(offset) / Double(samples.count), 1))
         }
         try await keep(await recordingTranscriber.flush())
         if added > 0 {
@@ -705,6 +947,11 @@ final class AppModel {
         }
         return added
     }
+
+    @ObservationIgnored private var isTranscribingRecording = false
+
+    /// Recordings brought in by hand, from Settings or dropped on the window.
+    let imports = RecordingImports()
 
     /// Whether there's already a line saying mostly the same words at the same
     /// time, heard by this Mac or in another recording, which happens when the
@@ -1268,7 +1515,7 @@ final class AppModel {
         }
     }
 
-    private func setPaused(_ paused: Bool, reason: PauseReason) {
+    func setPaused(_ paused: Bool, reason: PauseReason) {
         if paused {
             pauseReasons.insert(reason)
         } else {
@@ -1388,6 +1635,9 @@ final class AppModel {
     /// awaits the capture task, so calls that arrive meanwhile only set a flag
     /// and the running call loops until nothing has changed.
     private func reconcileCapture() async {
+        #if DEBUG
+            if DebugRun.isOffline { return showOfflineStatus() }
+        #endif
         needsReconcile = true
         guard transcriber != nil, !isReconciling else { return }
         isReconciling = true
@@ -1508,6 +1758,7 @@ final class AppModel {
     // MARK: - Calls
 
     private func callChanged(_ event: CallDetection.Event) {
+        followCallSkip(event)
         switch event {
         case .started(let call):
             print("Call started: \(call.apps.map(\.name).joined(separator: ", "))")
@@ -1654,7 +1905,9 @@ final class AppModel {
         partialText = nil
         // The call is still going, so it keeps its record whether recording
         // is paused or has already been resumed while the last lines saved.
-        if let call = detectedCall, recordCalls {
+        // A call the owner stopped recording is finished now instead: no
+        // more of it will be recorded.
+        if let call = detectedCall, recordCalls, !isSkippingCall {
             record.endedAt = nil
             pausedCall = (record, call.startedAt)
             do {
@@ -1829,6 +2082,37 @@ final class AppModel {
             } else if let call = detectedCall {
                 callChanged(.ended(call, lastActive: Date()))
             }
+        }
+
+        /// An offline run captures nothing, so its status only follows what
+        /// would pause it.
+        private func showOfflineStatus() {
+            let call = recordCalls ? detectedCall.map { Status.onCall(callMonitor.label(for: $0)) } : nil
+            status = pauseReasons.isEmpty ? call ?? .listening : .paused
+        }
+
+        /// Puts an offline run in the state its switches ask for (see `DebugRun`).
+        private func applyDebugSwitches() {
+            let environment = ProcessInfo.processInfo.environment
+            switch environment["HOBOLA_PAUSED"] {
+            case nil, "0": break
+            case "30m": pause(for: .halfHour)
+            case "1h": pause(for: .hour)
+            case "tomorrow": pause(for: .untilTomorrow)
+            case "locked": pauseReasons.insert(.screenLocked)
+            case "asleep": pauseReasons.insert(.sleep)
+            default: pause(for: .untilResumed)
+            }
+            // HOBOLA_CALL=Zoom pretends a call on that app is being recorded.
+            if let name = environment["HOBOLA_CALL"],
+                let app = CallApp.catalog.first(where: { $0.name == name || $0.id == name.lowercased() })
+            {
+                let call = CallDetection.Call(startedAt: Date().addingTimeInterval(-12 * 60), apps: [app], activeApps: [app])
+                detectedCall = call
+                followCallSkip(.started(call))
+                if environment["HOBOLA_CALL_STOPPED"] == "1" { stopRecordingCall() }
+            }
+            showOfflineStatus()
         }
 
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the

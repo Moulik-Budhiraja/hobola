@@ -15,13 +15,17 @@ export function CopyLinkItems({
   noteId,
   inSpace,
   close,
+  include,
 }: {
   noteId: string;
   inSpace: boolean;
   close: () => void;
+  /** The choice and its setter, when the menu around it uses the choice too. */
+  include?: ReturnType<typeof useLinkTranscript>;
 }) {
   const copyLink = useCopyLink();
-  const [transcript, setTranscript] = useLinkTranscript();
+  const own = useLinkTranscript();
+  const [transcript, setTranscript] = include ?? own;
   return (
     <>
       <MenuItem checked={transcript} onClick={() => setTranscript(!transcript)}>

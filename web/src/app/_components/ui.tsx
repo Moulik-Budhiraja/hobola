@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { initial } from "./format";
 
@@ -53,7 +53,7 @@ export function NoteAvatar({
 }) {
   const shown = faces.length > 3 ? faces.slice(0, 2) : faces;
   return (
-    <span className="relative h-6 w-15 shrink-0">
+    <span className="relative block h-6 w-15 shrink-0">
       {faces.length === 0 && (
         <span className="bg-fill text-text-2 flex size-6 items-center justify-center rounded-full">
           <Icon icon={fallback} size={12} />
@@ -64,7 +64,7 @@ export function NoteAvatar({
           key={index}
           className="ring-bg absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2"
           style={{
-            left: index * 18,
+            left: `${index * 1.125}rem`,
             zIndex: 3 - index,
             background: face.slot
               ? `var(--person-${face.slot})`
@@ -77,7 +77,7 @@ export function NoteAvatar({
       {faces.length > 3 && (
         <span
           className="bg-bg ring-bg text-text-2 absolute top-0 flex size-6 items-center justify-center rounded-full text-[10px] font-semibold ring-2"
-          style={{ left: 36 }}
+          style={{ left: "2.25rem" }}
         >
           <span className="bg-fill flex size-full items-center justify-center rounded-full pl-[3px]">
             +{faces.length - 2}
@@ -123,6 +123,24 @@ export function Popover({
     onOpenChange?.(value);
   };
   const ref = useRef<HTMLDivElement>(null);
+  // On a narrow window a menu can reach past the edge its button isn't on,
+  // so it's moved back in by however much sticks out.
+  const menu = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  useLayoutEffect(() => {
+    if (!open || !menu.current) return;
+    const rect = menu.current.getBoundingClientRect();
+    const margin = 12;
+    const left = rect.left - shift;
+    const right = rect.right - shift;
+    const next =
+      left < margin
+        ? margin - left
+        : right > window.innerWidth - margin
+          ? window.innerWidth - margin - right
+          : 0;
+    if (Math.abs(next - shift) > 0.5) setShift(next);
+  }, [open, shift, width]);
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
@@ -143,8 +161,9 @@ export function Popover({
       {trigger({ open, toggle: () => setOpen(!open) })}
       {open && (
         <div
+          ref={menu}
           className={`border-line bg-menu absolute top-[calc(100%+4px)] z-30 max-w-[calc(100vw-24px)] rounded-[10px] border p-1 shadow-[0_8px_30px_rgb(0_0_0/0.18)] ${align === "right" ? "right-0" : "left-0"}`}
-          style={{ width }}
+          style={{ width, translate: `${shift}px 0` }}
         >
           {children(() => setOpen(false))}
         </div>

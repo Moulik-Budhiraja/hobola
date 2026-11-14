@@ -3,6 +3,8 @@ import SwiftUI
 /// The note writer's Markdown, as the Mac shows it: headings, `-` bullets
 /// nested by indent, and paragraphs, with inline bold, italics, code and
 /// links. `resolve` writes out handles like `@S2` before each line is parsed.
+/// Links written from the website's root, as links between notes are, get
+/// its address.
 struct NoteMarkdown: View {
     let markdown: String
     let resolve: (String) -> String
@@ -60,7 +62,8 @@ struct NoteMarkdown: View {
     private func inline(_ text: String) -> AttributedString {
         let text = resolve(text)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        var parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var parsed = (try? AttributedString(markdown: text, options: options, baseURL: NotesServer.baseURL))
+            ?? AttributedString(text)
         for run in parsed.runs where run.link != nil {
             parsed[run.range].foregroundColor = Theme.live
         }

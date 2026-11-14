@@ -123,15 +123,18 @@ final class MenuPanelPresenter {
         panel.level = .popUpMenu
         panel.isReleasedWhenClosed = false
         panel.appearance = window.effectiveAppearance
+        // Opened above the button when there's no room under it, and kept
+        // there as it resizes: a search narrowing the list would otherwise
+        // flip it under the button while the owner types.
+        let above = Self.place(panel, in: window, under: rect, alignment: alignment, above: nil)
         resizeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: panel, queue: .main
         ) { [weak panel, weak window] _ in
             MainActor.assumeIsolated {
                 guard let panel, let window else { return }
-                Self.place(panel, in: window, under: rect, alignment: alignment)
+                Self.place(panel, in: window, under: rect, alignment: alignment, above: above)
             }
         }
-        Self.place(panel, in: window, under: rect, alignment: alignment)
         window.addChildWindow(panel, ordered: .above)
         // Only a menu with a text field takes the keyboard. Taking it from
         // the menu bar's window would make that window close underneath.
@@ -191,17 +194,22 @@ final class MenuPanelPresenter {
         onChange?(false)
     }
 
-    /// Under the view, lined up with its leading or trailing edge, kept on screen.
-    private static func place(_ panel: NSPanel, in window: NSWindow, under button: NSRect, alignment: HorizontalAlignment) {
+    /// Under the view, lined up with its leading or trailing edge, kept on
+    /// screen: above it when there's no room under it, unless `above` has
+    /// already decided. Returns whether it went above.
+    @discardableResult
+    private static func place(
+        _ panel: NSPanel, in window: NSWindow, under button: NSRect, alignment: HorizontalAlignment, above: Bool?
+    ) -> Bool {
         let rect = window.convertToScreen(button)
         let size = panel.frame.size
         var x = alignment == .leading ? rect.minX : rect.maxX - size.width
-        var y = rect.minY - 4 - size.height
-        if let screen = window.screen?.visibleFrame {
-            x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
-            if y < screen.minY + 8 { y = rect.maxY + 4 }
-        }
+        let screen = window.screen?.visibleFrame
+        let goesAbove = above ?? (screen.map { rect.minY - 4 - size.height < $0.minY + 8 } ?? false)
+        let y = goesAbove ? rect.maxY + 4 : rect.minY - 4 - size.height
+        if let screen { x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8) }
         panel.setFrameOrigin(NSPoint(x: x, y: y))
+        return goesAbove
     }
 }
 

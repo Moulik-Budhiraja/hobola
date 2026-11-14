@@ -124,6 +124,7 @@ struct HobolaApp: App {
                 Button("Settings…") { MainWindowController.shared.show(delegate.model, route: .settings(.general)) }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            GoCommands(model: delegate.model)
         }
     }
 }

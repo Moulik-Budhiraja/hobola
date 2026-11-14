@@ -6,6 +6,7 @@ import { api } from "~/trpc/react";
 
 import { initial } from "./format";
 import { Page } from "./Page";
+import { useToast } from "./Toast";
 import { Icon, nameHue, PageHeader } from "./ui";
 import { useViewer } from "./Viewer";
 import { When } from "./When";
@@ -66,6 +67,7 @@ function Group({
 
 function Devices({ kind }: { kind: "mac" | "phone" }) {
   const utils = api.useUtils();
+  const toast = useToast();
   const devices = api.devices.list.useQuery();
   const revoke = api.devices.revoke.useMutation({
     onMutate: async ({ id }) => {
@@ -76,8 +78,10 @@ function Devices({ kind }: { kind: "mac" | "phone" }) {
       );
       return { previous };
     },
-    onError: (_error, _input, context) =>
-      utils.devices.list.setData(undefined, context?.previous),
+    onError: (_error, _input, context) => {
+      utils.devices.list.setData(undefined, context?.previous);
+      toast("Couldn't disconnect it");
+    },
     onSettled: () => utils.devices.list.invalidate(),
   });
   const setHome = api.devices.setHome.useMutation({
@@ -89,8 +93,10 @@ function Devices({ kind }: { kind: "mac" | "phone" }) {
       );
       return { previous };
     },
-    onError: (_error, _input, context) =>
-      utils.devices.list.setData(undefined, context?.previous),
+    onError: (_error, _input, context) => {
+      utils.devices.list.setData(undefined, context?.previous);
+      toast("Couldn't change the home Mac");
+    },
     onSettled: () => utils.devices.list.invalidate(),
   });
   if (!devices.data) return <div className="h-14" />;

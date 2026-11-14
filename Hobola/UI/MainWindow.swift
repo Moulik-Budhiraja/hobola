@@ -8,7 +8,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
 
     private(set) var window: NSWindow?
-    private var navigation: Navigation?
+    private(set) var navigation: Navigation?
+    /// Escape, swipes and the mouse's side buttons, for moving between pages.
+    private var input: NavigationInput?
     /// What had the keyboard before the palette opened, to give it back.
     private weak var focusBeforePalette: NSResponder?
 
@@ -134,6 +136,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         let navigation = Navigation()
         self.navigation = navigation
+        input = NavigationInput(window: window, navigation: navigation, model: model)
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -296,6 +299,11 @@ final class Navigation {
     /// The transcript line the note on screen was opened at.
     private(set) var focus: LineFocus?
 
+    /// Pages Back has left, nearest last, for Forward to return to.
+    var ahead: [Route] = []
+    /// Find in the transcript of the note on screen, which Escape closes first.
+    @ObservationIgnored weak var find: TranscriptFind?
+
     var current: Route { path.last ?? .home }
     var previous: Route { path.count > 1 ? path[path.count - 2] : current.parent }
 
@@ -303,22 +311,37 @@ final class Navigation {
     func select(_ route: Route) {
         path = [route]
         focus = nil
+        ahead = []
     }
 
     /// Opens a page on top of the one being shown, so Back returns to it.
     func push(_ route: Route, focus: LineFocus? = nil) {
         if path.last != route { path.append(route) }
         self.focus = focus
+        ahead = []
     }
 
     /// Opens Settings on top of the page being shown, or changes its section.
     func openSettings(_ section: SettingsSection = .general) {
         if case .settings = current { path.removeLast() }
         path.append(.settings(section))
+        ahead = []
+    }
+
+    /// Leaves a page that's gone, such as a deleted note, wherever it is in
+    /// Back and Forward, so neither returns to it.
+    func leave(_ route: Route) {
+        if current == route { focus = nil }
+        var kept: [Route] = []
+        for entry in path where entry != route && entry != kept.last { kept.append(entry) }
+        path = kept.isEmpty ? [route.parent] : kept
+        ahead.removeAll { $0 == route }
     }
 
     func back() {
         focus = nil
+        let left = current
+        defer { if current != left { ahead.append(left) } }
         if path.count > 1 {
             path.removeLast()
         } else {
@@ -343,6 +366,7 @@ struct MainView: View {
         // Always there and hidden until ⌘K, so the first open draws nothing new.
         .overlay { PaletteOverlay(model: model, library: library) }
         .ignoresSafeArea()
+        .importsDroppedRecordings(model, navigation: navigation)
         .environment(navigation)
         .environment(model)
         // The notes opened, for the palette's Recent rows.
@@ -707,6 +731,9 @@ private struct Sidebar: View {
     }
 
     private var status: AnyView {
+        // Why it's paused goes where today's total is, as the menu bar's second
+        // line. So does the way to stop recording a call.
+        let paused = model.status == .paused ? model.pausedStatus : nil
         let (text, isLive) = model.statusLine
         // What was just changed by hand, with its undo, once the panel has closed.
         if let line = model.undoLine, !model.palette.isOpen {
@@ -731,10 +758,10 @@ private struct Sidebar: View {
                 .buttonStyle(.plain)
                 .help("Undo"))
         }
-        return AnyView(statusRow(text, isLive))
+        return AnyView(statusRow(text, isLive, paused))
     }
 
-    private func statusRow(_ text: String, _ isLive: Bool) -> some View {
+    private func statusRow(_ text: String, _ isLive: Bool, _ paused: (title: String, detail: String?)?) -> some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(isLive ? AnyShapeStyle(Theme.live) : AnyShapeStyle(.tertiary))
@@ -742,8 +769,15 @@ private struct Sidebar: View {
                 .frame(width: 18)
             Text(text)
                 .font(Theme.body)
+                .lineLimit(1)
             Spacer()
-            if library.todaySeconds > 0 {
+            if model.canStopRecordingCall {
+                CallStopMenu(model: model)
+            } else if let detail = paused?.detail {
+                Text(detail)
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            } else if library.todaySeconds > 0, paused.map({ $0.title == "Paused" }) ?? true {
                 Text("\(Format.duration(library.todaySeconds)) today")
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)

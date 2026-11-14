@@ -48,7 +48,7 @@ struct SettingsView: View {
 // MARK: - Rows
 
 /// A group of rows with hairlines between them, under an optional small label.
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     var title: String?
     @ViewBuilder let content: () -> Content
 
@@ -69,7 +69,7 @@ private struct SettingsGroup<Content: View>: View {
 }
 
 /// A 40 pt row: what the setting is, then its control.
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let title: String
     @ViewBuilder let control: () -> Control
 
@@ -87,7 +87,7 @@ private struct SettingsRow<Control: View>: View {
 }
 
 /// A row that is only a switch.
-private struct SettingsToggle: View {
+struct SettingsToggle: View {
     let title: String
     @Binding var isOn: Bool
 
@@ -102,7 +102,7 @@ private struct SettingsToggle: View {
 }
 
 /// Quiet text beside a control, such as progress or an error.
-private struct SettingsNote: View {
+struct SettingsNote: View {
     let text: String
 
     var body: some View {
@@ -145,6 +145,7 @@ private struct CallSettings: View {
                         PillButton("Open Settings") { BrowserTabs.openSettings() }
                     }
                 }
+                NeverRecordApps(model: model)
             }
         }
         .onAppear { model.refreshSystemAudioAccess() }
@@ -194,10 +195,7 @@ private struct GeneralSettings: View {
                 SettingsToggle(title: "The screen is locked", isOn: $pausesWhenLocked)
                 SettingsToggle(title: "Another app is using the mic", isOn: .constant(false))
                     .unavailable()
-                SettingsRow(title: "Battery is below") {
-                    PillLabel(title: "20%", isOpen: false)
-                }
-                .unavailable()
+                BatterySetting(model: model)
             }
             SettingsGroup(title: "Notes") {
                 SettingsRow(title: "Summarize with") {
@@ -395,10 +393,19 @@ private struct AdvancedSettings: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsGroup {
                 SettingsRow(title: "Recordings") {
+                    RecordingsSize()
                     PillButton("Show in Finder") { model.openRecordingsFolder() }
                 }
                 SettingsRow(title: "Sort and write notes") {
                     PillButton("Check now") { model.checkForNotesNow() }
+                }
+                SettingsRow(title: "Import recording") {
+                    if model.imports.isImporting { ProgressView().controlSize(.small) }
+                    if let summary = model.imports.summary {
+                        SettingsNote(text: summary)
+                            .monospacedDigit()
+                    }
+                    PillButton("Choose…") { model.imports.choose(for: model) }
                 }
             }
             SettingsGroup(title: "Ebola") {

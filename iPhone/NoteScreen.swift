@@ -4,20 +4,38 @@ import SwiftUI
 /// Its owner can move it and share links.
 struct NoteScreen: View {
     let id: String
+    /// When the transcript line a search result opened started. The note
+    /// opens on its transcript, at that line, with it marked.
+    let focus: Date?
 
     @Environment(Library.self) private var library
-    @State private var showsTranscript = false
+    @Environment(Navigation.self) private var navigation
+    @State private var showsTranscript: Bool
+    @State private var hasScrolled = false
     @State private var moving = false
+
+    init(id: String, focus: Date? = nil) {
+        self.id = id
+        self.focus = focus
+        _showsTranscript = State(initialValue: focus != nil)
+    }
 
     var body: some View {
         Group {
             if let note = library.notes[id] {
                 page(note)
+            } else if library.failed.contains(.note(id)) {
+                LoadFailed { await library.loadNote(id, announce: true) }
             } else {
                 ProgressView()
             }
         }
+        // While it loads or after it failed, the page is the app's grey too.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
+        // The copy on disk, before the first frame.
+        .onAppear { library.restoreNote(id) }
         .task {
             await library.loadNote(id)
         }
@@ -25,54 +43,71 @@ struct NoteScreen: View {
 
     private func page(_ note: SharedNote) -> some View {
         let mine = note.ownerId == library.me?.user.id
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Label {
-                    Text(location(note, mine: mine))
-                } icon: {
-                    Image(systemName: placeIcon(note))
-                }
-                .font(Theme.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-                Text(note.title)
-                    .font(Theme.noteTitle)
-                    .textSelection(.enabled)
-                    .padding(.top, 8)
-                Text("\(Format.dayAndTime(note.startedAt)) · \(Format.duration(TimeInterval(note.durationSeconds)))")
-                    .font(Theme.subheadline)
+        let target = focus.flatMap { TranscriptView.line(startedAt: $0, in: note) }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Label {
+                        Text(location(note, mine: mine))
+                    } icon: {
+                        Image(systemName: placeIcon(note))
+                    }
+                    .font(Theme.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.top, 8)
-                PeopleRow(note: note)
-                    .padding(.top, 12)
+                    .lineLimit(1)
 
-                if !note.transcript.isEmpty {
-                    HStack(spacing: 20) {
-                        ForEach([false, true], id: \.self) { transcript in
-                            Button(transcript ? "Transcript" : "Note") { showsTranscript = transcript }
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(showsTranscript == transcript ? .primary : .secondary)
+                    Text(note.title)
+                        .font(Theme.noteTitle)
+                        .textSelection(.enabled)
+                        .padding(.top, 8)
+                    Text("\(Format.dayAndTime(note.startedAt)) · \(Format.duration(TimeInterval(note.durationSeconds)))")
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                    PeopleRow(note: note)
+                        .padding(.top, 12)
+
+                    if !note.transcript.isEmpty {
+                        HStack(spacing: 20) {
+                            ForEach([false, true], id: \.self) { transcript in
+                                Button(transcript ? "Transcript" : "Note") { showsTranscript = transcript }
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(showsTranscript == transcript ? .primary : .secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 28)
+                    }
+
+                    Group {
+                        if showsTranscript, !note.transcript.isEmpty {
+                            TranscriptView(note: note, focus: target)
+                        } else {
+                            NoteMarkdown(markdown: note.body) { Self.resolve($0, in: note) }
+                                // A link to another note opens it here. The rest go to Safari.
+                                .environment(\.openURL, OpenURLAction { url in
+                                    guard case .note(let linked) = AppLink(url) else { return .systemAction }
+                                    if linked != id { navigation.open(.note(linked)) }
+                                    return .handled
+                                })
                         }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 28)
+                    .padding(.top, 24)
                 }
-
-                Group {
-                    if showsTranscript {
-                        TranscriptView(note: note)
-                    } else {
-                        NoteMarkdown(markdown: note.body) { Self.resolve($0, in: note) }
-                    }
-                }
-                .padding(.top, 24)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 48)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 48)
+            .task(id: target) {
+                guard let target, !hasScrolled else { return }
+                // Once the transcript has been laid out.
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                hasScrolled = true
+                withAnimation(.snappy) { proxy.scrollTo(target, anchor: .center) }
+            }
         }
-        .refreshable { await library.loadNote(id) }
+        .refreshable { await library.loadNote(id, announce: true) }
         .background(Theme.background)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -83,12 +118,8 @@ struct NoteScreen: View {
                         Image(systemName: placeIcon(note))
                     }
                     .accessibilityLabel("Move")
-                    ShareMenu(noteId: note.id, inSpace: note.spaceId != nil)
-                } else {
-                    Button("Copy Link", systemImage: "link") {
-                        library.copy(NotesServer.url("/notes/\(note.id)").absoluteString, "Link copied")
-                    }
                 }
+                ShareMenu(note: note, mine: mine)
             }
         }
         .sheet(isPresented: $moving) {
@@ -167,26 +198,59 @@ private struct PeopleRow: View {
 /// Every conversation in the note, each person's run of lines under their name.
 private struct TranscriptView: View {
     let note: SharedNote
+    /// The line a search result opened, which is marked.
+    var focus: LineID?
+
+    /// A line by where it is: which conversation, and which line of it.
+    struct LineID: Hashable {
+        let conversation: Int
+        let line: Int
+    }
+
+    /// The line that started at this time, give or take a second.
+    static func line(startedAt date: Date, in note: SharedNote) -> LineID? {
+        var best: (id: LineID, off: TimeInterval)?
+        for (conversationIndex, conversation) in note.transcript.enumerated() {
+            for (lineIndex, line) in conversation.lines.enumerated() {
+                let off = abs(line.start.timeIntervalSince(date))
+                if off < best?.off ?? 1 { best = (LineID(conversation: conversationIndex, line: lineIndex), off) }
+            }
+        }
+        return best?.id
+    }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 32) {
-            ForEach(note.transcript, id: \.start) { conversation in
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("\(Format.dayAndTime(conversation.start)) · \(Format.minutes(max(conversation.end.timeIntervalSince(conversation.start), 60)))")
-                        .font(Theme.footnoteBold)
-                        .foregroundStyle(.secondary)
-                    ForEach(Array(runs(conversation).enumerated()), id: \.offset) { _, run in
-                        let person = note.person(run.speaker)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(person?.name ?? "Unknown")
-                                .font(Theme.footnoteBold)
-                                .foregroundStyle(color(person))
-                            ForEach(Array(run.lines.enumerated()), id: \.offset) { _, line in
-                                Text(line.text)
-                                    .font(Theme.body)
-                                    .foregroundStyle(line.aside ? .secondary : .primary)
-                                    .textSelection(.enabled)
-                            }
+        // Scrolling to a line needs it laid out, which a lazy stack leaves
+        // until it's nearly on screen.
+        if focus != nil {
+            VStack(alignment: .leading, spacing: 32) { conversations }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 32) { conversations }
+        }
+    }
+
+    private var conversations: some View {
+        ForEach(Array(note.transcript.enumerated()), id: \.offset) { index, conversation in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(Format.dayAndTime(conversation.start)) · \(Format.minutes(max(conversation.end.timeIntervalSince(conversation.start), 60)))")
+                    .font(Theme.footnoteBold)
+                    .foregroundStyle(.secondary)
+                ForEach(Array(runs(conversation).enumerated()), id: \.offset) { _, run in
+                    let person = note.person(run.speaker)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(person?.name ?? "Unknown")
+                            .font(Theme.footnoteBold)
+                            .foregroundStyle(color(person))
+                        ForEach(run.lines, id: \.index) { item in
+                            let id = LineID(conversation: index, line: item.index)
+                            Text(item.line.text)
+                                .font(Theme.body)
+                                .foregroundStyle(item.line.aside ? .secondary : .primary)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 4)
+                                .background(id == focus ? Theme.highlight : .clear, in: RoundedRectangle(cornerRadius: 4))
+                                .padding(.horizontal, -4)
+                                .id(id)
                         }
                     }
                 }
@@ -199,13 +263,16 @@ private struct TranscriptView: View {
         return Theme.color(handle: person.handle)
     }
 
-    private func runs(_ conversation: SharedNote.Conversation) -> [(speaker: String?, lines: [SharedNote.Line])] {
-        var runs: [(speaker: String?, lines: [SharedNote.Line])] = []
-        for line in conversation.lines {
+    /// One person's lines in a row, each with its place in the conversation.
+    private typealias Run = (speaker: String?, lines: [(index: Int, line: SharedNote.Line)])
+
+    private func runs(_ conversation: SharedNote.Conversation) -> [Run] {
+        var runs: [Run] = []
+        for (index, line) in conversation.lines.enumerated() {
             if let last = runs.last, last.speaker == line.speaker {
-                runs[runs.count - 1].lines.append(line)
+                runs[runs.count - 1].lines.append((index, line))
             } else {
-                runs.append((line.speaker, [line]))
+                runs.append((line.speaker, [(index, line)]))
             }
         }
         return runs
@@ -240,17 +307,31 @@ struct CopyLinkMenu: View {
     }
 }
 
-/// Copy a link with the access chosen, and see or turn off the links already made.
+/// The note's text as Markdown, to copy or hand to the share sheet, for
+/// anyone reading it. Its owner can also copy a link with the access chosen,
+/// and see or turn off the links already made.
 private struct ShareMenu: View {
-    let noteId: String
-    let inSpace: Bool
+    let note: SharedNote
+    let mine: Bool
 
     @Environment(Library.self) private var library
+    @AppStorage("linkTranscript") private var transcript = true
 
     var body: some View {
-        let live = (library.links[noteId] ?? []).filter { $0.revokedAt == nil }
+        let noteId = note.id
+        let live = mine ? (library.links[noteId] ?? []).filter { $0.revokedAt == nil } : []
+        let markdown = NoteExport.markdown(note, includesTranscript: transcript)
         Menu {
-            CopyLinkMenu(noteId: noteId, inSpace: inSpace)
+            if mine {
+                CopyLinkMenu(noteId: noteId, inSpace: note.spaceId != nil)
+            } else {
+                if !note.transcript.isEmpty {
+                    Toggle("Include Transcript", isOn: $transcript)
+                }
+                Button("Copy Link", systemImage: "link") {
+                    library.copy(NotesServer.url("/notes/\(noteId)").absoluteString, "Link copied")
+                }
+            }
             if !live.isEmpty {
                 Section("Links That Work Now") {
                     ForEach(live) { link in
@@ -265,11 +346,22 @@ private struct ShareMenu: View {
                     }
                 }
             }
+            Section {
+                Button("Copy as Markdown", systemImage: "doc.on.doc") {
+                    library.copy(markdown)
+                }
+                ShareLink(item: markdown, subject: Text(note.title), preview: SharePreview(note.title)) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
+                }
+            }
         } label: {
             Image(systemName: "square.and.arrow.up")
         }
         .accessibilityLabel("Share")
-        .task { await library.loadLinks(noteId) }
+        // Whose note it is isn't known until the account has loaded.
+        .task(id: mine) {
+            if mine { await library.loadLinks(noteId) }
+        }
     }
 
     private func label(_ link: ServerLink) -> String {

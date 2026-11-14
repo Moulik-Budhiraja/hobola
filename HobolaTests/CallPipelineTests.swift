@@ -162,6 +162,22 @@ final class CallNotesTests: XCTestCase {
             ).isEmpty)
     }
 
+    func testACallMovedIntoAnotherNoteGetsNoNewTopic() {
+        // The call's own topic went when its conversation was moved to T2.
+        let lines = [segment(10, call: "a", track: .mic), segment(30, call: "a", track: .remote)]
+        var existing = TopicStore.Stored()
+        existing.topics = [
+            Topic(
+                id: 2, title: "Planning", description: "", continues: nil, isClosed: true, firstLineAt: t0,
+                lastLineAt: t0, createdAt: t0, updatedAt: t0)
+        ]
+        for line in lines {
+            existing.assignments[line.id.uuidString] = TopicAssignment(kind: .topic, topic: 2, note: nil, isManual: true)
+        }
+        XCTAssertTrue(
+            TopicStore.callTopics([call("a")], segments: lines, existing: existing, now: t0.addingTimeInterval(700)).isEmpty)
+    }
+
     func testACallIsItsOwnConversationForSpeakers() {
         let lines = [segment(0), segment(10, call: "a", track: .remote), segment(20, call: "a", track: .remote), segment(30)]
         XCTAssertEqual(SpeakerPass.chunks(lines).map(\.count), [1, 2, 1])

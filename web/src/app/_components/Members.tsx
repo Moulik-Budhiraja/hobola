@@ -7,8 +7,11 @@ import { useState } from "react";
 
 import { api } from "~/trpc/react";
 
+import { type Space } from "./cache";
 import { initial } from "./format";
 import { Page } from "./Page";
+import { Missing } from "./Problem";
+import { useToast } from "./Toast";
 import {
   Icon,
   MenuItem,
@@ -24,16 +27,20 @@ import { useViewer } from "./Viewer";
 export function MembersView({ spaceId }: { spaceId: string }) {
   const [spaces] = api.spaces.list.useSuspenseQuery();
   const space = spaces.find((s) => s.id === spaceId);
-  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   if (!space) {
     return (
       <Page>
-        <p className="text-text-2 pt-12 text-center">
-          This space doesn&apos;t exist, or you&apos;re not in it.
-        </p>
+        <Missing />
       </Page>
     );
   }
+  return <MembersPage space={space} />;
+}
+
+/** A space this person is in, so its members can be asked for. */
+function MembersPage({ space }: { space: Space }) {
+  const spaceId = space.id;
+  const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   const count = members.joined.length;
   return (
     <Page>
@@ -69,12 +76,14 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const router = useRouter();
   const viewer = useViewer();
   const utils = api.useUtils();
+  const toast = useToast();
   const [members] = api.spaces.members.useSuspenseQuery({ id: spaceId });
   const people = api.spaces.people.useQuery(undefined, { enabled: isOwner });
   const [email, setEmail] = useState("");
 
-  /** Shows a change to the list straight away, and puts it back if it fails. */
+  /** Shows a change to the list straight away. If it fails, puts it back and says so. */
   const optimistic = <Input,>(
+    failure: (input: Input) => string,
     change: (data: MembersData, input: Input) => MembersData,
   ) => ({
     onMutate: async (input: Input) => {
@@ -87,39 +96,53 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
     },
     onError: (
       _error: unknown,
-      _input: Input,
+      input: Input,
       context?: { previous?: MembersData },
     ) => {
       if (context?.previous) {
         utils.spaces.members.setData({ id: spaceId }, context.previous);
       }
+      toast(failure(input));
     },
     onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
   });
 
   const invite = api.spaces.invite.useMutation({
     onSuccess: () => setEmail(""),
+    onError: () => toast("Couldn't invite them"),
     onSettled: () => utils.spaces.members.invalidate({ id: spaceId }),
   });
   const cancel = api.spaces.cancelInvite.useMutation(
-    optimistic((data, input: { email: string }) => ({
-      ...data,
-      invited: data.invited.filter((e) => e !== input.email),
-    })),
+    optimistic(
+      () => "Couldn't cancel the invite",
+      (data, input: { email: string }) => ({
+        ...data,
+        invited: data.invited.filter((e) => e !== input.email),
+      }),
+    ),
   );
   const setRole = api.spaces.setRole.useMutation(
-    optimistic((data, input: { userId: string; role: "owner" | "member" }) => ({
-      ...data,
-      joined: data.joined.map((m) =>
-        m.id === input.userId ? { ...m, role: input.role } : m,
-      ),
-    })),
+    optimistic(
+      () => "Couldn't change their role",
+      (data, input: { userId: string; role: "owner" | "member" }) => ({
+        ...data,
+        joined: data.joined.map((m) =>
+          m.id === input.userId ? { ...m, role: input.role } : m,
+        ),
+      }),
+    ),
   );
   const remove = api.spaces.removeMember.useMutation({
-    ...optimistic((data, input: { userId: string }) => ({
-      ...data,
-      joined: data.joined.filter((m) => m.id !== input.userId),
-    })),
+    ...optimistic(
+      (input) =>
+        input.userId === viewer.id
+          ? "Couldn't leave the space"
+          : "Couldn't remove them",
+      (data, input: { userId: string }) => ({
+        ...data,
+        joined: data.joined.filter((m) => m.id !== input.userId),
+      }),
+    ),
     onSuccess: (_data, input) => {
       if (input.userId === viewer.id) {
         void utils.spaces.list.invalidate();
@@ -132,7 +155,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
   const suggestions = (people.data ?? []).filter(
     (p) => !joined.some((j) => j.id === p.id),
   );
-  const error = invite.error ?? remove.error ?? setRole.error;
 
   return (
     <div className="flex flex-col gap-6">
@@ -159,7 +181,6 @@ function Members({ spaceId, isOwner }: { spaceId: string; isOwner: boolean }) {
           </button>
         </form>
       )}
-      {error && <p className="text-danger px-2">{error.message}</p>}
       <ul className="flex flex-col gap-1">
         {joined.map((member) => {
           const name = member.name ?? member.email;
