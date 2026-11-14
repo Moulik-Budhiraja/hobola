@@ -54,6 +54,9 @@ LINK_RE = re.compile(r"\[\[T(\d+)\]\]")
 
 
 def local_zone():
+    """The data's days are local days: TZ when set, else this Mac's zone."""
+    if os.environ.get("TZ"):
+        return ZoneInfo(os.environ["TZ"])
     target = os.path.realpath("/etc/localtime")
     marker = "/zoneinfo/"
     return ZoneInfo(target.split(marker, 1)[1]) if marker in target else ZoneInfo("UTC")
