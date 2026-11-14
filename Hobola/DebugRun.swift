@@ -94,6 +94,7 @@
         /// Where the file is up to, kept across restarts of capture so the
         /// same words aren't heard again after switching microphones.
         nonisolated(unsafe) private static var position = 0
+        private static let positionLock = NSLock()
 
         private let samples: [Float]
         private let chunkSize: Int
@@ -129,11 +130,18 @@
                 let isStopped = stopped
                 lock.unlock()
                 if isStopped { return }
+                // Each chunk's range is taken whole under one lock that all
+                // feeds share, since a new microphone's feed can start while
+                // the old one is still stopping.
+                let start = Self.positionLock.withLock {
+                    let start = Self.position
+                    Self.position = (start + chunkSize) % samples.count
+                    return start
+                }
                 var chunk = [Float](repeating: 0, count: chunkSize)
                 for index in 0..<chunkSize {
-                    chunk[index] = samples[(Self.position + index) % samples.count]
+                    chunk[index] = samples[(start + index) % samples.count]
                 }
-                Self.position = (Self.position + chunkSize) % samples.count
                 continuation.yield(chunk)
                 due += UInt64(seconds * 1_000_000_000)
                 let now = DispatchTime.now().uptimeNanoseconds
