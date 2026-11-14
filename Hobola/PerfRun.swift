@@ -614,8 +614,10 @@
         /// common seven-letter word from it typed one key at a time, then ten
         /// steps through what it found.
         private static func findTranscript(_ model: AppModel) async {
+            // Lines are counted once per note: `lines` gathers them each time.
             guard let navigation,
-                let thread = model.library.threads.filter({ !$0.isUnsorted }).max(by: { $0.lines.count < $1.lines.count })
+                let thread = model.library.threads.filter({ !$0.isUnsorted }).map({ ($0, $0.lines.count) })
+                    .max(by: { $0.1 < $1.1 })?.0
             else { return }
             navigation.select(.note(thread.id))
             await pause(3)
@@ -659,7 +661,9 @@
             func movable(_ conversation: Library.Conversation) -> Bool {
                 !conversation.isLive && conversation.lines.allSatisfy { model.topicAssignments[$0.segmentId] != nil }
             }
-            let notes = model.library.threads.filter { !$0.isUnsorted }.sorted { $0.lines.count > $1.lines.count }
+            // Lines are counted once per note: `lines` gathers them each time.
+            let notes = model.library.threads.filter { !$0.isUnsorted }.map { ($0, $0.lines.count) }
+                .sorted { $0.1 > $1.1 }.map(\.0)
             guard let big = notes.first(where: { $0.conversations.filter(movable).count >= 2 }),
                 let conversation = big.conversations.first(where: movable),
                 let next = notes.first(where: { $0.id != big.id })
