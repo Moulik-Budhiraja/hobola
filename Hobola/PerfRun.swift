@@ -650,7 +650,8 @@
         // MARK: - Moving a conversation
 
         /// Moves a conversation the way the note's Move menu does: the oldest
-        /// one of the note with the most lines into the next biggest note.
+        /// one of the biggest note that has more than one, into the biggest
+        /// other note.
         /// Then a note with one conversation, published to a space first, has
         /// that conversation moved away, so it's left empty and taken down.
         private static func moveConversation(_ model: AppModel) async {
@@ -659,11 +660,13 @@
                 !conversation.isLive && conversation.lines.allSatisfy { model.topicAssignments[$0.segmentId] != nil }
             }
             let notes = model.library.threads.filter { !$0.isUnsorted }.sorted { $0.lines.count > $1.lines.count }
-            guard notes.count >= 3, let conversation = notes[0].conversations.first(where: movable) else {
+            guard let big = notes.first(where: { $0.conversations.filter(movable).count >= 2 }),
+                let conversation = big.conversations.first(where: movable),
+                let next = notes.first(where: { $0.id != big.id })
+            else {
                 log("move-conversation: nothing to move")
                 return
             }
-            let (big, next) = (notes[0], notes[1])
             navigation.select(.note(big.id))
             await pause(3)
             HangWatch.label = "move-conversation-big"
@@ -690,7 +693,7 @@
             await pause(3)
             HangWatch.label = "move-conversation-empty"
             let ids = Set(single.conversations[0].lines.map(\.segmentId))
-            _ = await model.move(ids, to: big.id)
+            _ = await model.move(ids, to: next.id)
             // As the Move menu does once its note is gone.
             await pause(1)
             if model.library.thread(single.id) == nil { navigation.leave(.note(single.id)) }
