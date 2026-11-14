@@ -1240,6 +1240,40 @@ final class AppModel {
         Task { await reconcileCapture() }
     }
 
+    /// The output being watched for headphones plugging into it, and how to stop.
+    @ObservationIgnored private var watchedOutput: (device: AudioDeviceID, block: AudioObjectPropertyListenerBlock)?
+
+    private static var outputSourceAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource, mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// Built-in output is one device whether it plays through the speakers
+    /// or a headphone jack, so its source is watched as well as which
+    /// device is the default.
+    private func watchOutputSource() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+        guard device != watchedOutput?.device else { return }
+        var source = Self.outputSourceAddress
+        if let watchedOutput {
+            AudioObjectRemovePropertyListenerBlock(watchedOutput.device, &source, .main, watchedOutput.block)
+        }
+        watchedOutput = nil
+        guard device != kAudioObjectUnknown else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateMacSound() }
+        }
+        if AudioObjectAddPropertyListenerBlock(device, &source, .main, block) == noErr {
+            watchedOutput = (device, block)
+        }
+    }
+
     /// Refreshes the microphone list when one connects or disconnects, or
     /// the system default changes.
     private func observeInputDevices() {
@@ -1249,8 +1283,12 @@ final class AppModel {
             mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &output, .main) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.updateMacSound() }
+            MainActor.assumeIsolated {
+                self?.watchOutputSource()
+                self?.updateMacSound()
+            }
         }
+        watchOutputSource()
         for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
             var address = AudioObjectPropertyAddress(
                 mSelector: selector,
