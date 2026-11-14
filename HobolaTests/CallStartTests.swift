@@ -51,18 +51,24 @@ final class CallStartTests: XCTestCase {
     func testMicrophoneLeadIsFollowedBySilenceUpToCapture() {
         let start = Date(timeIntervalSinceReferenceDate: 1000)
         let lead = CallSession.MicLead(samples: [Float](repeating: 1, count: 1000), start: start)
-        // Capture began 0.25 s after the lead started: 1000 samples of it, then 1000 of silence.
+        // Capture began 0.25 s after the lead started: 1000 samples of it, then 1000 of silence,
+        // with silence in front to make whole chunks, so it ends exactly when capture began.
         let head = CallSession.head(lead, captureStart: start.addingTimeInterval(0.25), chunkSize: 512, rate: 8000)
         XCTAssertEqual(head.count, 2048)
-        XCTAssertEqual(head[999], 1)
-        XCTAssertEqual(head[1000], 0)
+        XCTAssertEqual(head[47], 0)
+        XCTAssertEqual(head[48], 1)
+        XCTAssertEqual(head[1047], 1)
+        XCTAssertEqual(head[1048], 0)
     }
 
-    func testOldMicrophoneLeadDoesNotAddMinutesOfSilence() {
+    func testALateMicrophoneLeavesTheLeadAtItsOwnTime() {
         let start = Date(timeIntervalSinceReferenceDate: 1000)
         let lead = CallSession.MicLead(samples: [1, 1], start: start)
-        let head = CallSession.head(lead, captureStart: start.addingTimeInterval(600), chunkSize: 100, rate: 100)
-        XCTAssertEqual(head.count, 600)  // 2 samples, 5 s of silence, rounded up to whole chunks
+        let late = start.addingTimeInterval(600)
+        XCTAssertFalse(CallSession.joins(lead, captureStart: late, rate: 100))
+        XCTAssertTrue(CallSession.joins(lead, captureStart: start.addingTimeInterval(3), rate: 100))
+        // No silence is added to reach the live audio: only up to a whole chunk, in front.
+        XCTAssertEqual(CallSession.head(lead, captureStart: late, chunkSize: 100, rate: 100).count, 100)
     }
 
     func testAudioFromBeforeTheTrackStartsIsLeftOut() {

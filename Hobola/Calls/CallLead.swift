@@ -15,6 +15,9 @@ final class CallLead {
     /// The last few seconds, each chunk with the processes it was heard from.
     private var kept: [Kept] = []
     private var targets: Set<AudioObjectID>
+    /// Processes dropped from the tap a moment ago. Their sound may still be
+    /// on its way through, so chunks count as theirs too until then.
+    private var leaving: (targets: Set<AudioObjectID>, until: Date)?
 
     struct Kept {
         let samples: [Float]
@@ -32,7 +35,11 @@ final class CallLead {
                 if let forward = self.forward {
                     forward.yield(chunk)
                 } else {
-                    self.kept.append(Kept(samples: chunk, targets: self.targets))
+                    var heard = self.targets
+                    if let leaving = self.leaving {
+                        if Date() < leaving.until { heard.formUnion(leaving.targets) } else { self.leaving = nil }
+                    }
+                    self.kept.append(Kept(samples: chunk, targets: heard))
                     Self.trim(&self.kept)
                 }
             }
@@ -68,6 +75,11 @@ final class CallLead {
     }
 
     func retarget(_ processes: [AudioObjectID]) {
+        let gone = targets.subtracting(processes)
+        if !gone.isEmpty {
+            let still = leaving.map { Date() < $0.until ? $0.targets : [] } ?? []
+            leaving = (gone.union(still), Date().addingTimeInterval(1))
+        }
         targets = Set(processes)
         tap.retarget(processes)
     }

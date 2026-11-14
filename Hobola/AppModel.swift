@@ -1532,8 +1532,6 @@ final class AppModel {
         callLead = nil
         let targets = callMonitor.tapTargets(for: call)
         lead?.keep(onlyFrom: targets.map(\.objectID))
-        // Left by a call whose microphone never started.
-        micLead = nil
         if let paused = pausedCall, paused.detectedAt == call.startedAt {
             // Resuming after a pause during the same call continues it.
             record = paused.record
@@ -1576,16 +1574,12 @@ final class AppModel {
         let device = callInputDevice()
         do {
             // What the in-person capture was in the middle of hearing goes
-            // first. Only for the start that takes over from it: a later
-            // retry would put those words at the wrong time.
-            let lead: (@MainActor @Sendable () async -> CallSession.MicLead?)? =
-                inPerson.map { inPerson in
-                    { [weak self] in
-                        await inPerson.value
-                        defer { self?.micLead = nil }
-                        return self?.micLead
-                    }
-                }
+            // first. It waits here if the microphone doesn't start, for the retry.
+            let lead: @MainActor @Sendable () async -> CallSession.MicLead? = { [weak self] in
+                await inPerson?.value
+                defer { self?.micLead = nil }
+                return self?.micLead
+            }
             try await session.startMic(device: device, lead: lead)
             startFailures = 0
             print("Call microphone: \(device?.name ?? "none")")
@@ -1612,6 +1606,8 @@ final class AppModel {
     private func stopCallCapture() async {
         guard let session = callSession else { return }
         callSession = nil
+        // Left by a call whose microphone never started.
+        micLead = nil
         // Still counts as recording while the last lines are saved, so
         // quitting waits for them.
         finishingCalls += 1
@@ -1762,6 +1758,8 @@ final class AppModel {
                 if !hidesPartials { partialText = text }
             case .utterance(let utterance):
                 partialText = nil
+                // A long stretch is cut into lines while the speech goes on.
+                if inPersonSpeechSince != nil { inPersonSpeechSince = utterance.end }
                 // Being said when Forget was chosen.
                 if wasForgotten(utterance) { continue }
                 do {

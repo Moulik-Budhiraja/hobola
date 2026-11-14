@@ -121,14 +121,28 @@ final class CallSession {
         let start: Date
     }
 
-    /// The audio to run through before the live microphone: the lead, then
-    /// silence up to when capture began, rounded up to whole chunks.
+    /// How long after the lead the live microphone may begin and still
+    /// carry straight on from it, with silence between.
+    static let joinWithin: TimeInterval = 5
+
+    /// Whether live audio that began at `captureStart` carries on from the lead.
+    nonisolated static func joins(_ lead: MicLead, captureStart: Date, rate: Double = AudioCapture.sampleRate) -> Bool {
+        let end = lead.start.addingTimeInterval(Double(lead.samples.count) / rate)
+        return captureStart.timeIntervalSince(end) <= joinWithin
+    }
+
+    /// The audio to run through before the live microphone: the lead, with
+    /// silence after it up to when capture began if it `joins`, and silence
+    /// in front to make whole chunks. It ends where the live audio begins,
+    /// or where the lead did.
     nonisolated static func head(_ lead: MicLead, captureStart: Date, chunkSize: Int, rate: Double = AudioCapture.sampleRate) -> [Float] {
-        let gap = Int(captureStart.timeIntervalSince(lead.start) * rate) - lead.samples.count
-        var head = lead.samples + [Float](repeating: 0, count: min(max(gap, 0), Int(rate) * 5))
+        var head = lead.samples
+        if joins(lead, captureStart: captureStart, rate: rate) {
+            let gap = Int(captureStart.timeIntervalSince(lead.start) * rate) - lead.samples.count
+            head += [Float](repeating: 0, count: max(gap, 0))
+        }
         let over = head.count % chunkSize
-        if over > 0 { head += [Float](repeating: 0, count: chunkSize - over) }
-        return head
+        return over > 0 ? [Float](repeating: 0, count: chunkSize - over) + head : head
     }
 
     /// Starts, or restarts, the microphone side on `device`. `lead` gives
@@ -142,18 +156,34 @@ final class CallSession {
         let transcriber = micTranscriber
         let writer = micWriter
         micTask = Task { [weak self] in
-            let lead = await lead?()
-            let head = lead.map { Self.head($0, captureStart: captureStart, chunkSize: Transcriber.chunkSize) } ?? []
-            let start = captureStart.addingTimeInterval(-Double(head.count) / AudioCapture.sampleRate)
-            await transcriber.reset(streamStartDate: start)
+            let rate = AudioCapture.sampleRate
+            var start = captureStart
             var samples = 0
             func take(_ chunk: [Float]) async {
-                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / AudioCapture.sampleRate))
+                writer?.append(chunk, at: start.addingTimeInterval(Double(samples) / rate))
                 samples += chunk.count
                 await self?.handleMic(await transcriber.process(chunk))
             }
-            for offset in stride(from: 0, to: head.count, by: Transcriber.chunkSize) {
-                await take(Array(head[offset..<offset + Transcriber.chunkSize]))
+            if let lead = await lead?() {
+                let head = Self.head(lead, captureStart: captureStart, chunkSize: Transcriber.chunkSize)
+                let joins = Self.joins(lead, captureStart: captureStart)
+                // The head ends where the live audio begins, or where the lead did.
+                let end = joins ? captureStart : lead.start.addingTimeInterval(Double(lead.samples.count) / rate)
+                start = end.addingTimeInterval(-Double(head.count) / rate)
+                await transcriber.reset(streamStartDate: start)
+                for offset in stride(from: 0, to: head.count, by: Transcriber.chunkSize) {
+                    await take(Array(head[offset..<offset + Transcriber.chunkSize]))
+                }
+                if !joins {
+                    // The microphone took a while to start: the lead is a
+                    // line of its own, at the time it was said.
+                    await self?.handleMic(await transcriber.flush())
+                    start = captureStart
+                    samples = 0
+                    await transcriber.reset(streamStartDate: start)
+                }
+            } else {
+                await transcriber.reset(streamStartDate: start)
             }
             for await chunk in stream { await take(chunk) }
             await self?.handleMic(await transcriber.flush())
