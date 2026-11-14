@@ -7,7 +7,9 @@ export default async function SpacePage({
   params: Promise<{ spaceId: string }>;
 }) {
   const { spaceId } = await params;
-  void api.notes.list.prefetch({ kind: "folder", spaceId, folderId: null });
+  // Waited for: if it's refused, it stays here rather than reaching the
+  // browser as a failed request. The page says Not found from the spaces.
+  await api.notes.list.prefetch({ kind: "folder", spaceId, folderId: null });
   return (
     <HydrateClient>
       <SpaceView spaceId={spaceId} folderId={null} />

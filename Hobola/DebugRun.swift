@@ -13,6 +13,15 @@
     /// and saved lines in `HOBOLA_DATA_DIR`, `HOBOLA_FEED=1` pretends someone
     /// talks every three seconds, for timing what live speech costs:
     /// `HOBOLA_DATA_DIR=<copy> HOBOLA_OFFLINE=1 HOBOLA_HANGS=1 HOBOLA_FEED=1 Hobola`.
+    ///
+    /// An offline run's status follows what would pause it, so pausing and
+    /// resuming there change what the menu bar and the sidebar say, without
+    /// saving the pause. `HOBOLA_PAUSED` starts it paused: `1` until resumed,
+    /// `30m`, `1h` or `tomorrow` for a while, `locked` or `asleep`.
+    /// `HOBOLA_CALL=Zoom` pretends a call on that app is being recorded, and
+    /// `HOBOLA_CALL_STOPPED=1` that the owner then stopped recording it.
+    /// In any debug run, `HOBOLA_BATTERY=15` pretends the Mac is on battery
+    /// at 15%, and `HOBOLA_BATTERY=15+` that it's plugged in.
     /// With `HOBOLA_OFFLINE=1` and a `HOBOLA_DATA_DIR`, speakers can be named,
     /// merged and discarded in the copy. `HOBOLA_MENUS=1` gives a
     /// `HOBOLA_ROUTE` window its menu bar, for trying menu shortcuts.

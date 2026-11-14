@@ -20,6 +20,8 @@ enum Theme {
     static let live = Color.accentColor
     static let fill = Color.primary.opacity(0.05)
     static let separator = Color.primary.opacity(0.08)
+    /// Behind the words a search found and the line it opened, as on the Mac.
+    static let highlight = Color.accentColor.opacity(0.18)
 
     /// One hue per numbered speaker, as (light, dark), the same seven as the
     /// Mac and the website. Orange is left out because amber means "needs
@@ -156,6 +158,23 @@ struct IconCircle: View {
             .foregroundStyle(.secondary)
             .frame(width: size, height: size)
             .background(Theme.fill, in: Circle())
+    }
+}
+
+/// Where a page would wait, once its load has failed and there's nothing
+/// saved to show.
+struct LoadFailed: View {
+    let retry: () async -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("Couldn't load")
+                .foregroundStyle(.secondary)
+            Button("Retry") { Task { await retry() } }
+                .foregroundStyle(Theme.live)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
     }
 }
 

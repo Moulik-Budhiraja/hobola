@@ -25,8 +25,8 @@ struct RecordControl: ControlWidget {
 }
 
 /// The recording on the lock screen and in the Dynamic Island: a blue dot
-/// while it's live, the time it's run, and Stop. After Stop it shows the
-/// upload until that's done.
+/// while it's live, the time it's run, Pause and Stop. After Stop it shows
+/// the upload until that's done.
 struct RecordingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivity.self) { context in
@@ -41,6 +41,7 @@ struct RecordingLiveActivity: Widget {
                 }
                 Spacer()
                 if context.state.stoppedAt == nil {
+                    PauseButton(state: context.state)
                     StopButton()
                 }
             }
@@ -64,8 +65,11 @@ struct RecordingLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     if context.state.stoppedAt == nil {
-                        StopButton()
-                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        HStack(spacing: 12) {
+                            PauseButton(state: context.state)
+                            StopButton()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
             } compactLeading: {
@@ -118,6 +122,22 @@ private struct Length: View {
         } else {
             Text(timerInterval: state.startedAt...Date.distantFuture, countsDown: false)
         }
+    }
+}
+
+/// Pause, or Resume once the person has paused it.
+private struct PauseButton: View {
+    let state: RecordingActivity.ContentState
+
+    var body: some View {
+        let paused = state.pausedByPerson == true
+        Button(intent: PauseRecordingIntent()) {
+            Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill")
+                .labelStyle(.iconOnly)
+                .font(.system(size: 14, weight: .semibold))
+        }
+        .buttonStyle(.bordered)
+        .tint(.primary)
     }
 }
 

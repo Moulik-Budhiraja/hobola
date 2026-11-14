@@ -46,6 +46,7 @@ struct HobolaPhoneApp: App {
         }
         RecordingControl.toggle = { [weak recorder] in await recorder?.toggle() }
         RecordingControl.stop = { [weak recorder] in recorder?.stop() }
+        RecordingControl.togglePause = { [weak recorder] in recorder?.togglePause() }
     }
 
     var body: some Scene {
@@ -73,6 +74,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 /// Pages Home can open.
 enum Route: Hashable {
     case note(String)
+    /// A note's transcript, at the line that started then.
+    case said(noteId: String, at: Date)
+    /// Search, with what's typed so far.
+    case search(String)
     case places
     case mine
     case space(String)
@@ -86,6 +91,8 @@ extension View {
         navigationDestination(for: Route.self) { route in
             switch route {
             case .note(let id): NoteScreen(id: id)
+            case .said(let id, let start): NoteScreen(id: id, focus: start)
+            case .search(let query): SearchView(query: query)
             case .places: PlacesView()
             case .mine: MyNotesView()
             case .space(let id): SpaceView(spaceId: id, folderId: nil)

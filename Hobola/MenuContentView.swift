@@ -50,6 +50,7 @@ struct MenuContentView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 2) {
+                if model.canStopRecordingCall { CallStopMenu(model: model) }
                 switch model.status {
                 case .needsMicrophoneAccess:
                     IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }
@@ -57,10 +58,12 @@ struct MenuContentView: View {
                     IconButton(symbol: "pause.fill", help: "Pause") {}
                         .disabled(true)
                 default:
-                    IconButton(
-                        symbol: model.isUserPaused ? "play.fill" : "pause.fill",
-                        help: model.isUserPaused ? "Resume" : "Pause"
-                    ) { model.togglePause() }
+                    // Resuming is one click. Pausing asks for how long.
+                    if model.isUserPaused {
+                        IconButton(symbol: "play.fill", help: "Resume") { model.resume() }
+                    } else {
+                        PauseMenu(model: model)
+                    }
                 }
                 ForgetMenu(model: model)
                 MicrophoneMenu(model: model, debugName: "mic") { isOpen in
@@ -121,11 +124,8 @@ struct MenuContentView: View {
         case .failed(let message):
             return (.secondary, "Couldn't start", message)
         case .paused:
-            let reason: String? =
-                if model.isUserPaused { nil } else if model.pauseReasons.contains(.screenLocked) {
-                    "Screen is locked"
-                } else { "Asleep" }
-            return (.secondary, "Paused", reason)
+            let paused = model.pausedStatus
+            return (.secondary, paused.title, paused.detail)
         case .onCall(let title):
             let since = model.detectedCall.map { "Since \(Format.time($0.startedAt))" }
             return (Theme.live, "Recording \(title) call", since)
@@ -261,7 +261,11 @@ func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -
     }
 
     menu.addItem(.separator())
-    menu.addItem(ClosureMenuItem("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) })
+    if model.isPlaying(line.segmentId, turnIndex: line.turnIndex) {
+        menu.addItem(ClosureMenuItem("Stop Clip") { model.stopClip() })
+    } else {
+        menu.addItem(ClosureMenuItem("Play Clip") { model.play(line.segmentId, turnIndex: line.turnIndex) })
+    }
     menu.addItem(
         ClosureMenuItem("Copy Line") {
             NSPasteboard.general.clearContents()

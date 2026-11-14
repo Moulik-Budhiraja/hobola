@@ -219,7 +219,7 @@ export type NoteListItem = {
   faces: { name: string; slot: number | null }[];
 };
 
-function whoWasThere(people: Person[]) {
+export function whoWasThere(people: Person[]) {
   const shown = people
     .filter((p) => p.handle.startsWith("S"))
     .sort((a, b) => Number(a.isOwner) - Number(b.isOwner));
@@ -285,11 +285,20 @@ export async function myNotes(userId: string) {
   return listNotes(eq(notes.ownerId, userId));
 }
 
-/** The newest of someone's own notes and the notes they can see in their spaces. */
-export async function recentNotes(userId: string, limit = 100) {
+/**
+ * Every note someone can see: their own, wherever they are, and those in
+ * their spaces outside the folders hidden from them. Home, the Mac's copies
+ * and search all show exactly these.
+ */
+export async function visibleNotes(userId: string): Promise<SQL> {
   const mine = eq(notes.ownerId, userId);
   const shared = await visibleIn(userId, await spaceIdsFor(userId));
-  return listNotes(shared ? or(mine, shared) : mine, limit);
+  return shared ? or(mine, shared)! : mine;
+}
+
+/** The newest of someone's own notes and the notes they can see in their spaces. */
+export async function recentNotes(userId: string, limit = 100) {
+  return listNotes(await visibleNotes(userId), limit);
 }
 
 async function listNotes(
@@ -338,7 +347,8 @@ export type Person = {
   linkedBy: "owner" | "claim" | null;
 };
 
-async function peopleOf(noteIds: string[]): Promise<Person[]> {
+/** The people in some notes: the notes with these IDs, or those a condition picks. */
+export async function peopleOf(noteIds: string[] | SQL): Promise<Person[]> {
   const rows = await db
     .select({
       noteId: notePeople.noteId,
@@ -352,7 +362,14 @@ async function peopleOf(noteIds: string[]): Promise<Person[]> {
     })
     .from(notePeople)
     .leftJoin(users, eq(users.id, notePeople.memberId))
-    .where(inArray(notePeople.noteId, noteIds));
+    .where(
+      Array.isArray(noteIds)
+        ? inArray(notePeople.noteId, noteIds)
+        : inArray(
+            notePeople.noteId,
+            db.select({ id: notes.id }).from(notes).where(noteIds),
+          ),
+    );
   const people = rows.map((r) => ({
     noteId: r.noteId,
     handle: r.handle,
@@ -364,15 +381,20 @@ async function peopleOf(noteIds: string[]): Promise<Person[]> {
     memberImage: r.memberImage,
     linkedBy: r.linkedBy ?? null,
   }));
-  return people.map(({ shortName, ...person }) => {
-    const shared = people.some(
-      (other) =>
-        other.handle !== person.handle &&
-        other.noteId === person.noteId &&
-        other.shortName.toLowerCase() === shortName.toLowerCase(),
-    );
-    return { ...person, name: shared ? person.fullName : shortName };
-  });
+  // How many people in each note go by each short name.
+  const sharing = new Map<string, number>();
+  const key = (p: { noteId: string; shortName: string }) =>
+    `${p.noteId}\n${p.shortName.toLowerCase()}`;
+  for (const person of people) {
+    sharing.set(key(person), (sharing.get(key(person)) ?? 0) + 1);
+  }
+  return people.map(({ shortName, ...person }) => ({
+    ...person,
+    name:
+      sharing.get(key({ noteId: person.noteId, shortName }))! > 1
+        ? person.fullName
+        : shortName,
+  }));
 }
 
 export async function canRead(userId: string | null, noteId: string) {
@@ -430,8 +452,6 @@ function noteVersion(
  * version changed.
  */
 export async function noteVersions(userId: string) {
-  const mine = eq(notes.ownerId, userId);
-  const shared = await visibleIn(userId, await spaceIdsFor(userId));
   const rows = await db
     .select({
       id: notes.id,
@@ -440,7 +460,7 @@ export async function noteVersions(userId: string) {
       folderId: notes.folderId,
     })
     .from(notes)
-    .where(shared ? or(mine, shared) : mine);
+    .where(await visibleNotes(userId));
   const people = rows.length > 0 ? await peopleOf(rows.map((r) => r.id)) : [];
   const byNote = new Map<string, Person[]>();
   for (const person of people) {

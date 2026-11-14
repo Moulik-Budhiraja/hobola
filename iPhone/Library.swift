@@ -24,6 +24,14 @@ struct Place: Hashable {
     var folderId: String?
 }
 
+/// Something a page waits for before it has anything to show.
+enum Load: Hashable {
+    case me
+    case list(NoteScope)
+    case note(String)
+    case devices
+}
+
 /// A Mac or iPhone signed in to this account.
 struct Device: Decodable, Identifiable, Hashable {
     let id: String
@@ -36,8 +44,10 @@ struct Device: Decodable, Identifiable, Hashable {
 
 /// Everything the website shows, read from the same procedures with the same
 /// access rules, and kept in memory so going back to a page shows it at once
-/// while it refreshes. Changes show straight away and are undone if the
-/// server refuses them.
+/// while it refreshes. The account, the lists and the notes opened are also
+/// kept on disk (see `Offline`), so they show at launch and without a
+/// network. Changes show straight away and are undone if the server refuses
+/// them.
 @MainActor
 @Observable
 final class Library {
@@ -47,6 +57,9 @@ final class Library {
     private(set) var links: [String: [ServerLink]] = [:]
     private(set) var myCount: Int?
     private(set) var devices: [Device]?
+    /// Loads that failed and haven't worked since. A page with nothing to
+    /// show offers Retry for one of these, where it would otherwise wait.
+    private(set) var failed: Set<Load> = []
     /// A short message at the bottom of the screen, such as "Link copied".
     private(set) var toast: String?
 
@@ -54,9 +67,25 @@ final class Library {
     /// Called with the account's beacon key when it's known, and nil after signing out.
     @ObservationIgnored var onBeaconKey: ((Data?) -> Void)?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// The copy on disk for the account signed in now.
+    @ObservationIgnored private var offline: Offline?
+    /// Lists shown since launch. Only these are refreshed, so the ones that
+    /// came from disk and haven't been looked at cost nothing.
+    @ObservationIgnored private var opened: Set<NoteScope> = []
 
     init(account: Account) {
         self.account = account
+        guard let store = store() else {
+            // Signed out while the app wasn't on screen to clear it.
+            Offline.removeAll()
+            return
+        }
+        if let saved = store.account() {
+            me = saved.me
+            myCount = saved.myCount
+        }
+        lists = store.lists()
+        store.trim()
     }
 
     var spaces: [ServerSpace] { me?.spaces ?? [] }
@@ -74,19 +103,66 @@ final class Library {
         }
     }
 
-    /// Runs a request, signing out when the token stopped working and
-    /// showing anything else that went wrong.
+    /// Why a request gave nothing back.
+    private enum Stopped: Error {
+        case signedOut
+        case cancelled
+        /// The server refused, with its status, or with nil it wasn't reached.
+        case failed(status: Int?, message: String)
+    }
+
+    /// Runs a request, signing out when the token stopped working.
+    private func attempt<T>(_ work: (NotesServer) async throws -> T) async -> Result<T, Stopped> {
+        guard let server = account.server else { return .failure(.signedOut) }
+        do {
+            let value = try await work(server)
+            // Signed out, or in as someone else, while it was on its way.
+            // What came back is the other account's and is kept nowhere.
+            guard account.server?.token == server.token else { return .failure(.cancelled) }
+            return .success(value)
+        } catch NotesServer.Failure.signedOut {
+            // Only the account that asked is signed out, not one signed in since.
+            if account.server?.token == server.token { account.signedOut() }
+            return .failure(.signedOut)
+        } catch is CancellationError {
+            return .failure(.cancelled)
+        } catch let error as URLError where error.code == .cancelled {
+            return .failure(.cancelled)
+        } catch NotesServer.Failure.server(let status, let message) {
+            return .failure(.failed(status: status, message: message))
+        } catch {
+            return .failure(.failed(status: nil, message: error.localizedDescription))
+        }
+    }
+
+    /// Reads something a page shows. A failure is remembered, and only said
+    /// out loud when the person asked for the load, by pulling down or Retry:
+    /// loads the app starts itself leave whatever is on screen alone.
+    private func read<T>(
+        _ load: Load, announce: Bool, _ work: (NotesServer) async throws -> T
+    ) async -> Result<T, Stopped> {
+        // Back to waiting, for a page with nothing else to show.
+        if announce, failed.contains(load) { failed.remove(load) }
+        let result = await attempt(work)
+        switch result {
+        case .success:
+            if failed.contains(load) { failed.remove(load) }
+        case .failure(.failed(_, let message)):
+            failed.insert(load)
+            if announce { show(message) }
+        case .failure:
+            break
+        }
+        return result
+    }
+
+    /// Runs a request and shows anything that went wrong.
     @discardableResult
     private func run<T>(_ work: (NotesServer) async throws -> T) async -> T? {
-        guard let server = account.server else { return nil }
-        do {
-            return try await work(server)
-        } catch NotesServer.Failure.signedOut {
-            account.signedOut()
-        } catch is CancellationError {
-        } catch let error as URLError where error.code == .cancelled {
-        } catch {
-            show(error.localizedDescription)
+        switch await attempt(work) {
+        case .success(let value): return value
+        case .failure(.failed(_, let message)): show(message)
+        case .failure: break
         }
         return nil
     }
@@ -100,21 +176,42 @@ final class Library {
         links = [:]
         myCount = nil
         devices = nil
+        failed = []
+        opened = []
+        offline = nil
+        Offline.removeAll()
+    }
+
+    /// The copy on disk for the account signed in now. Nil when signed out.
+    private func store() -> Offline? {
+        guard let token = account.server?.token else {
+            offline = nil
+            return nil
+        }
+        if offline?.token != token { offline = Offline(token: token) }
+        return offline
+    }
+
+    private func saveAccount() {
+        guard let me else { return }
+        store()?.save(Offline.SavedAccount(me: me, myCount: myCount))
     }
 
     // MARK: - Reading
 
     /// Catches up with the server: the account, and every list already
     /// shown, so notes synced while the app was away appear without a pull.
-    func refresh() async {
-        async let me: Void = loadMe()
-        async let lists: Void = reloadLists()
+    func refresh(announce: Bool = false) async {
+        async let me: Void = loadMe(announce: announce)
+        async let lists: Void = reloadLists(announce: announce)
         _ = await (me, lists)
     }
 
-    func loadMe() async {
-        guard let fresh: ServerMe = await run({ try await $0.get("/api/mac/me") }) else { return }
+    func loadMe(announce: Bool = false) async {
+        guard case .success(let fresh) = await read(.me, announce: announce, { try await $0.get("/api/mac/me", as: ServerMe.self) })
+        else { return }
         me = fresh
+        saveAccount()
         // Kept in the keychain, for when the app starts in the background.
         if let server = account.server {
             onBeaconKey?(await BeaconKey.refresh(from: server))
@@ -122,23 +219,66 @@ final class Library {
     }
 
     private func loadCount() async {
-        if let count: Int = await run({ try await $0.query("notes.count", JSON.null) }) { myCount = count }
-    }
-
-    func load(_ scope: NoteScope) async {
-        if let list: [SharedNoteSummary] = await run({ try await $0.query("notes.list", scope.input) }) {
-            lists[scope] = list
+        // Only a number beside My notes, so a failure isn't worth a message.
+        if case .success(let count) = await attempt({ try await $0.query("notes.count", JSON.null, as: Int.self) }) {
+            myCount = count
+            saveAccount()
         }
     }
 
-    func loadNote(_ id: String) async {
-        if let note: SharedNote = await run({ try await $0.get("/api/mac/notes/\(id)") }) { notes[id] = note }
+    func load(_ scope: NoteScope, announce: Bool = false) async {
+        opened.insert(scope)
+        let result = await read(.list(scope), announce: announce) {
+            try await $0.query("notes.list", scope.input, as: [SharedNoteSummary].self)
+        }
+        if case .success(let list) = result {
+            lists[scope] = list
+            store()?.save(list, for: scope)
+        }
     }
 
-    /// Lists already loaded, refreshed after something moved.
-    private func reloadLists() async {
-        for scope in lists.keys { await load(scope) }
+    /// Shows the copy of a note on disk, if there is one, until the server answers.
+    func restoreNote(_ id: String) {
+        guard notes[id] == nil, let saved = store()?.note(id) else { return }
+        notes[id] = saved
+    }
+
+    func loadNote(_ id: String, announce: Bool = false) async {
+        restoreNote(id)
+        let result = await read(.note(id), announce: announce) {
+            try await $0.get("/api/mac/notes/\(id)", as: SharedNote.self)
+        }
+        switch result {
+        case .success(let note):
+            notes[id] = note
+            store()?.save(note)
+        case .failure(.failed(let status, _)):
+            // Deleted, or the viewer can no longer see it, so the copy goes too.
+            if status == 403 || status == 404 {
+                notes[id] = nil
+                store()?.remove(noteId: id)
+            }
+        case .failure:
+            break
+        }
+    }
+
+    /// Lists shown since launch, refreshed after something moved.
+    private func reloadLists(announce: Bool = false) async {
+        for scope in opened { await load(scope, announce: announce) }
         await loadCount()
+    }
+
+    /// Notes and transcript lines that match what was typed. Nil when the
+    /// server couldn't be asked, or a newer search took this one's place.
+    func search(_ query: String) async -> SearchResults? {
+        let input = JSON.object(["query": .string(query)])
+        switch await attempt({ try await $0.query("notes.search", input, as: SearchResults.self) }) {
+        case .success(let results): return results
+        // A server from before there was search has no such procedure.
+        case .failure(.failed(status: 404, _)): return SearchResults()
+        case .failure: return nil
+        }
     }
 
     // MARK: - Notes
@@ -177,9 +317,14 @@ final class Library {
         await reloadLists()
     }
 
+    /// The note's share links, for its Share menu. Opening a note loads
+    /// them, so a failure isn't said out loud: offline, the note would
+    /// otherwise open with an error the person didn't ask for.
     func loadLinks(_ noteId: String) async {
         let input = JSON.object(["id": .string(noteId)])
-        if let fresh: [ServerLink] = await run({ try await $0.query("notes.links", input) }) { links[noteId] = fresh }
+        if case .success(let fresh) = await attempt({ try await $0.query("notes.links", input, as: [ServerLink].self) }) {
+            links[noteId] = fresh
+        }
     }
 
     /// Makes or reuses a share link and copies it.
@@ -284,8 +429,11 @@ final class Library {
 
     // MARK: - Devices
 
-    func loadDevices() async {
-        if let fresh: [Device] = await run({ try await $0.query("devices.list", JSON.null) }) { devices = fresh }
+    func loadDevices(announce: Bool = false) async {
+        let result = await read(.devices, announce: announce) {
+            try await $0.query("devices.list", JSON.null, as: [Device].self)
+        }
+        if case .success(let fresh) = result { devices = fresh }
     }
 
     func makeHome(_ deviceId: String) async {

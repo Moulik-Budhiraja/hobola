@@ -15,6 +15,18 @@ struct PlacesView: View {
             .buttonStyle(.plain)
 
             Spacer().frame(height: 16)
+            // The spaces come with the account. Until it's here, the page
+            // shouldn't look like there are none.
+            if library.me == nil {
+                if library.failed.contains(.me) {
+                    LoadFailed { await library.refresh(announce: true) }
+                        .padding(.top, 24)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                }
+            }
             ForEach(library.spaces) { space in
                 NavigationLink(value: Route.space(space.id)) {
                     PlaceRow(title: space.name, systemName: "person.2", count: total(space))
@@ -48,7 +60,7 @@ struct PlacesView: View {
                 Task { _ = await library.createSpace(named: value) }
             }
         }
-        .refreshable { await library.refresh() }
+        .refreshable { await library.refresh(announce: true) }
         .task { await library.refresh() }
     }
 
@@ -76,14 +88,23 @@ struct SpaceView: View {
     }
 
     var body: some View {
-        if let space = library.space(spaceId), folderId == nil || folder(in: space) != nil {
-            contents(space)
-        } else if library.me == nil {
-            ProgressView()
-        } else {
-            ContentUnavailableView(
-                folderId == nil ? "No such space" : "No such folder", systemImage: "questionmark.folder")
+        Group {
+            if let space = library.space(spaceId), folderId == nil || folder(in: space) != nil {
+                contents(space)
+            } else if library.me == nil {
+                if library.failed.contains(.me) {
+                    LoadFailed { await library.loadMe(announce: true) }
+                } else {
+                    ProgressView()
+                }
+            } else {
+                ContentUnavailableView(
+                    folderId == nil ? "No such space" : "No such folder", systemImage: "questionmark.folder")
+            }
         }
+        // While it loads or after it failed, the page is the app's grey too.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
     }
 
     private func folder(in space: ServerSpace) -> ServerFolder? {
@@ -143,6 +164,20 @@ struct SpaceView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
+                // On the menu it came from, so it points there and not at the page.
+                .confirmationDialog(
+                    folder == nil ? "Delete “\(space.name)” for everyone?" : "Delete “\(name)”?",
+                    isPresented: $confirmingDelete, titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) {
+                        dismiss()
+                        Task {
+                            if let folder { await library.deleteFolder(folder.id) } else { await library.deleteSpace(space.id) }
+                        }
+                    }
+                } message: {
+                    Text(folder == nil ? "Its notes go back to their owners' My notes." : "Its notes and folders move up a level.")
+                }
             }
         }
         .alert(prompt == .rename ? "Rename" : "New Folder", isPresented: Binding(
@@ -152,25 +187,12 @@ struct SpaceView: View {
             Button("Cancel", role: .cancel) {}
             Button(prompt == .rename ? "Rename" : "Create") { submit(space: space, folder: folder) }
         }
-        .confirmationDialog(
-            folder == nil ? "Delete “\(space.name)” for everyone?" : "Delete “\(name)”?",
-            isPresented: $confirmingDelete, titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                dismiss()
-                Task {
-                    if let folder { await library.deleteFolder(folder.id) } else { await library.deleteSpace(space.id) }
-                }
-            }
-        } message: {
-            Text(folder == nil ? "Its notes go back to their owners' My notes." : "Its notes and folders move up a level.")
-        }
         .sheet(isPresented: $editingAccess) {
             if let folder { FolderAccessView(space: space, folderId: folder.id) }
         }
         .refreshable {
-            await library.loadMe()
-            await library.load(scope)
+            await library.loadMe(announce: true)
+            await library.load(scope, announce: true)
         }
         .task { await library.load(scope) }
     }
@@ -206,6 +228,7 @@ struct MembersView: View {
 
     @Environment(Library.self) private var library
     @State private var members: ServerMembers?
+    @State private var failed = false
     @State private var inviting = false
 
     var body: some View {
@@ -260,6 +283,8 @@ struct MembersView: View {
                         }
                     }
                 }
+            } else if failed {
+                LoadFailed { await load() }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }
@@ -275,17 +300,27 @@ struct MembersView: View {
         }
         .sheet(isPresented: $inviting) {
             InviteSheet(spaceId: spaceId, joined: Set(members?.joined.map(\.email) ?? [])) {
-                Task { members = await library.members(of: spaceId) }
+                Task { await load() }
             }
         }
-        .refreshable { members = await library.members(of: spaceId) }
-        .task { members = await library.members(of: spaceId) }
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    /// Keeps the list already shown when a refresh fails.
+    private func load() async {
+        failed = false
+        if let fresh = await library.members(of: spaceId) {
+            members = fresh
+        } else if members == nil {
+            failed = true
+        }
     }
 
     private func change(_ work: @escaping () async -> Void) {
         Task {
             await work()
-            members = await library.members(of: spaceId)
+            await load()
         }
     }
 }

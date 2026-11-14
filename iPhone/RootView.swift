@@ -10,7 +10,7 @@ struct RootView: View {
     @Environment(Recordings.self) private var recordings
     @Environment(Recorder.self) private var recorder
     @Environment(\.scenePhase) private var scenePhase
-    @State private var path: [Route] = []
+    @State private var navigation = Navigation()
     @State private var sheet: Sheet?
 
     enum Sheet: Identifiable {
@@ -31,8 +31,24 @@ struct RootView: View {
             if !signedIn {
                 recorder.stop()
                 library.clear()
-                path = []
+                navigation.path = []
                 sheet = nil
+            }
+        }
+        // hobola://shared-note/<id> and hobola://record, from outside the app.
+        .onOpenURL { url in
+            guard account.isSignedIn else { return }
+            switch AppLink(url) {
+            case .note(let id):
+                sheet = nil
+                navigation.open(.note(id))
+            case .record:
+                Task {
+                    await recorder.start()
+                    if recorder.microphoneDenied { sheet = .recordings }
+                }
+            case nil:
+                break
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -54,7 +70,7 @@ struct RootView: View {
     }
 
     private var home: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $navigation.path) {
             HomeView()
                 .routes()
                 .toolbar {
@@ -65,6 +81,10 @@ struct RootView: View {
                         .accessibilityLabel("Spaces")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        NavigationLink(value: Route.search("")) {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Search")
                         Button {
                             sheet = .recordings
                         } label: {
@@ -83,8 +103,17 @@ struct RootView: View {
                     }
                 }
         }
-        .overlay(alignment: .bottom) {
-            FloatingRecorder { sheet = .recordings }
+        .environment(navigation)
+        .overlay {
+            // Stays put when the keyboard comes up, as in search, so it never
+            // floats over what was typed for. The full-height frame is what
+            // reaches under the keyboard; the button alone can't.
+            Color.clear
+                .allowsHitTesting(false)
+                .overlay(alignment: .bottom) {
+                    FloatingRecorder { sheet = .recordings }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -100,12 +129,13 @@ struct RootView: View {
     #if DEBUG
         /// `HOBOLA_SCREEN` opens a screen at launch, for checking screens in
         /// the simulator: "places", "account", "recordings", "record:<seconds>", "note:<id>",
-        /// "space:<id>", "folder:<space>:<folder>" or "members:<space>".
+        /// "space:<id>", "folder:<space>:<folder>", "members:<space>" or "search:<words>".
         private func openDebugScreen() {
             guard let screen = ProcessInfo.processInfo.environment["HOBOLA_SCREEN"] else { return }
             let parts = screen.split(separator: ":").map(String.init)
             switch parts.first {
-            case "places": path = [.places]
+            case "places": navigation.path = [.places]
+            case "search": navigation.path = [.search(parts.dropFirst().joined(separator: ":"))]
             case "account": sheet = .account
             case "recordings": sheet = .recordings
             case "record" where parts.count == 2:
@@ -116,11 +146,11 @@ struct RootView: View {
                     try? await Task.sleep(for: .seconds(Double(parts[1]) ?? 5))
                     recorder.stop()
                 }
-            case "note" where parts.count == 2: path = [.note(parts[1])]
-            case "space" where parts.count == 2: path = [.places, .space(parts[1])]
+            case "note" where parts.count == 2: navigation.path = [.note(parts[1])]
+            case "space" where parts.count == 2: navigation.path = [.places, .space(parts[1])]
             case "folder" where parts.count == 3:
-                path = [.places, .space(parts[1]), .folder(spaceId: parts[1], folderId: parts[2])]
-            case "members" where parts.count == 2: path = [.places, .space(parts[1]), .members(parts[1])]
+                navigation.path = [.places, .space(parts[1]), .folder(spaceId: parts[1], folderId: parts[2])]
+            case "members" where parts.count == 2: navigation.path = [.places, .space(parts[1]), .members(parts[1])]
             default: break
             }
         }

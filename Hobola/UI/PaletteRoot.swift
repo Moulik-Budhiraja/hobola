@@ -304,7 +304,7 @@ extension AppModel {
         switch status {
         case .listening, .hearingSpeech: ("Listening", true)
         case .onCall(let title): ("Recording \(title) call", true)
-        case .paused: ("Paused", false)
+        case .paused: (pausedStatus.title, false)
         case .loadingModels: ("Loading models", false)
         case .needsMicrophoneAccess: ("No microphone access", false)
         case .failed: ("Couldn't start", false)

@@ -9,6 +9,9 @@ struct RecordingActivity: ActivityAttributes {
         var startedAt: Date
         /// Why nothing is being kept right now, such as "Mac nearby". Nil while recording.
         var paused: String?
+        /// The person paused it, so the button beside Stop resumes. Optional
+        /// so an activity left by a build from before pausing still reads.
+        var pausedByPerson: Bool?
         /// When recording stopped. From then the activity shows the upload,
         /// and goes once everything is up.
         var stoppedAt: Date?
@@ -34,6 +37,18 @@ struct StopRecordingIntent: LiveActivityIntent {
     }
 }
 
+/// Pause on the Live Activity, which is Resume once it's paused. It runs in
+/// the app, which owns the recorder.
+struct PauseRecordingIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Pause or Resume Recording"
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        RecordingControl.togglePause?()
+        return .result()
+    }
+}
+
 /// The Record control, on the lock screen or in Control Center: starts
 /// recording, or stops it if it's on. As an audio recording intent it may
 /// turn the microphone on without opening the app.
@@ -52,4 +67,5 @@ struct ToggleRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
 enum RecordingControl {
     static var toggle: (() async -> Void)?
     static var stop: (() -> Void)?
+    static var togglePause: (() -> Void)?
 }
