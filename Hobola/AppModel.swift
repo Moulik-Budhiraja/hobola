@@ -173,6 +173,9 @@ final class AppModel {
     private var speakerPass: SpeakerPass?
     private var speakerPassTask: Task<Void, Never>?
     private var isSpeakerPassRunning = false
+    /// A speaker or language pass is rewriting lines now. Both save only
+    /// once a batch is done, so quitting meanwhile loses the batch.
+    var isPassRunning: Bool { isSpeakerPassRunning }
     /// End of the newest utterance the last pass over the open conversation saw.
     private var lastOpenPassThrough = Date.distantPast
     private var lastOpenPassAt = Date.distantPast
@@ -1549,21 +1552,24 @@ final class AppModel {
         }
 
         // Counted off the main thread: it goes through every line ever
-        // heard. The count is only used if no line changed while it ran,
-        // because a pruning recount treats a voice no line uses as unused,
-        // and a line given to a new voice meanwhile would lose it. Lines that
-        // keep changing, such as during a long iPhone import, are counted
-        // here on the main thread as before, after a few tries.
-        var stats: [UUID: SpeechStats]?
+        // heard. The count is only used if no line and no speaker changed
+        // while it ran: a pruning recount treats a voice no line uses as
+        // unused, and a line given to a new voice meanwhile, or a merge undone
+        // meanwhile, would make it look unused. Lines that keep changing, such
+        // as during a long iPhone import, are counted here on the main thread
+        // as before, after a few tries. The registry checks once more that
+        // the merges the count went by are still its own (see `recount`).
+        var counted: (stats: [UUID: SpeechStats], speakers: [UUID: SpeakerProfile])?
         for _ in 0..<3 {
-            let (counted, segments, speakers) = (segmentChanges, segments, speakers)
+            let (changes, segments, speakers) = (segmentChanges, segments, speakers)
             let result = await Task.detached(priority: .utility) { Self.speechStats(segments, speakers: speakers) }.value
-            if counted == segmentChanges {
-                stats = result
+            if changes == segmentChanges && speakers == self.speakers {
+                counted = (result, speakers)
                 break
             }
         }
-        await registry?.recount(stats ?? Self.speechStats(segments, speakers: speakers), prune: prune)
+        let used = counted ?? (Self.speechStats(segments, speakers: speakers), speakers)
+        await registry?.recount(used.stats, prune: prune, countedWith: used.speakers.mapValues(\.mergedInto))
         return changed
     }
 
