@@ -494,13 +494,19 @@ final class AppModel {
             await stopCallCapture()
             await reconcileCapture()
         }
-        let fm = FileManager.default
         for call in await callStore.calls where (call.endedAt ?? now) > cutoff {
-            let files = (try? fm.contentsOfDirectory(at: call.folderURL, includingPropertiesForKeys: [.creationDateKey])) ?? []
-            for file in files where file.pathExtension == "m4a" {
-                let created = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-                if created <= now { try? fm.removeItem(at: file) }
-            }
+            Self.removeWholeTracks(of: call, madeBy: now)
+        }
+    }
+
+    /// Deletes a call's recordings of each side whole, made by `date`. The
+    /// lines keep their own audio.
+    private nonisolated static func removeWholeTracks(of call: CallRecord, madeBy date: Date = .distantFuture) {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: call.folderURL, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        for file in files where file.pathExtension == "m4a" {
+            let created = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            if created <= date { try? fm.removeItem(at: file) }
         }
     }
 
@@ -731,8 +737,15 @@ final class AppModel {
             // A note being written now read these lines.
             await noteWriter.forgot()
             // A call that has ended and has no lines left loses its recordings.
+            // One with lines left in another note loses the two recordings of
+            // the whole call, which hold this note's part too, and keeps the
+            // other note's line clips.
             for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
-                if !segments.contains(where: { $0.callId == call.id }) { try? await callStore.remove(call) }
+                if segments.contains(where: { $0.callId == call.id }) {
+                    Self.removeWholeTracks(of: call)
+                } else {
+                    try? await callStore.remove(call)
+                }
             }
             do {
                 try await segmenter.topics.remove(id)
