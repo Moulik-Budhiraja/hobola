@@ -394,6 +394,10 @@ final class Sharing {
     /// The newest move asked for each note, and the move of it being sent.
     @ObservationIgnored private var latestMove: [Int: Int] = [:]
     @ObservationIgnored private var moving: [Int: Task<Void, Never>] = [:]
+    /// Where each note being moved was last confirmed by the server: what a
+    /// failed move puts back. A skipped move never reached the server, so the
+    /// place it showed can't be put back.
+    @ObservationIgnored private var confirmed: [Int: (entry: Published?, copy: SharedNote?)] = [:]
 
     /// Moves a note to a space or folder, or back to only My notes with a nil space.
     /// Shows the move at once and puts it back if the server refuses it.
@@ -408,6 +412,8 @@ final class Sharing {
         latestMove[thread.id] = number
         let previous = published[thread.id]
         let previousCopy = previous.flatMap { copies[$0.id] }
+        // With no move of this note in flight, what shows now is what the server has.
+        if moving[thread.id] == nil { confirmed[thread.id] = (previous, previousCopy) }
         if var entry = previous {
             entry.spaceId = spaceId
             entry.folderId = spaceId == nil ? nil : folderId
@@ -429,21 +435,26 @@ final class Sharing {
                 }
                 // Replaced by a newer move while it was built, which goes next.
                 guard isLatest() else { return }
-                try await self.send(built.payload, threadId: thread.id, server: server)
+                let sent = try await self.send(built.payload, threadId: thread.id, server: server)
+                self.confirmed[thread.id] = (sent, self.copies[sent.id]?.moved(to: sent.spaceId, folderId: sent.folderId, in: sent.spaceId.flatMap(self.space)))
                 self.lastError = nil
                 await self.refreshCopies()
             } catch is CancellationError {
                 // The note was forgotten while it moved, and is already taken down.
             } catch {
                 guard isLatest() else { return }
-                self.published[thread.id] = previous
-                if let previous { self.copies[previous.id] = previousCopy }
+                let back = self.confirmed[thread.id] ?? (previous, previousCopy)
+                self.published[thread.id] = back.entry
+                if let entry = back.entry { self.copies[entry.id] = back.copy }
                 self.lastError = error.localizedDescription
             }
         }
         moving[thread.id] = task
         await task.value
-        if moving[thread.id] == task { moving[thread.id] = nil }
+        if moving[thread.id] == task {
+            moving[thread.id] = nil
+            confirmed[thread.id] = nil
+        }
     }
 
     /// Makes a folder at the top of a space and moves the note into it.
