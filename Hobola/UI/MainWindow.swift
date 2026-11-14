@@ -292,6 +292,16 @@ final class Navigation {
         ahead = []
     }
 
+    /// Leaves a page that's gone, such as a deleted note, wherever it is in
+    /// Back and Forward, so neither returns to it.
+    func leave(_ route: Route) {
+        if current == route { focus = nil }
+        var kept: [Route] = []
+        for entry in path where entry != route && entry != kept.last { kept.append(entry) }
+        path = kept.isEmpty ? [route.parent] : kept
+        ahead.removeAll { $0 == route }
+    }
+
     func back() {
         focus = nil
         let left = current

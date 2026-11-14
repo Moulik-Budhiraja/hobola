@@ -18,13 +18,6 @@ extension Navigation {
         if case .settings(let section) = route { openSettings(section) } else { push(route) }
         ahead = rest
     }
-
-    /// Leaves a page that's gone, such as a deleted note, which Forward
-    /// shouldn't return to.
-    func leave(_ route: Route) {
-        if current == route { back() }
-        ahead.removeAll { $0 == route }
-    }
 }
 
 /// Moves between the main window's pages: ⌘[ and ⌘], Escape on a note, a

@@ -87,4 +87,20 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(navigation.current, .note(1))
         XCTAssertFalse(navigation.canGoForward)
     }
+
+    func testLeavingADeletedNoteTakesItOutOfBackEverywhere() {
+        let navigation = Navigation()
+        navigation.push(.note(1))
+        navigation.push(.note(2))
+        navigation.push(.note(1))
+        navigation.leave(.note(1))
+        XCTAssertEqual(navigation.path, [.home, .note(2)])
+        navigation.goBack()
+        XCTAssertEqual(navigation.current, .home)
+
+        // Opened alone from the sidebar.
+        navigation.select(.note(3))
+        navigation.leave(.note(3))
+        XCTAssertEqual(navigation.path, [.home])
+    }
 }
