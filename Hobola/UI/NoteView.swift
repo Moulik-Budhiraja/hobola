@@ -10,6 +10,7 @@ struct NoteView: View {
 
     var body: some View {
         let part = thread.parts.last
+        let names = model.names(for: thread)
         HStack(spacing: 0) {
             Page(showsBack: true, backTitle: navigation.backTitle(library, model), centered: true) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -29,7 +30,7 @@ struct NoteView: View {
                 if let note = part?.note {
                     NoteMarkdown(markdown: Self.withoutLeadLink(note.body)) { text in
                         // [[T42]] → a link to that note.
-                        model.resolvingHandles(text) { id, title in
+                        model.resolvingHandles(text, names: names) { id, title in
                             "[\(title)](hobola://note/\(library.threadIdByTopic[id] ?? id))"
                         }
                     }
@@ -420,6 +421,7 @@ struct TranscriptPane: View {
         let earlier = thread.conversations.filter { $0.start < lastDay }
         let recent = thread.conversations.filter { $0.start >= lastDay }
         let focus = navigation.focus
+        let names = model.names(for: thread)
 
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -441,10 +443,10 @@ struct TranscriptPane: View {
                 // only the lines on screen are built.
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(earlier) { conversation in
-                        collapsedRow(conversation)
+                        collapsedRow(conversation, names: names)
                             .padding(.horizontal, 16)
                         if expanded.contains(conversation.id) {
-                            ConversationRows(model: model, conversation: conversation, focus: focus)
+                            ConversationRows(model: model, conversation: conversation, names: names, focus: focus)
                             Color.clear.frame(height: 16)
                         }
                     }
@@ -463,7 +465,7 @@ struct TranscriptPane: View {
                             GapDivider(seconds: conversation.start.timeIntervalSince(recent[index - 1].end))
                         }
                         ConversationRows(
-                            model: model, conversation: conversation, focus: focus,
+                            model: model, conversation: conversation, names: names, focus: focus,
                             partialText: conversation.isLive ? model.partialText : nil)
                     }
                     Color.clear.frame(height: 24).id(Self.end)
@@ -499,9 +501,9 @@ struct TranscriptPane: View {
         .overlay(alignment: .leading) { Theme.separator.frame(width: 1) }
     }
 
-    private func collapsedRow(_ conversation: Library.Conversation) -> some View {
+    private func collapsedRow(_ conversation: Library.Conversation, names: Names) -> some View {
         let isOpen = expanded.contains(conversation.id)
-        let names = Set(conversation.lines.compactMap { $0.speaker }.filter { !$0.isMe }.map(\.displayName)).sorted()
+        let names = Set(conversation.lines.compactMap { $0.speaker }.filter { !$0.isMe }.map(names.name)).sorted()
         return Button {
             if isOpen { expanded.remove(conversation.id) } else { expanded.insert(conversation.id) }
         } label: {
@@ -550,6 +552,7 @@ private struct GapDivider: View {
 private struct ConversationRows: View {
     let model: AppModel
     let conversation: Library.Conversation
+    let names: Names
     var focus: Navigation.LineFocus?
     var partialText: String?
 
@@ -573,7 +576,7 @@ private struct ConversationRows: View {
                 }
             }
             ForEach(Self.groups(conversation), id: \.first!.id) { group in
-                UtteranceView(model: model, lines: group, focus: focus)
+                UtteranceView(model: model, lines: group, names: names, focus: focus)
             }
             if let partialText, !partialText.isEmpty {
                 Text(partialText)
@@ -608,13 +611,14 @@ private struct ConversationRows: View {
 struct UtteranceView: View {
     let model: AppModel
     let lines: [Library.Line]
+    let names: Names
     /// The line a search result opened, which is marked.
     var focus: Navigation.LineFocus?
 
     var body: some View {
         let speaker = lines[0].speaker
         VStack(alignment: .leading, spacing: 2) {
-            Text(speaker?.shortName ?? "Unknown")
+            Text(names.shortName(speaker))
                 .font(Theme.subheadlineBold)
                 .foregroundStyle(Theme.nameColor(for: speaker))
             ForEach(lines) { line in
