@@ -305,7 +305,7 @@ struct MainView: View {
                 .background(Theme.windowBackground)
         }
         // Always there and hidden until ⌘K, so the first open draws nothing new.
-        .overlay { PaletteOverlay(model: model, library: library, sidebarWidth: 240) }
+        .overlay { PaletteOverlay(model: model, library: library) }
         .ignoresSafeArea()
         .environment(navigation)
         .environment(model)
