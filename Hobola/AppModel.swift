@@ -87,6 +87,8 @@ final class AppModel {
     /// Set while in-person capture stops for a call, so its unfinished
     /// speech goes to the call instead of being cut in two.
     private var handsMicToCall = false
+    /// Since when someone has been speaking in person, if they are now.
+    private var inPersonSpeechSince: Date?
     /// The call going on now, recorded or not.
     private(set) var detectedCall: CallDetection.Call?
     /// Calls that have finished, whose conversation pass can run straight away.
@@ -1462,6 +1464,7 @@ final class AppModel {
         captureTask = nil
         captureDeviceUID = nil
         partialText = nil
+        inPersonSpeechSince = nil
     }
 
     // MARK: - Calls
@@ -1537,10 +1540,15 @@ final class AppModel {
             record.parts = (record.parts ?? 1) + 1
             record.title = title
         } else {
-            // The call began when the audio kept from before it did.
+            // The call began when the audio kept from before it did: the
+            // other side's, or what the microphone is handing over, which is
+            // the utterance being said or its last second. The speech was
+            // noticed a little after it began.
+            let now = Date()
+            let handedOver = inPerson == nil ? 0 : inPersonSpeechSince.map { now.timeIntervalSince($0) + 1.5 } ?? 1
             record = CallRecord.new(
                 title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current(),
-                at: Date().addingTimeInterval(-(lead?.keptSeconds ?? 0)))
+                at: now.addingTimeInterval(-max(lead?.keptSeconds ?? 0, handedOver)))
         }
         pausedCall = nil
         let callId = record.id
@@ -1744,8 +1752,10 @@ final class AppModel {
             switch event {
             case .speechStarted:
                 if status == .listening { status = .hearingSpeech }
+                inPersonSpeechSince = Date()
             case .speechEnded:
                 if status == .hearingSpeech { status = .listening }
+                inPersonSpeechSince = nil
                 partialText = nil
                 hidesPartials = false
             case .partial(let text):
