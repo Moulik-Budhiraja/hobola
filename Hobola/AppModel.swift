@@ -79,6 +79,10 @@ final class AppModel {
     private let callStore = CallStore()
     /// The call being recorded. In-person capture is off meanwhile.
     private var callSession: CallSession?
+    /// What the Mac has played lately, so it can be taken out of what the
+    /// microphone hears in person.
+    private let macSound = MacSound()
+    private var macSoundTap: ProcessTapCapture?
     /// The call going on now, recorded or not.
     private(set) var detectedCall: CallDetection.Call?
     /// Calls that have finished, whose conversation pass can run straight away.
@@ -539,6 +543,7 @@ final class AppModel {
             }
             self.registry = registry
             transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
+            await transcriber?.setCleaner { [macSound] samples, date in macSound.cancel(samples, at: date) }
             callMicTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, speakerMode: .owner)
             callRemoteTranscriber = await Transcriber(
                 vad: vad, asr: asr, speakers: registry, emitsPartials: false, speakerMode: .othersThanOwner)
@@ -1388,6 +1393,35 @@ final class AppModel {
                 status = .paused
             }
         }
+        updateMacSound()
+    }
+
+    /// Listens to what the Mac plays while the microphone is listening in
+    /// person and can hear it, so a video isn't written down as someone
+    /// talking. Not during a call, which has its own track for the other
+    /// side, and not with headphones, which the microphone can't hear.
+    private func updateMacSound() {
+        let playing = captureTask != nil && callSession == nil ? callMonitor.playing.map(\.objectID) : []
+        guard !playing.isEmpty, OutputRoute.current().canEcho else {
+            macSoundTap?.stop()
+            macSoundTap = nil
+            return
+        }
+        if let macSoundTap {
+            macSoundTap.retarget(playing)
+            return
+        }
+        let tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
+        let start = Date()
+        let stream = tap.start(processes: playing, clockStart: start)
+        macSoundTap = tap
+        Task.detached { [macSound] in
+            var count = 0
+            for await chunk in stream {
+                macSound.append(chunk, at: start.addingTimeInterval(Double(count) / AudioCapture.sampleRate))
+                count += chunk.count
+            }
+        }
     }
 
     private func startCapture() {
@@ -1484,6 +1518,7 @@ final class AppModel {
     /// Keeps the tap on the call apps' processes as they come and go, such as
     /// a browser starting a new audio process.
     private func retargetCall() {
+        updateMacSound()
         guard let callSession, let call = callMonitor.call else { return }
         callSession.retarget(processes: callMonitor.tapTargets(for: call).map(\.objectID))
     }

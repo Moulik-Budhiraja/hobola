@@ -107,6 +107,11 @@ final class CallMonitor {
         CallDetection.tapTargets(processes, apps: call.activeApps, excludingPID: ownPID)
     }
 
+    /// Every other process playing sound now.
+    var playing: [AudioProcess] {
+        processes.filter { $0.isRunningOutput && $0.pid != ownPID }
+    }
+
     /// What to call the call in notes: `Zoom`, or `Google Meet` for a
     /// browser on a Meet.
     func label(for call: CallDetection.Call) -> String {
