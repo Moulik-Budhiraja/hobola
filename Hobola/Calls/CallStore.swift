@@ -145,7 +145,18 @@ final class CallTrackWriter {
         return gap > Int(rate / 2) ? gap : 0
     }
 
+    /// How many samples of a chunk that began at `chunkStart` came before
+    /// the track did. They are left out, so the track stays in line with the other.
+    static func early(chunkStart: Date, trackStart: Date, rate: Double = AudioCapture.sampleRate) -> Int {
+        max(Int((trackStart.timeIntervalSince(chunkStart) * rate).rounded()), 0)
+    }
+
     func append(_ samples: [Float], at date: Date) {
+        let early = Self.early(chunkStart: date, trackStart: start)
+        if early > 0 {
+            write(Array(samples.dropFirst(early)))
+            return
+        }
         let silence = Self.padding(written: written, chunkStart: date, trackStart: start)
         if silence > 0 { write([Float](repeating: 0, count: silence)) }
         write(samples)

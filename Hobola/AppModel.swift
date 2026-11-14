@@ -79,6 +79,14 @@ final class AppModel {
     private let callStore = CallStore()
     /// The call being recorded. In-person capture is off meanwhile.
     private var callSession: CallSession?
+    /// Listens to apps that may be about to be on a call, so the call's
+    /// first seconds are kept.
+    private var callLead: CallLead?
+    /// What the microphone was in the middle of hearing when a call took it over.
+    private var micLead: CallSession.MicLead?
+    /// Set while in-person capture stops for a call, so its unfinished
+    /// speech goes to the call instead of being cut in two.
+    private var handsMicToCall = false
     /// The call going on now, recorded or not.
     private(set) var detectedCall: CallDetection.Call?
     /// Calls that have finished, whose conversation pass can run straight away.
@@ -1370,10 +1378,12 @@ final class AppModel {
             if captureTask != nil && (!shouldRun || onCall || restart) {
                 if onCall, callSession == nil {
                     capture.stop()
-                    await startCallCapture()
+                    handsMicToCall = callMicTranscriber != nil && callRemoteTranscriber != nil
+                    await startCallCapture(after: captureTask)
                     startedCall = true
                 }
                 await stopCapture()
+                handsMicToCall = false
             }
             if onCall {
                 if let callSession {
@@ -1388,6 +1398,7 @@ final class AppModel {
                 status = .paused
             }
         }
+        updateCallLead()
     }
 
     private func startCapture() {
@@ -1435,7 +1446,11 @@ final class AppModel {
                 let events = await transcriber.process(chunk)
                 await self?.handle(events)
             }
-            await self?.handle(await transcriber.flush())
+            if let self, self.handsMicToCall {
+                self.micLead = await transcriber.takeUnfinished().map { .init(samples: $0.samples, start: $0.start) }
+            } else {
+                await self?.handle(await transcriber.flush())
+            }
         }
     }
 
@@ -1484,22 +1499,45 @@ final class AppModel {
     /// Keeps the tap on the call apps' processes as they come and go, such as
     /// a browser starting a new audio process.
     private func retargetCall() {
+        updateCallLead()
         guard let callSession, let call = callMonitor.call else { return }
         callSession.retarget(processes: callMonitor.tapTargets(for: call).map(\.objectID))
     }
 
-    private func startCallCapture() async {
+    /// Listens ahead of a call while an app looks about to be on one, and
+    /// stops when none does. Nothing it hears is kept unless the call starts.
+    private func updateCallLead() {
+        let targets = callMonitor.leadTargets.map(\.objectID)
+        guard recordCalls, pauseReasons.isEmpty, callSession == nil, callRemoteTranscriber != nil, !targets.isEmpty else {
+            callLead?.stop()
+            callLead = nil
+            return
+        }
+        if let callLead {
+            callLead.retarget(targets)
+        } else {
+            callLead = CallLead(processes: targets)
+        }
+    }
+
+    /// `inPerson` is the in-person capture that is stopping for this call.
+    private func startCallCapture(after inPerson: Task<Void, Never>? = nil) async {
         guard let call = detectedCall, let callMicTranscriber, let callRemoteTranscriber else { return }
         let title = callMonitor.label(for: call)
         var record: CallRecord
+        let lead = callLead
+        callLead = nil
+        let targets = callMonitor.tapTargets(for: call)
         if let paused = pausedCall, paused.detectedAt == call.startedAt {
             // Resuming after a pause during the same call continues it.
             record = paused.record
             record.parts = (record.parts ?? 1) + 1
             record.title = title
         } else {
+            // The call began when the audio kept from before it did.
             record = CallRecord.new(
-                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current())
+                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current(),
+                at: Date().addingTimeInterval(-(lead?.keptSeconds ?? 0)))
         }
         pausedCall = nil
         let callId = record.id
@@ -1512,21 +1550,26 @@ final class AppModel {
         }
         callSession = session
         status = .onCall(title)
+        // Both sides start before anything is awaited, so nothing more is missed.
+        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
+        session.startRemote(processes: targets.map(\.objectID), lead: lead)
+        await startCallMic(session, after: inPerson)
         do {
             try await callStore.save(record)
         } catch {
             print("Couldn't save the call: \(error)")
         }
-        let targets = callMonitor.tapTargets(for: call)
-        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
-        session.startRemote(processes: targets.map(\.objectID))
-        await startCallMic(session)
     }
 
-    private func startCallMic(_ session: CallSession) async {
+    private func startCallMic(_ session: CallSession, after inPerson: Task<Void, Never>? = nil) async {
         let device = callInputDevice()
         do {
-            try await session.startMic(device: device)
+            try await session.startMic(device: device) { [weak self] in
+                // What the in-person capture was in the middle of hearing.
+                await inPerson?.value
+                defer { self?.micLead = nil }
+                return self?.micLead
+            }
             startFailures = 0
             print("Call microphone: \(device?.name ?? "none")")
         } catch {
