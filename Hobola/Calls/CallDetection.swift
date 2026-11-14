@@ -128,6 +128,18 @@ struct CallDetection {
         return lastActive?.addingTimeInterval(Self.endGrace)
     }
 
+    /// Processes to listen to before any call has started, so its first
+    /// seconds aren't missed: those of every call app holding the microphone,
+    /// confirmed or not, and of FaceTime and Phone while they play anything,
+    /// which is them ringing.
+    static func leadTargets(_ processes: [AudioProcess], excludingPID: Int32) -> [AudioProcess] {
+        var apps = Set(appsOnCall(processes, excludingPID: excludingPID))
+        for process in processes where process.isRunningOutput && process.pid != excludingPID {
+            if let app = process.callApp, app.kind == .system { apps.insert(app) }
+        }
+        return tapTargets(processes, apps: Array(apps), excludingPID: excludingPID)
+    }
+
     /// Process objects to capture the other side of the call from: every
     /// process belonging to an app on the call.
     static func tapTargets(_ processes: [AudioProcess], apps: [CallApp], excludingPID: Int32) -> [AudioProcess] {
