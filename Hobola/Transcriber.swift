@@ -74,6 +74,24 @@ actor Transcriber {
     private var processed = 0
     private var speechStart: Int?
     private var lastPartialAt = 0
+    /// Takes the Mac's own sound out of a stretch heard from a date, when
+    /// the Mac was playing then. Set for the microphone that listens in person.
+    private var cleaner: (@Sendable ([Float], Date) -> EchoCanceller.Result?)?
+
+    func setCleaner(_ cleaner: (@Sendable ([Float], Date) -> EchoCanceller.Result?)?) {
+        self.cleaner = cleaner
+    }
+
+    /// The stretch to transcribe: as heard, or with the Mac's sound taken
+    /// out. Nil when the Mac's sound was all there was.
+    private func cleaned(_ samples: [Float], at date: Date) -> [Float]? {
+        guard let result = cleaner?(samples, date) else { return samples }
+        if result.isOnlyTheMac {
+            print(String(format: "Left out %.1f s that was the Mac's own sound (%.0f%% of it)", Double(samples.count) / Double(Self.sampleRate), result.removed * 100))
+            return nil
+        }
+        return result.removed >= EchoCanceller.worthUsing ? result.residual : samples
+    }
     /// Where the last finished utterance ended.
     private var lastFinished = 0
 
@@ -136,7 +154,9 @@ actor Transcriber {
                 lastPartialAt = processed
             } else if emitsPartials, processed - lastPartialAt >= Self.partialIntervalSamples {
                 lastPartialAt = processed
-                if let text = await transcribe(slice(start, processed))?.text, !text.isEmpty {
+                if let heard = cleaned(slice(start, processed), at: date(at: start)),
+                    let text = await transcribe(heard)?.text, !text.isEmpty
+                {
                     events.append(.partial(text))
                 }
             }
@@ -168,12 +188,14 @@ actor Transcriber {
     private func finish(from start: Int, to end: Int) async -> [TranscriberEvent] {
         lastFinished = max(lastFinished, end)
         guard end - start >= Self.minUtteranceSamples else { return [] }
-        let samples = slice(start, end)
+        let startDate = date(at: start)
+        // A line that was only the Mac playing something is dropped here,
+        // before it is transcribed or given a speaker.
+        guard let samples = cleaned(slice(start, end), at: startDate) else { return [] }
         guard let result = await transcribe(samples) else { return [] }
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
 
-        let startDate = date(at: start)
         return [
             .utterance(
                 Utterance(

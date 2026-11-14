@@ -107,6 +107,11 @@ final class CallMonitor {
         CallDetection.tapTargets(processes, apps: call.activeApps, excludingPID: ownPID)
     }
 
+    /// Every other process playing sound now.
+    var playing: [AudioProcess] {
+        processes.filter { $0.isRunningOutput && $0.pid != ownPID }
+    }
+
     /// Processes to listen to ahead of a call (`CallDetection.leadTargets`).
     var leadTargets: [AudioProcess] {
         CallDetection.leadTargets(processes, excludingPID: ownPID)

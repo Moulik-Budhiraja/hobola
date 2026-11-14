@@ -79,6 +79,10 @@ final class AppModel {
     private let callStore = CallStore()
     /// The call being recorded. In-person capture is off meanwhile.
     private var callSession: CallSession?
+    /// What the Mac has played lately, so it can be taken out of what the
+    /// microphone hears in person.
+    private let macSound = MacSound()
+    private var macSoundTap: ProcessTapCapture?
     /// Listens to apps that may be about to be on a call, so the call's
     /// first seconds are kept.
     private var callLead: CallLead?
@@ -552,6 +556,7 @@ final class AppModel {
             }
             self.registry = registry
             transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
+            await transcriber?.setCleaner { [macSound] samples, date in macSound.cancel(samples, at: date) }
             callMicTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, speakerMode: .owner)
             callRemoteTranscriber = await Transcriber(
                 vad: vad, asr: asr, speakers: registry, emitsPartials: false, speakerMode: .othersThanOwner)
@@ -1248,9 +1253,55 @@ final class AppModel {
         Task { await reconcileCapture() }
     }
 
+    /// The output being watched for headphones plugging into it, and how to stop.
+    @ObservationIgnored private var watchedOutput: (device: AudioDeviceID, block: AudioObjectPropertyListenerBlock)?
+
+    private static var outputSourceAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource, mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// Built-in output is one device whether it plays through the speakers
+    /// or a headphone jack, so its source is watched as well as which
+    /// device is the default.
+    private func watchOutputSource() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+        guard device != watchedOutput?.device else { return }
+        var source = Self.outputSourceAddress
+        if let watchedOutput {
+            AudioObjectRemovePropertyListenerBlock(watchedOutput.device, &source, .main, watchedOutput.block)
+        }
+        watchedOutput = nil
+        guard device != kAudioObjectUnknown else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateMacSound() }
+        }
+        if AudioObjectAddPropertyListenerBlock(device, &source, .main, block) == noErr {
+            watchedOutput = (device, block)
+        }
+    }
+
     /// Refreshes the microphone list when one connects or disconnects, or
     /// the system default changes.
     private func observeInputDevices() {
+        // Sound moving between headphones and speakers changes whether the
+        // microphone can hear what the Mac plays.
+        var output = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &output, .main) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.watchOutputSource()
+                self?.updateMacSound()
+            }
+        }
+        watchOutputSource()
         for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
             var address = AudioObjectPropertyAddress(
                 mSelector: selector,
@@ -1403,7 +1454,36 @@ final class AppModel {
                 status = .paused
             }
         }
+        updateMacSound()
         updateCallLead()
+    }
+
+    /// Listens to what the Mac plays while the microphone is listening in
+    /// person and can hear it, so a video isn't written down as someone
+    /// talking. Not during a call, which has its own track for the other
+    /// side, and not with headphones, which the microphone can't hear.
+    private func updateMacSound() {
+        let playing = captureTask != nil && callSession == nil ? callMonitor.playing.map(\.objectID) : []
+        guard !playing.isEmpty, OutputRoute.current().canEcho else {
+            macSoundTap?.stop()
+            macSoundTap = nil
+            return
+        }
+        if let macSoundTap {
+            macSoundTap.retarget(playing)
+            return
+        }
+        let tap = ProcessTapCapture(chunkSize: Transcriber.chunkSize)
+        let start = Date()
+        let stream = tap.start(processes: playing, clockStart: start)
+        macSoundTap = tap
+        Task.detached { [macSound] in
+            var count = 0
+            for await chunk in stream {
+                macSound.append(chunk, at: start.addingTimeInterval(Double(count) / AudioCapture.sampleRate))
+                count += chunk.count
+            }
+        }
     }
 
     private func startCapture() {
@@ -1511,6 +1591,7 @@ final class AppModel {
     /// Keeps the tap on the call apps' processes as they come and go, such as
     /// a browser starting a new audio process.
     private func retargetCall() {
+        updateMacSound()
         updateCallLead()
         guard let callSession, let call = callMonitor.call else { return }
         callSession.retarget(processes: callMonitor.tapTargets(for: call).map(\.objectID))
