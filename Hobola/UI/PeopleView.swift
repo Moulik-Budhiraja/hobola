@@ -289,12 +289,6 @@ struct PersonView: View {
             }
             .padding(.top, 12)
 
-            if BriefCard.hasContent(model, speaker) {
-                BriefCard(model: model, speaker: speaker)
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .padding(.top, 24)
-            }
-
             NoteList(threads: threads)
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(.top, 40)

@@ -53,15 +53,4 @@ enum Format {
     static func gap(_ seconds: TimeInterval) -> String {
         "\(duration(seconds)) later"
     }
-
-    /// "today", "yesterday", "Thursday" or "6 Oct", after "since".
-    static func since(_ date: Date, now: Date = Date()) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return "today" }
-        if calendar.isDateInYesterday(date) { return "yesterday" }
-        if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: now).day, days < 7 {
-            return date.formatted(.dateTime.weekday(.wide))
-        }
-        return date.formatted(.dateTime.day().month(.abbreviated))
-    }
 }
