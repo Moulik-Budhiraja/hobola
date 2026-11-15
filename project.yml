@@ -130,6 +130,7 @@ targets:
         UIBackgroundModes: [audio, bluetooth-central]
         NSMicrophoneUsageDescription: Ebola records conversations so your Mac can turn them into notes.
         NSBluetoothAlwaysUsageDescription: Ebola pauses while your Mac is listening nearby, so the same conversation isn't recorded twice.
+        NSContactsUsageDescription: Ebola shows your contacts' pictures beside the people in your notes. They stay on this iPhone.
         NSSupportsLiveActivities: true
         # hobola://shared-note/<id> opens a note and hobola://record starts
         # recording. Sign-in's hobola://auth never comes this way: the

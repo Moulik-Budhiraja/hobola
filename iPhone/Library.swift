@@ -487,7 +487,8 @@ extension SharedNote {
                 handle: person.handle,
                 name: user.map { String($0.displayName.split(separator: " ").first ?? "") } ?? person.label,
                 label: person.label,
-                isOwner: person.isOwner, memberId: user?.id, linkedBy: user == nil ? nil : "claim")
+                isOwner: person.isOwner, memberId: user?.id, linkedBy: user == nil ? nil : "claim",
+                fullName: user?.displayName ?? person.label)
         }
         return SharedNote(
             id: id, title: title, body: body, ownerId: ownerId, ownerName: ownerName, spaceId: spaceId,

@@ -287,6 +287,11 @@ struct SharedNoteSummary: Codable, Hashable, Identifiable {
     struct Face: Codable, Hashable {
         let name: String
         let slot: Int?
+        /// The account's full name when linked, otherwise the owner's label,
+        /// and that label, for finding the person among the phone's
+        /// contacts. Missing from servers before 0.1.18.
+        var fullName: String? = nil
+        var label: String? = nil
     }
 }
 

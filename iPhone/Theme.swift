@@ -89,25 +89,35 @@ func initial(_ name: String) -> String {
 
 // MARK: - Shared pieces
 
-/// A person's face: their initial on their hue. Unlinked people are a ring.
+/// A person's face: their contact's picture, or their initial on their hue.
+/// Unlinked people are a ring.
 struct Face: View {
     let name: String
     let color: Color
     var size: CGFloat = 28
     var filled = true
+    var photo: UIImage? = nil
 
     var body: some View {
-        Circle()
-            .fill(filled ? color : .clear)
-            .overlay {
-                if !filled { Circle().strokeBorder(color, lineWidth: 1) }
-            }
-            .frame(width: size, height: size)
-            .overlay {
-                Text(initial(name))
-                    .font(.system(size: size * 0.42, weight: .semibold))
-                    .foregroundStyle(filled ? .white : color)
-            }
+        if let photo {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            Circle()
+                .fill(filled ? color : .clear)
+                .overlay {
+                    if !filled { Circle().strokeBorder(color, lineWidth: 1) }
+                }
+                .frame(width: size, height: size)
+                .overlay {
+                    Text(initial(name))
+                        .font(.system(size: size * 0.42, weight: .semibold))
+                        .foregroundStyle(filled ? .white : color)
+                }
+        }
     }
 }
 
@@ -130,9 +140,12 @@ struct FaceStack: View {
                     .background(Theme.fill, in: Circle())
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { index, face in
-                Face(name: face.name, color: Theme.color(slot: face.slot), size: size)
-                    .offset(x: CGFloat(index) * step)
-                    .zIndex(Double(3 - index))
+                Face(
+                    name: face.name, color: Theme.color(slot: face.slot), size: size,
+                    photo: ContactsBook.shared.photo(for: face)
+                )
+                .offset(x: CGFloat(index) * step)
+                .zIndex(Double(3 - index))
             }
             if faces.count > 3 {
                 Text("+\(faces.count - 2)")

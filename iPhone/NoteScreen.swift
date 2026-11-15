@@ -176,7 +176,7 @@ private struct PeopleRow: View {
                 HStack(spacing: 6) {
                     Face(
                         name: person.name, color: Theme.color(handle: person.handle, isOwner: person.isOwner),
-                        size: 20, filled: linked)
+                        size: 20, filled: linked, photo: ContactsBook.shared.photo(for: person))
                     Text(linked ? person.name : person.name + "?")
                         .foregroundStyle(linked ? .primary : .secondary)
                     if viewerId != nil, !viewerIsIn, !linked, !person.isOwner {
@@ -191,6 +191,11 @@ private struct PeopleRow: View {
                 .font(Theme.subheadline)
                 .buttonStyle(.plain)
             }
+        }
+        .onAppear {
+            // Pictures come from the phone's contacts, asked for the first
+            // time a note has someone besides the owner.
+            if shown.contains(where: { !$0.isOwner }) { ContactsBook.shared.requestAccess() }
         }
     }
 }
