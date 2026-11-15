@@ -25,10 +25,12 @@ enum PaletteMatch {
     static let initials = 1
 
     static func words(_ text: String) -> [String] {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .lowercased()
-            .split { !$0.isLetter && !$0.isNumber }
-            .map(String.init)
+        fold(text).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// Lower case, without accents.
+    static func fold<S: StringProtocol>(_ text: S) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).lowercased()
     }
 
     /// How well the typed words fit a name: the whole name, its start, the
@@ -42,6 +44,125 @@ enum PaletteMatch {
         if typed.count == 1, typed[0].count >= 2, name.words.count >= 2, name.initials.hasPrefix(typed[0]) { return initials }
         return nil
     }
+}
+
+/// A person the search is narrowed to, shown as a chip in the field.
+struct PaletteChip: Equatable, Identifiable {
+    enum Kind: Equatable {
+        /// Notes they were in, and their own lines first among what was said.
+        case with
+        /// Only what they said.
+        case said
+    }
+
+    var person: UUID
+    /// The name the person has now.
+    var name: String
+    var isMe: Bool
+    var kind: Kind
+    /// Whether they have a name someone gave them. Speaker numbers are
+    /// each Mac's own, so only a real name can find them in notes from
+    /// other Macs, which know people by name alone.
+    var isNamed = true
+
+    var id: UUID { person }
+
+    /// "with Archie", "Archie said", "I said".
+    var title: String {
+        let short = isMe ? "me" : !isNamed ? name : String(name.split(separator: " ").first ?? Substring(name))
+        switch kind {
+        case .with: return "with \(short)"
+        case .said: return isMe ? "I said" : "\(short) said"
+        }
+    }
+}
+
+/// Picking a person for a chip while typing, as "@arc", "with:arc" or "from:arc".
+enum PaletteCompletion {
+    static let triggers: [(String, PaletteChip.Kind)] = [("@", .with), ("with:", .with), ("from:", .said)]
+
+    /// The last trigger that starts a word, with the text before it and the
+    /// part of a name typed after it. Nil when nothing is being picked.
+    static func parse(_ text: String) -> (before: String, kind: PaletteChip.Kind, name: String)? {
+        let lower = text.lowercased()
+        var best: (start: String.Index, length: Int, kind: PaletteChip.Kind)?
+        for (trigger, kind) in triggers {
+            var search = lower.startIndex
+            while let range = lower.range(of: trigger, range: search..<lower.endIndex) {
+                let startsWord = range.lowerBound == lower.startIndex || lower[lower.index(before: range.lowerBound)] == " "
+                if startsWord, best.map({ range.lowerBound > $0.start }) ?? true {
+                    best = (range.lowerBound, trigger.count, kind)
+                }
+                search = range.upperBound
+            }
+        }
+        guard let best else { return nil }
+        // The same position in the original text: lowercasing keeps the length of these.
+        let offset = lower.distance(from: lower.startIndex, to: best.start)
+        let start = text.index(text.startIndex, offsetBy: offset)
+        let before = String(text[..<start]).trimmingCharacters(in: .whitespaces)
+        let name = String(text[start...].dropFirst(best.length)).trimmingCharacters(in: .whitespaces)
+        return (before, best.kind, name)
+    }
+
+    /// The text with the words that found a person taken off its end, for
+    /// when Tab makes that person a chip: "pricing arc" leaves "pricing".
+    static func dropName(_ text: String, matching name: String) -> String {
+        var words = text.split(separator: " ").map(String.init)
+        let target = PaletteMatch.Name(name)
+        while let last = words.last, PaletteMatch.score(PaletteMatch.words(last), in: target) != nil { words.removeLast() }
+        return words.joined(separator: " ")
+    }
+}
+
+/// The words a search found, marked wherever a result is shown.
+struct SearchMarks: Equatable {
+    /// Typed words, each matching the start of a word.
+    var prefixes: [String] = []
+    /// Whole words: what the full-text search matched, which stemming and
+    /// learned spellings make differ from what was typed.
+    var words: Set<String> = []
+    /// The names of the people in chips, marked whole too.
+    var names: Set<String> = []
+
+    var isEmpty: Bool { prefixes.isEmpty && words.isEmpty && names.isEmpty }
+
+    /// Only what the text search matched, without the names: what decides
+    /// which part of a note a preview shows. A name near a note's start
+    /// would otherwise keep a match further down out of sight.
+    var found: SearchMarks { SearchMarks(prefixes: prefixes, words: words) }
+
+    /// How much of a word to mark: all of it, the typed start of it, or none.
+    private func length(_ word: Substring) -> Int {
+        let folded = PaletteMatch.fold(word)
+        if words.contains(folded) || names.contains(folded) { return word.count }
+        let typed = prefixes.filter { folded.hasPrefix($0) }.map(\.count).max() ?? 0
+        return min(typed, word.count)
+    }
+
+    /// Where the marked words are in `text`.
+    func ranges(in text: String, first: Bool = false) -> [Range<String.Index>] {
+        guard !isEmpty else { return [] }
+        var found: [Range<String.Index>] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            guard text[index].isLetter || text[index].isNumber else {
+                index = text.index(after: index)
+                continue
+            }
+            var end = index
+            while end < text.endIndex, text[end].isLetter || text[end].isNumber { end = text.index(after: end) }
+            let marked = length(text[index..<end])
+            if marked > 0 {
+                found.append(index..<text.index(index, offsetBy: marked))
+                if first { break }
+            }
+            index = end
+        }
+        return found
+    }
+
+    func contains(_ text: String) -> Bool { !ranges(in: text, first: true).isEmpty }
 }
 
 /// What ⌘Z means while a field has the keyboard: the field's own typing, or
@@ -141,13 +262,19 @@ struct PaletteList {
     var selected: Entry? { selectedIndex.map { entries[$0] } }
 
     /// A keystroke: the instant rows for the new text, the best of them
-    /// first. The selection goes back to the top and a waiting Return is dropped.
-    mutating func type(_ text: String, instant: [Entry], topHit: Entry?) {
+    /// first. The selection goes back to the top and a waiting Return is
+    /// dropped. `asks` is false when the slow tier won't answer this text,
+    /// so the rows it gave older text go at once instead of on its answer.
+    mutating func type(_ text: String, instant: [Entry], topHit: Entry?, asks: Bool = true) {
         self.text = text
         self.instant = instant
         self.topHit = text.isEmpty ? nil : topHit
         selection = .top
         isWaitingForReturn = false
+        if !asks {
+            slow = []
+            slowQuery = text
+        }
     }
 
     /// The same text over data that changed. The selection stays where it is.

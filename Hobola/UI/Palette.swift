@@ -110,7 +110,12 @@ final class Palette {
             model?.focus.fieldHasText = !text.isEmpty
             guard !isSettingText else { return }
             typedAt = Date()
-            if step == .root { return typed() }
+            if step == .root {
+                selectedChip = nil
+                flip = nil
+                if text.isEmpty { keepsSaid = false }
+                return typed()
+            }
             let previous = highlightedPerson?.id
             isFiltering = true
             highlight = defaultHighlight()
@@ -132,6 +137,19 @@ final class Palette {
 
     /// ⌘K's rows and which one is selected.
     private(set) var list = PaletteList()
+    /// People the search is narrowed to.
+    private(set) var chips: [PaletteChip] = []
+    /// The chip Backspace selected, which Backspace again removes.
+    private(set) var selectedChip: Int?
+    /// The words the rows answer: the text, or while a person is being
+    /// picked after "@", the part of their name typed.
+    private(set) var query = ""
+    /// While a person is being picked after "@", "with:" or "from:": the chip it makes.
+    private(set) var completion: PaletteChip.Kind?
+    /// Goes up with every keystroke and chip, so the list goes back to its top.
+    private(set) var typedCount = 0
+    /// The words the slow tier matched for the current query, folded.
+    private(set) var foundWords: Set<String> = []
     /// The row a ⌘J step, and any step opened from it, is about.
     private(set) var subject: PaletteItem?
     private(set) var notice: Notice?
@@ -149,6 +167,20 @@ final class Palette {
     @ObservationIgnored private var rootText = ""
     @ObservationIgnored private var closedAt: Date?
     @ObservationIgnored private var lastQuery = ""
+    @ObservationIgnored private var lastChips: [PaletteChip] = []
+    /// The text before the "@" while a person is being picked.
+    @ObservationIgnored private var completionBefore = ""
+    /// What typing "said" just did, which Backspace undoes.
+    @ObservationIgnored private var flip: Flip?
+    /// After Backspace undid a "said", it stays a word until the field is emptied.
+    @ObservationIgnored private var keepsSaid = false
+
+    private enum Flip {
+        /// The last chip went from "with Archie" to "Archie said".
+        case kind
+        /// "i said" made an "I said" chip.
+        case me
+    }
     @ObservationIgnored private var audition: Task<Void, Never>?
     /// Whether the Return that is waiting for results was ⌘Return.
     @ObservationIgnored private var waitingKeepsOpen = false
@@ -194,30 +226,259 @@ final class Palette {
     /// The instant tier, in the same event as the keystroke, then the slow tier asked for.
     private func typed() {
         guard let model else { return }
-        let query = text.trimmingCharacters(in: .whitespaces)
+        typedCount += 1
+        foundWords = []
         if model.clips.clip != nil { model.clips.stop() }
         audition?.cancel()
-        let (top, rows) = query.isEmpty ? (nil, Self.emptyRows(model, now: Self.now)) : index.match(query)
-        instantItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        list.type(query, instant: rows.map(\.entry), topHit: top?.entry)
-        if !query.isEmpty { ask(query) }
+        let found = instant(text)
+        instantItems = Dictionary(found.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        list.type(found.key, instant: found.rows.map(\.entry), topHit: found.top?.entry, asks: found.asks)
+        if found.asks { ask(found.key, query: query, filter: filter) }
     }
 
-    /// Asks the slow tier, after this event, so building its data is never part of a keystroke.
-    private func ask(_ query: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let model = self.model, self.isOpen, self.list.text == query else { return }
-            self.search.search(query, model: model) { [weak self] results in self?.land(results, for: query) }
+    /// The instant tier's rows for the field as it is now, what `list` knows
+    /// them by, and whether the slow tier has anything to add.
+    private func instant(_ field: String) -> (key: String, top: PaletteItem?, rows: [PaletteItem], asks: Bool) {
+        guard let model else { return ("", nil, [], false) }
+        let typed = field.trimmingCharacters(in: .whitespaces)
+        let taken = Set(chips.map(\.person))
+        completion = nil
+        // Picking a person after "@". A name with a space in it stays a pick only while someone has it.
+        if let pick = PaletteCompletion.parse(typed) {
+            let people = index.people(matching: pick.name, excluding: taken)
+            if !pick.name.contains(" ") || !people.isEmpty {
+                completion = pick.kind
+                completionBefore = pick.before
+                query = pick.name
+                return ("\u{1}\(chipsKey)@\(pick.kind)\u{1}\(pick.name)", nil, people, false)
+            }
+        }
+        query = typed
+        guard !chips.isEmpty else {
+            if typed.isEmpty { return ("", nil, Self.emptyRows(model, now: Self.now), false) }
+            let (top, rows) = index.match(typed)
+            return (typed, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
+        }
+        let key = "\u{1}\(chipsKey)\u{1}\(typed)"
+        guard !typed.isEmpty else {
+            // The people themselves, then the notes they were all in, newest first.
+            let people = chips.compactMap { model.speaker(for: $0.person) }.map(Self.personItem)
+            return (key, nil, people + index.recent(in: "Notes", limit: 60, where: includes), saysWho)
+        }
+        let (top, rows) = index.match(typed, where: includes, limits: ["People": 5, "Notes": 30])
+        return (key, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
+    }
+
+    /// Only the word being typed counts for a chip: "pricing arc" offers
+    /// Archie under People, for Tab, though "pricing" isn't in his name.
+    private func chipsForLastWord(_ typed: String, besides rows: [PaletteItem], taken: Set<UUID>) -> [PaletteItem] {
+        let words = typed.split(separator: " ")
+        guard words.count > 1, let last = words.last, last.count >= 2 else { return [] }
+        let listed = Set(rows.map(\.id))
+        return index.people(matching: String(last), excluding: taken, limit: 3).filter { !listed.contains($0.id) }
+    }
+
+    private var saysWho: Bool { chips.contains { $0.kind == .said } }
+
+    private var chipsKey: String {
+        chips.map { "\($0.person.uuidString)\($0.kind == .said ? "s" : "w")" }.joined(separator: ",")
+    }
+
+    /// With people in chips, only notes they were all in, and other people to add.
+    private func includes(_ item: PaletteItem) -> Bool {
+        switch item.kind {
+        // "… said" finds only what was said.
+        case .now(let thread), .note(let thread):
+            return !saysWho && chips.allSatisfy { thread.contains($0.person) }
+        case .shared(let note):
+            return !saysWho && chips.allSatisfy { $0.isNamed && note.people.contains(SearchSource.token(name: $0.name)) }
+        case .person(let person), .voice(let person):
+            return !chips.contains { $0.person == person.id }
+        default:
+            return false
         }
     }
 
-    private func land(_ results: SearchResults, for query: String) {
-        guard let model, isOpen, list.text == query else { return }
+    /// The chips as the search index knows them.
+    private var filter: SearchFilter {
+        func tokens(_ chip: PaletteChip) -> [String] {
+            [SearchSource.token(chip.person)] + (chip.isNamed ? [SearchSource.token(name: chip.name)] : [])
+        }
+        return SearchFilter(with: chips.map(tokens), said: chips.filter { $0.kind == .said }.map(tokens))
+    }
+
+    /// Asks the slow tier, after this event, so building its data is never part of a keystroke.
+    private func ask(_ key: String, query: String, filter: SearchFilter) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let model = self.model, self.isOpen, self.list.text == key else { return }
+            self.search.search(query, filter: filter, model: model) { [weak self] results in self?.land(results, for: key) }
+        }
+    }
+
+    private func land(_ results: SearchResults, for key: String) {
+        guard let model, isOpen, list.text == key else { return }
         let rows = Self.rows(results, model)
         slowItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        foundWords = results.found
         // A Return pressed before these landed acts now.
-        if let entry = list.land(rows.map(\.entry), for: query), step == .root, let item = item(entry.id) {
+        if let entry = list.land(rows.map(\.entry), for: key), step == .root, let item = item(entry.id) {
             run(item, keepsOpen: waitingKeepsOpen)
+        }
+    }
+
+    /// What to mark in the preview: the words typed and the words they found,
+    /// and the names of the people in chips.
+    var marks: SearchMarks {
+        var marks = SearchMarks()
+        if completion == nil, !query.isEmpty {
+            marks.prefixes = PaletteMatch.words(query)
+            marks.words = foundWords
+        }
+        for chip in chips where !chip.isMe && chip.isNamed {
+            marks.names.formUnion(PaletteMatch.words(chip.name))
+        }
+        return marks
+    }
+
+    // MARK: - Chips
+
+    /// Tab, or Return while picking after "@": the selected person becomes a
+    /// chip and the words that found them leave the field. False when the
+    /// selected row isn't a person.
+    @discardableResult
+    func makeChip() -> Bool {
+        guard step == .root, let item = selectedItem else { return false }
+        guard case .person(let person) = item.kind else {
+            guard case .voice(let voice) = item.kind else { return false }
+            return makeChip(voice)
+        }
+        return makeChip(person)
+    }
+
+    private func makeChip(_ person: SpeakerProfile) -> Bool {
+        let kind = completion ?? .with
+        let rest = completion != nil ? completionBefore : PaletteCompletion.dropName(text, matching: person.displayName)
+        if let index = chips.firstIndex(where: { $0.person == person.id }) {
+            chips[index].kind = kind
+        } else {
+            chips.append(
+                PaletteChip(person: person.id, name: person.displayName, isMe: person.isMe, kind: kind, isNamed: Self.isNamed(person)))
+        }
+        selectedChip = nil
+        flip = nil
+        keepsSaid = false
+        setText(rest.isEmpty ? "" : rest + " ")
+        typed()
+        return true
+    }
+
+    /// "said" typed straight after a person's chip makes it "… said", and
+    /// "i said" with no chip makes "I said".
+    ///
+    /// It happens on the Space key, before the space is typed: a change to the
+    /// text made while the field is writing a keystroke doesn't reach the field.
+    func flipSaid() -> Bool {
+        guard step == .root, !keepsSaid else { return false }
+        let field = text.lowercased()
+        if field == "said", let last = chips.indices.last, chips[last].kind == .with {
+            chips[last].kind = .said
+            flip = .kind
+        } else if field == "i said", let me = model?.activeSpeakers.first(where: \.isMe),
+            !chips.contains(where: { $0.person == me.id })
+        {
+            chips.append(PaletteChip(person: me.id, name: me.displayName, isMe: true, kind: .said, isNamed: Self.isNamed(me)))
+            flip = .me
+        } else {
+            return false
+        }
+        setText("")
+        typed()
+        return true
+    }
+
+    /// Backspace on an empty field: undoes a "said" just typed, then
+    /// selects the last chip, then removes it. False when there's no chip.
+    func backspaceChip() -> Bool {
+        guard step == .root, text.isEmpty, !chips.isEmpty else { return false }
+        if let flip {
+            self.flip = nil
+            switch flip {
+            case .kind: chips[chips.count - 1].kind = .with
+            case .me: chips.removeLast()
+            }
+            keepsSaid = true
+            setText(flip == .me ? "i said" : "said")
+            typed()
+            return true
+        }
+        if let selectedChip {
+            removeChip(selectedChip)
+        } else {
+            selectedChip = chips.count - 1
+        }
+        return true
+    }
+
+    func selectChip(_ index: Int) {
+        selectedChip = selectedChip == index ? nil : index
+    }
+
+    func removeChip(_ index: Int) {
+        guard chips.indices.contains(index) else { return }
+        chips.remove(at: index)
+        selectedChip = nil
+        flip = nil
+        typed()
+    }
+
+    /// Chips follow their people: someone merged into another person
+    /// becomes that person, one renamed shows the new name, and two chips
+    /// that are now the same person become one. Someone gone leaves.
+    private func resolveChips() {
+        guard let model, !chips.isEmpty else { return }
+        var resolved: [PaletteChip] = []
+        for var chip in chips {
+            guard let current = model.speaker(for: chip.person) else { continue }
+            chip.person = current.id
+            chip.name = current.displayName
+            chip.isMe = current.isMe
+            chip.isNamed = Self.isNamed(current)
+            if let index = resolved.firstIndex(where: { $0.person == chip.person }) {
+                // "… said" is the narrower of the two.
+                if chip.kind == .said { resolved[index].kind = .said }
+            } else {
+                resolved.append(chip)
+            }
+        }
+        if resolved != chips {
+            chips = resolved
+            selectedChip = nil
+            flip = nil
+        }
+    }
+
+    private static func isNamed(_ person: SpeakerProfile) -> Bool { person.name?.isEmpty == false }
+
+    /// Esc: clears the text, then the chips, then leaves the step.
+    func escape() {
+        if !text.isEmpty {
+            text = ""
+        } else if step == .root, !chips.isEmpty {
+            chips = []
+            selectedChip = nil
+            flip = nil
+            typed()
+        } else {
+            leaveStep()
+        }
+    }
+
+    /// The hint beside Tab at the field's right end, when Tab makes a chip.
+    var tabHint: String? {
+        guard step == .root, completion == nil, let item = selectedItem else { return nil }
+        switch item.kind {
+        case .person, .voice: return "Filter ⇥"
+        default: return nil
         }
     }
 
@@ -245,11 +506,20 @@ final class Palette {
         indexedVersion = version
         index = Self.index(model)
         guard stack.first == .root else { return }
-        let query = list.text
-        let (top, rows) = query.isEmpty ? (nil, Self.emptyRows(model, now: Self.now)) : index.match(query)
-        instantItems = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        list.refresh(instant: rows.map(\.entry), topHit: top?.entry)
-        if !query.isEmpty { ask(query) }
+        resolveChips()
+        // The field's text while a step is open over ⌘K is the step's own.
+        let found = instant(step == .root ? text : rootText)
+        instantItems = Dictionary(found.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if found.key == list.text {
+            list.refresh(instant: found.rows.map(\.entry), topHit: found.top?.entry)
+        } else {
+            // A chip followed a merge, so this is another search: as after a keystroke, the
+            // list takes its new key, and the old slow rows go when the new answer lands.
+            list.type(found.key, instant: found.rows.map(\.entry), topHit: found.top?.entry, asks: found.asks)
+            foundWords = []
+            typedCount += 1
+        }
+        if found.asks { ask(found.key, query: query, filter: filter) }
         if let subject, let current = item(subject.id) { self.subject = current }
     }
 
@@ -275,7 +545,13 @@ final class Palette {
         subject = nil
         highlight = nil
         // Opened again within 30 seconds, the last search is back, selected so typing replaces it.
-        let restored = closedAt.map { Date().timeIntervalSince($0) < 30 } == true ? lastQuery : ""
+        let isRecent = closedAt.map { Date().timeIntervalSince($0) < 30 } == true
+        let restored = isRecent ? lastQuery : ""
+        chips = isRecent ? lastChips : []
+        resolveChips()
+        selectedChip = nil
+        flip = nil
+        keepsSaid = false
         setText(restored)
         let version = dataVersion(model)
         if version != indexedVersion {
@@ -425,6 +701,7 @@ final class Palette {
         if stack.first == .root {
             closedAt = Date()
             lastQuery = step == .root ? text : rootText
+            lastChips = chips
         }
         stack = []
         subject = nil
@@ -531,7 +808,10 @@ final class Palette {
 
     /// What Return does on the highlighted row, for the field's right end.
     var verb: String? {
-        if step == .root { return selectedItem.flatMap { verb(for: $0) } }
+        if step == .root {
+            if completion != nil { return selectedItem == nil ? nil : "Filter" }
+            return selectedItem.flatMap { verb(for: $0) }
+        }
         guard let highlight, let row = allRows()[safe: highlight] else { return nil }
         switch row.kind {
         case .person:
@@ -643,6 +923,11 @@ final class Palette {
     func commit(keepsOpen: Bool = false) {
         guard let model else { return }
         if step == .root {
+            // Picking a person after "@": Return makes the chip.
+            if completion != nil {
+                makeChip()
+                return
+            }
             waitingKeepsOpen = keepsOpen
             if let entry = list.pressReturn(), let item = item(entry.id) { run(item, keepsOpen: keepsOpen) }
             return
@@ -967,6 +1252,15 @@ private struct PalettePanel: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14))
                     .foregroundStyle(.tertiary)
+                if palette.step == .root {
+                    ForEach(Array(palette.chips.enumerated()), id: \.element.id) { index, chip in
+                        ChipView(title: chip.title, isSelected: palette.selectedChip == index) {
+                            palette.selectChip(index)
+                        } remove: {
+                            palette.removeChip(index)
+                        }
+                    }
+                }
             }
             TextField(placeholder, text: $palette.text)
                 .textFieldStyle(.plain)
@@ -974,10 +1268,8 @@ private struct PalettePanel: View {
                 .focused($isTyping)
                 .disabled(!palette.isOpen)
                 .onSubmit { palette.commit() }
-                // Esc clears the text, then leaves the step, then closes.
-                .onExitCommand {
-                    if palette.text.isEmpty { palette.leaveStep() } else { palette.text = "" }
-                }
+                // Esc clears the text, then the chips, then leaves the step, then closes.
+                .onExitCommand { palette.escape() }
                 .onKeyPress(.downArrow) {
                     palette.move(1)
                     return .handled
@@ -988,18 +1280,25 @@ private struct PalettePanel: View {
                 }
                 // Shift-Tab arrives as its own key, not as Tab with Shift held.
                 .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")], phases: .down) { press in
+                    // In ⌘K, Tab makes the selected person a chip.
+                    if palette.step == .root, press.key == .tab, !press.modifiers.contains(.shift) {
+                        return palette.makeChip() ? .handled : .ignored
+                    }
                     guard case .naming = palette.step else { return .ignored }
                     if press.modifiers.contains(.shift) || press.key != .tab { palette.back() } else { palette.skip() }
                     return .handled
                 }
                 // With nothing typed, Space plays the row and Backspace leaves the step.
                 .onKeyPress(.space) {
+                    // Space after "said" makes the chip before it "… said".
+                    if palette.flipSaid() { return .handled }
                     guard palette.text.isEmpty else { return .ignored }
                     palette.playOrFlip()
                     return .handled
                 }
                 // Backspace arrives as the character 7F, which isn't the one `.delete` names.
                 .onKeyPress(keys: [.delete, KeyEquivalent("\u{7F}")], phases: .down) { _ in
+                    if palette.backspaceChip() { return .handled }
                     guard palette.text.isEmpty, palette.step != .root else { return .ignored }
                     palette.leaveStep()
                     return .handled
@@ -1007,6 +1306,11 @@ private struct PalettePanel: View {
             if case .naming(let queue, let index) = palette.step, queue.count > 1 {
                 Text("\(index + 1) of \(queue.count)")
                     .font(Theme.subheadline)
+                    .foregroundStyle(.tertiary)
+            }
+            if let hint = palette.tabHint {
+                Text(hint)
+                    .font(Theme.caption)
                     .foregroundStyle(.tertiary)
             }
             if let verb = palette.verb {
@@ -1074,6 +1378,40 @@ private struct PalettePanel: View {
         } else if let item = palette.selectedItem ?? palette.subject ?? palette.restingItem {
             PalettePreview(model: model, library: library, palette: palette, item: item)
         }
+    }
+}
+
+/// A person the search is narrowed to, in the field. Hovering shows how to take it off.
+private struct ChipView: View {
+    let title: String
+    let isSelected: Bool
+    let select: () -> Void
+    let remove: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(Theme.body)
+                .lineLimit(1)
+            if isHovering || isSelected {
+                Button(action: remove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, height: 12)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(isSelected ? Theme.highlight : Theme.selection, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { isHovering = $0 }
+        .fixedSize()
     }
 }
 

@@ -34,6 +34,8 @@ struct SearchSource {
         let names: [String]
         let faces: [FaceStack.Face]
         let date: Date
+        /// Tokens for everyone in it, for narrowing a search to a person: see `token(_:)`.
+        var who: Set<String> = []
     }
 
     struct Line {
@@ -45,6 +47,8 @@ struct SearchSource {
         let color: Color
         let time: Date
         let focus: Navigation.LineFocus?
+        /// A token for who said it, or "" when nobody is known.
+        var by = ""
     }
 
     var notes: [Note] = []
@@ -53,6 +57,26 @@ struct SearchSource {
     var names: [String: String] = [:]
     var titles: [Int: String] = [:]
     var vocabulary: [VocabularyTerm] = []
+
+    init() {}
+
+    /// A word the index holds for one of this Mac's people, so a search can
+    /// be narrowed to notes they were in or lines they said.
+    ///
+    /// Tokens end in a digit: the index's stemmer only takes letters off
+    /// the end of a word, so it leaves them as they are. Without it, Alex
+    /// Cooke's token would lose its "e" and be Alex Cook's.
+    static func token(_ id: UUID) -> String {
+        "p" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") + "0"
+    }
+
+    /// The same for someone in a note from the workspace, who is known only
+    /// by name. The name's words, spaces kept, as hex: Ann Alee and Anna Lee
+    /// stay two people, and nothing in a name can make it another's token.
+    static func token(name: String) -> String {
+        let folded = PaletteMatch.words(name).joined(separator: " ")
+        return "n" + folded.utf8.map { String(format: "%02x", $0) }.joined() + "0"
+    }
 
     /// What the index is built from, copied on the main thread. Only
     /// people's faces need the main thread, for their contact pictures, so
@@ -96,6 +120,7 @@ struct SearchSource {
         for thread in snapshot.library.threads {
             let people = thread.people.compactMap { $0 }
             let threadNames = AppModel.names(for: thread, speakers: snapshot.speakers)
+            let who = Set(thread.talk.compactMap { $0.speaker.map { Self.token($0.id) } })
             notes.append(
                 Note(
                     target: .note(thread.id), title: thread.title,
@@ -103,7 +128,7 @@ struct SearchSource {
                     description: thread.parts.map(\.topic.description).joined(separator: " "),
                     people: people.map(\.displayName), names: people.map(threadNames.name),
                     faces: people.map { snapshot.faces[$0.id] ?? FaceStack.Face(color: Theme.color(for: $0), initial: $0.initial) },
-                    date: thread.lastStarted))
+                    date: thread.lastStarted, who: who))
             let index = notes.count - 1
             for conversation in thread.conversations {
                 for line in conversation.lines {
@@ -111,7 +136,8 @@ struct SearchSource {
                         Line(
                             note: index, text: line.text, speakerName: threadNames.shortName(line.speaker),
                             speaker: line.speaker, color: Theme.nameColor(for: line.speaker), time: line.start,
-                            focus: Navigation.LineFocus(segmentId: line.segmentId, turnIndex: line.turnIndex)))
+                            focus: Navigation.LineFocus(segmentId: line.segmentId, turnIndex: line.turnIndex),
+                            by: line.speaker.map { Self.token($0.id) } ?? ""))
                 }
             }
         }
@@ -130,14 +156,16 @@ struct SearchSource {
                     faces: people.map {
                         FaceStack.Face(color: Color(nsColor: .systemGray), initial: String($0.name.prefix(1)).uppercased())
                     },
-                    date: note.startedAt))
+                    date: note.startedAt, who: Set(people.map { Self.token(name: $0.fullName ?? $0.name) })))
             let index = notes.count - 1
             for conversation in note.transcript {
                 for line in conversation.lines {
+                    let person = note.person(line.speaker)
                     lines.append(
                         Line(
-                            note: index, text: line.text, speakerName: note.person(line.speaker)?.name ?? "Unknown",
-                            speaker: nil, color: .secondary, time: line.start, focus: nil))
+                            note: index, text: line.text, speakerName: person?.name ?? "Unknown",
+                            speaker: nil, color: .secondary, time: line.start, focus: nil,
+                            by: person.map { Self.token(name: $0.fullName ?? $0.name) } ?? ""))
                 }
             }
         }
@@ -184,8 +212,21 @@ struct SearchResults {
     var query = ""
     var notes: [NoteHit] = []
     var said: [Said] = []
+    /// Every word the search matched, folded, for marking them in the preview.
+    var found: Set<String> = []
 
     var isEmpty: Bool { notes.isEmpty && said.isEmpty }
+}
+
+/// People a search is narrowed to, as the index's tokens for them. Each
+/// person is a list of tokens, any of which is them.
+struct SearchFilter: Equatable, Sendable {
+    /// People every note found has to have been in.
+    var with: [[String]] = []
+    /// People whose lines are the only ones found.
+    var said: [[String]] = []
+
+    var isEmpty: Bool { with.isEmpty && said.isEmpty }
 }
 
 /// The indexes and the queries on them, off the main thread.
@@ -201,67 +242,138 @@ actor SearchEngine {
     func index(_ source: SearchSource) {
         self.source = source
         alternatives = Vocabulary.alternatives(source.vocabulary)
-        notes = try? SearchIndex(columns: [("title", 8), ("people", 3), ("description", 2), ("body", 1)])
-        lines = try? SearchIndex(columns: [("text", 1)])
+        // `who` and `speaker` hold the tokens `SearchFilter` asks for, and count nothing towards ranking.
+        notes = try? SearchIndex(columns: [("title", 8), ("people", 3), ("description", 2), ("body", 1), ("who", 0)])
+        lines = try? SearchIndex(columns: [("text", 1), ("speaker", 0), ("who", 0)])
+        let who = source.notes.map { $0.who.sorted().joined(separator: " ") }
         for (index, note) in source.notes.enumerated() {
             try? notes?.insert(
                 id: Int64(index),
-                [note.title, note.people.joined(separator: " "), note.description, Self.plain(note.body, source)])
+                [note.title, note.people.joined(separator: " "), note.description, Self.plain(note.body, source), who[index]])
         }
         for (index, line) in source.lines.enumerated() {
-            try? lines?.insert(id: Int64(index), [line.text])
+            try? lines?.insert(id: Int64(index), [line.text, line.by, who[line.note]])
         }
     }
 
-    func search(_ query: String) -> SearchResults {
+    func search(_ query: String, filter: SearchFilter = SearchFilter()) -> SearchResults {
         var results = SearchResults(query: query)
         guard let source, let notes, let lines else { return results }
         let terms = terms(query)
-        guard !terms.isEmpty else { return results }
-        let all = terms.joined(separator: " AND ")
-        let any = terms.joined(separator: " OR ")
+        guard !terms.isEmpty else { return filter.said.isEmpty ? results : said(filter, source) }
+        // Typed words match only text, never the people tokens, which a
+        // word being typed ("p", "n") would otherwise match by prefix.
+        let text = terms.map { "{title people description body} : \($0)" }
+        // Each person in a chip is one more term every row has to match.
+        let with = filter.with.map { Self.any(of: $0, in: "who") }
+        let said = filter.said.isEmpty ? [] : [Self.any(of: filter.said.flatMap { $0 }, in: "speaker")]
+        let all = (text + with).joined(separator: " AND ")
+        let any = (["(\(text.joined(separator: " OR ")))"] + with).joined(separator: " AND ")
 
         // Notes with every word, or with some of them when none has them all.
+        let marked = "'\(Self.start)', '\(Self.end)'"
         let noteExpressions = [
-            "highlight(entries, 0, '\(Self.start)', '\(Self.end)')",
-            "snippet(entries, 3, '\(Self.start)', '\(Self.end)', '…', 18)",
+            "highlight(entries, 0, \(marked))",
+            "snippet(entries, 3, \(marked), '…', 18)",
+            "highlight(entries, 1, \(marked))",
+            "highlight(entries, 3, \(marked))",
         ]
-        var rows = (try? notes.rows(matching: all, expressions: noteExpressions, limit: 12)) ?? []
-        if rows.isEmpty, terms.count > 1 {
+        // "… said" finds only what was said.
+        var rows = filter.said.isEmpty ? (try? notes.rows(matching: all, expressions: noteExpressions, limit: 12)) ?? [] : []
+        if rows.isEmpty, terms.count > 1, filter.said.isEmpty {
             rows = (try? notes.rows(matching: any, expressions: noteExpressions, limit: 8)) ?? []
         }
         results.notes = rows.prefix(12).map { row in
             let note = source.notes[Int(row.id)]
             let snippet = row.values[1].contains(Self.start) ? Self.attributed(Self.flat(row.values[1])) : nil
+            for value in [row.values[0], row.values[2], row.values[3]] { results.found.formUnion(Self.found(in: value)) }
             return SearchResults.NoteHit(
                 target: note.target, title: Self.attributed(row.values[0]), snippet: snippet, people: note.names,
                 faces: note.faces, date: note.date)
         }
 
         // What was said, grouped by note in the order the best lines came.
-        let lineRows =
+        var lineRows =
             (try? lines.rows(
-                matching: all, expressions: ["highlight(entries, 0, '\(Self.start)', '\(Self.end)')"], limit: 200))
+                matching: (terms.map { "text : \($0)" } + with + said).joined(separator: " AND "),
+                expressions: ["highlight(entries, 0, \(marked))"], limit: 200))
             ?? []
-        var order: [Int] = []
-        var grouped: [Int: [SearchResults.LineHit]] = [:]
+        // With someone in a chip, their own lines come first.
+        let theirs = Set(filter.with.flatMap { $0 })
+        if !theirs.isEmpty {
+            lineRows = lineRows.filter { theirs.contains(source.lines[Int($0.id)].by) }
+                + lineRows.filter { !theirs.contains(source.lines[Int($0.id)].by) }
+        }
+        var hits: [SearchResults.LineHit] = []
         for row in lineRows {
             let line = source.lines[Int(row.id)]
-            if grouped[line.note] == nil { order.append(line.note) }
-            grouped[line.note, default: []].append(
+            results.found.formUnion(Self.found(in: row.values[0]))
+            hits.append(
                 SearchResults.LineHit(
                     id: Int(row.id), speakerName: line.speakerName, speaker: line.speaker, color: line.color,
                     text: Self.attributed(Self.windowed(row.values[0])), full: Self.attributed(row.values[0]),
                     time: line.time, focus: line.focus))
         }
-        results.said = order.prefix(20).map { index in
+        results.said = Self.grouped(hits, source, perNote: 3)
+        return results
+    }
+
+    /// With no words typed and someone in an "said" chip: the longer things
+    /// they said, newest first, grouped by note.
+    private func said(_ filter: SearchFilter, _ source: SearchSource) -> SearchResults {
+        var results = SearchResults()
+        let speakers = Set(filter.said.flatMap { $0 })
+        let with = filter.with.map(Set.init)
+        let found = source.lines.indices
+            .filter { index in
+                let line = source.lines[index]
+                return speakers.contains(line.by) && line.text.count >= 40
+                    && with.allSatisfy { !$0.isDisjoint(with: source.notes[line.note].who) }
+            }
+            .sorted { source.lines[$0].time > source.lines[$1].time }
+            .prefix(80)
+        let hits = found.map { index in
+            let line = source.lines[index]
+            return SearchResults.LineHit(
+                id: index, speakerName: line.speakerName, speaker: line.speaker, color: line.color,
+                text: AttributedString(line.text), full: AttributedString(line.text), time: line.time, focus: line.focus)
+        }
+        results.said = Self.grouped(hits, source, perNote: 3)
+        return results
+    }
+
+    /// Lines under their notes, the notes in the order their first line came.
+    private static func grouped(_ hits: [SearchResults.LineHit], _ source: SearchSource, perNote: Int) -> [SearchResults.Said] {
+        var order: [Int] = []
+        var grouped: [Int: [SearchResults.LineHit]] = [:]
+        for hit in hits {
+            let note = source.lines[hit.id].note
+            if grouped[note] == nil { order.append(note) }
+            grouped[note, default: []].append(hit)
+        }
+        return order.prefix(20).map { index in
             let note = source.notes[index]
             let hits = grouped[index] ?? []
             return SearchResults.Said(
-                target: note.target, title: note.title, date: note.date, lines: Array(hits.prefix(3)),
-                more: max(hits.count - 3, 0))
+                target: note.target, title: note.title, date: note.date, lines: Array(hits.prefix(perNote)),
+                more: max(hits.count - perNote, 0))
         }
-        return results
+    }
+
+    /// An FTS5 term matching any of `tokens` in one column.
+    private static func any(of tokens: [String], in column: String) -> String {
+        "(" + tokens.map { "\(column) : \"\($0.replacingOccurrences(of: "\"", with: ""))\"" }.joined(separator: " OR ") + ")"
+    }
+
+    /// The words FTS5 marked in a highlighted value.
+    private static func found(in marked: String) -> Set<String> {
+        guard marked.contains(start) else { return [] }
+        var words = Set<String>()
+        for part in marked.components(separatedBy: start).dropFirst() {
+            guard let match = part.components(separatedBy: end).first else { continue }
+            words.formUnion(PaletteMatch.words(match))
+        }
+        return words
     }
 
     /// The query as FTS5 terms: each word quoted, the last one a prefix while
@@ -378,13 +490,15 @@ final class PaletteSearch {
     }
 
     /// Searches for `query` and hands the answer back on the main thread.
-    func search(_ query: String, model: AppModel, done: @escaping (SearchResults) -> Void) {
+    func search(
+        _ query: String, filter: SearchFilter = SearchFilter(), model: AppModel, done: @escaping (SearchResults) -> Void
+    ) {
         prepare(model)
         let indexing = task
         Task { [engine] in
             await indexing?.value
             let started = Date()
-            let found = await engine.search(query)
+            let found = await engine.search(query, filter: filter)
             lastDuration = Date().timeIntervalSince(started)
             done(found)
         }
@@ -398,5 +512,19 @@ extension Navigation {
         case .shared(let id): push(.sharedNote(id))
         case .person(let id): push(.person(id))
         }
+    }
+}
+
+extension SearchMarks {
+    /// `text` with the marked words on the search highlight.
+    func mark(_ text: String) -> AttributedString {
+        var result = AttributedString(text)
+        for range in ranges(in: text) {
+            guard let lower = AttributedString.Index(range.lowerBound, within: result),
+                let upper = AttributedString.Index(range.upperBound, within: result)
+            else { continue }
+            result[lower..<upper].backgroundColor = Theme.highlight
+        }
+        return result
     }
 }

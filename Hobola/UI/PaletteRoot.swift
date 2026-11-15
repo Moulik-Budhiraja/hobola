@@ -179,6 +179,8 @@ struct PaletteItem: Identifiable {
         let title: String
         let faces: [FaceStack.Face]
         let date: Date
+        /// Its people as search tokens, for narrowing to a person: see `SearchSource.token(name:)`.
+        var people: Set<String> = []
     }
 
     enum Kind {
@@ -272,19 +274,23 @@ struct PaletteIndex {
     }
 
     /// The rows for what was typed: the best of each section, and the one
-    /// best row across them all.
-    func match(_ text: String) -> (top: PaletteItem?, rows: [PaletteItem]) {
+    /// best row across them all. `include` narrows what can be found, and
+    /// `limits` replaces the most each section shows.
+    func match(
+        _ text: String, where include: ((PaletteItem) -> Bool)? = nil, limits: [String: Int] = [:]
+    ) -> (top: PaletteItem?, rows: [PaletteItem]) {
         let typed = PaletteMatch.words(text)
         var hits: [(candidate: Candidate, score: Int)] = []
         for candidate in candidates {
-            if let score = PaletteMatch.score(typed, in: candidate.name) { hits.append((candidate, score)) }
+            guard let score = PaletteMatch.score(typed, in: candidate.name), include?(candidate.item) ?? true else { continue }
+            hits.append((candidate, score))
         }
         hits.sort { ($0.score, $0.candidate.recency) > ($1.score, $1.candidate.recency) }
         var counts: [String: Int] = [:]
         var rows: [PaletteItem] = []
         for hit in hits {
             let section = hit.candidate.item.section
-            guard counts[section, default: 0] < Self.limits[section, default: 4] else { continue }
+            guard counts[section, default: 0] < limits[section] ?? Self.limits[section, default: 4] else { continue }
             counts[section, default: 0] += 1
             rows.append(hit.candidate.item)
         }
@@ -295,6 +301,31 @@ struct PaletteIndex {
             return a.candidate.recency > b.candidate.recency
         }
         return (top?.candidate.item, rows)
+    }
+
+    /// People for a chip, by the part of their name typed after "@": with
+    /// nothing typed, the named ones last heard first.
+    func people(matching text: String, excluding taken: Set<UUID>, limit: Int = 30) -> [PaletteItem] {
+        let typed = PaletteMatch.words(text)
+        var hits: [(candidate: Candidate, score: Int)] = []
+        for candidate in candidates where candidate.item.section == "People" {
+            guard let id = candidate.item.speakerId, !taken.contains(id) else { continue }
+            if typed.isEmpty {
+                if case .person = candidate.item.kind { hits.append((candidate, 0)) }
+            } else if let score = PaletteMatch.score(typed, in: candidate.name) {
+                hits.append((candidate, score))
+            }
+        }
+        hits.sort { ($0.score, $0.candidate.recency) > ($1.score, $1.candidate.recency) }
+        return hits.prefix(limit).map(\.candidate.item)
+    }
+
+    /// One section's rows that `include` lets through, newest first.
+    func recent(in section: String, limit: Int, where include: (PaletteItem) -> Bool) -> [PaletteItem] {
+        candidates.filter { $0.item.section == section && include($0.item) }
+            .sorted { $0.recency > $1.recency }
+            .prefix(limit)
+            .map(\.item)
     }
 }
 
@@ -364,7 +395,9 @@ extension Palette {
             let faces = note.people.filter { $0.handle.hasPrefix("S") }.map {
                 FaceStack.Face(color: Color(nsColor: .systemGray), initial: String($0.name.prefix(1)).uppercased())
             }
-            notes[note.id] = PaletteItem.Shared(id: note.id, title: note.title, faces: faces, date: note.startedAt)
+            let people = note.people.filter { $0.handle.hasPrefix("S") }.map { SearchSource.token(name: $0.fullName ?? $0.name) }
+            notes[note.id] = PaletteItem.Shared(
+                id: note.id, title: note.title, faces: faces, date: note.startedAt, people: Set(people))
         }
         return notes
     }
