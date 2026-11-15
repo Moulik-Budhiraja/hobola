@@ -115,6 +115,11 @@ final class CallSession {
         record.appIDs = appIDs
     }
 
+    /// Where the call plays, read once both sides have started.
+    func setOutput(_ output: OutputRoute) {
+        record.output = output
+    }
+
     /// What the microphone heard just before the call's own capture began.
     struct MicLead: Sendable {
         let samples: [Float]
@@ -150,7 +155,15 @@ final class CallSession {
     /// audio waits in the stream meanwhile.
     func startMic(device: InputDevice?, lead: (@MainActor @Sendable () async -> MicLead?)? = nil) async throws {
         await stopMic()
-        let stream = try micCapture.start(device: device?.id)
+        guard !isStopped else { return }
+        let stream = try await micCapture.start(device: device?.id)
+        // Stopped while the microphone started. `stop` already ended the
+        // microphone side, and its transcriber may be in use by the next
+        // call, so nothing may read from it now.
+        guard !isStopped else {
+            micCapture.stop()
+            return
+        }
         micDeviceUID = device?.uid
         let captureStart = Date()
         let transcriber = micTranscriber
@@ -201,9 +214,14 @@ final class CallSession {
 
     /// Stops recording both tracks now. `stop` then finishes transcribing them.
     func stopCapturing() {
+        isStopped = true
         micCapture.stop()
         tap.stop()
     }
+
+    /// Set once the session stops. A microphone start still waiting then
+    /// gives up instead of recording for a session nobody owns.
+    private var isStopped = false
 
     /// Stops both tracks, saves what's left and returns the finished record.
     func stop() async -> CallRecord {
@@ -254,7 +272,13 @@ final class CallSession {
     /// Saves microphone lines once the call's audio has been transcribed past
     /// them, unless they turn out to be its echo.
     private func release(force: Bool) async {
-        let route = OutputRoute.current()
+        guard !pendingMic.isEmpty else { return }
+        // Reading the output device waits on the audio server, which can
+        // take a while when devices are changing, so it happens off the main
+        // thread. Lines are taken off `pendingMic` one at a time after this,
+        // with no wait in between, so a release running alongside another
+        // never handles the same line twice.
+        let route = await OutputRoute.read()
         let now = Date()
         while let utterance = pendingMic.first {
             let caughtUp = remoteThrough > utterance.end.addingTimeInterval(EchoFilter.slack) && !remoteSpeaking

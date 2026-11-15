@@ -175,6 +175,7 @@ final class Sharing {
     /// links people others claimed, and resends notes that changed here.
     func sync() async {
         guard let server, !isSyncing else { return }
+        HangWatch.mark("sync")
         isSyncing = true
         defer { isSyncing = false }
         do {
@@ -231,9 +232,52 @@ final class Sharing {
     /// Sends notes the server doesn't have yet and notes that changed here.
     /// Waits until speakers have loaded, or every line would go out as "Unknown".
     ///
-    /// Building what's sent for every note took two seconds on the main
-    /// thread, every two minutes. So each note is first compared by a cheap
-    /// stamp of what it's built from, and only built when that changed.
+    /// Each note is first compared by a cheap stamp of what it's built from,
+    /// and only built when that changed. Stamping still goes through every
+    /// line of every note, and building a note through all of its lines, so
+    /// both happen off the main thread, from a copy of the model.
+    ///
+    /// Nothing is stamped or built while a merge or rename can still be
+    /// undone for free, so its notes don't go out twice.
+    private func syncNotes(_ server: NotesServer) async {
+        guard let model, !model.speakers.isEmpty else { return }
+        guard await waitOutHoldOff(model) != nil else { return }
+        var changed = await changedNotes(model)
+        var stamped = false
+        while let id = changed.first {
+            // A change made while the last note was being sent waits too, and
+            // the list is made again: a rename can change notes it left out.
+            guard let waited = await waitOutHoldOff(model) else { return }
+            if waited {
+                changed = await changedNotes(model)
+                continue
+            }
+            changed.removeFirst()
+            // Built from the note as it is now, not from the list above.
+            // Forget can run between two of these, and a note it removed must
+            // not be sent.
+            let entry = published[id]
+            guard let built = await payload(for: id, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
+            else { continue }
+            // Renamed or merged while it was being built: wait that out and build it again.
+            if model.holdOff.remaining() > 0 {
+                changed.insert(id, at: 0)
+                continue
+            }
+            // Moved while it was being built: the next sync sends it where it is now.
+            guard published[id]?.spaceId == entry?.spaceId, published[id]?.folderId == entry?.folderId else { continue }
+            if let entry, entry.stamp == built.stamp { continue }
+            if built.payload.contentHash == entry?.contentHash {
+                published[id]?.stamp = built.stamp
+                stamped = true
+            } else if (try? await send(built.payload, threadId: id, server: server)) != nil {
+                published[id]?.stamp = built.stamp
+                stamped = true
+            }
+        }
+        if stamped { save() }
+    }
+
     /// Waits until no change made by hand can still be undone for free.
     /// True when it had to wait, nil when the sync was cancelled meanwhile.
     private func waitOutHoldOff(_ model: AppModel) async -> Bool? {
@@ -248,38 +292,55 @@ final class Sharing {
         return waited
     }
 
-    private func syncNotes(_ server: NotesServer) async {
-        guard let model, !model.speakers.isEmpty else { return }
-        // A merge or rename may still be undone, and its notes shouldn't go out twice.
-        guard await waitOutHoldOff(model) != nil else { return }
-        var stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
-        var stamped = false
-        for candidate in model.library.threads
-        where !candidate.isUnsorted && (candidate.parts.last?.note != nil || published[candidate.id] != nil) {
-            // The note as it is now. Forget can run between two of these,
-            // and a note it removed must not be sent from the earlier list.
-            // A change made while the last note was being sent waits too, and
-            // the stamps are made again so they describe the names being sent.
-            guard let waited = await waitOutHoldOff(model) else { return }
-            if waited {
-                stamps = SyncStamp(model: model, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+    /// The notes whose stamp differs from what was last sent, stamped off the main thread.
+    private func changedNotes(_ model: AppModel) async -> [Int] {
+        let source = await source(model)
+        let sentStamps = published.mapValues(\.stamp)
+        return await Task.detached(priority: .utility) {
+            let started = DispatchTime.now().uptimeNanoseconds
+            defer { HangWatch.markIfSlow("sync stamps (background)", since: started) }
+            let stamps = SyncStamp(source: source)
+            return source.library.threads.compactMap { thread in
+                guard !thread.isUnsorted, thread.parts.last?.note != nil || sentStamps[thread.id] != nil else { return nil }
+                return sentStamps[thread.id].flatMap { $0 } == stamps.stamp(thread) ? nil : thread.id
             }
-            guard let thread = model.library.thread(candidate.id) else { continue }
-            let entry = published[thread.id]
-            let stamp = stamps.stamp(thread)
-            if let entry, entry.stamp == stamp { continue }
-            let payload = payload(thread, spaceId: entry?.spaceId, folderId: entry?.folderId, model: model)
-            if payload.contentHash == entry?.contentHash {
-                published[thread.id]?.stamp = stamp
-                stamped = true
-            } else if (try? await send(payload, threadId: thread.id, server: server)) != nil {
-                published[thread.id]?.stamp = stamp
-                stamped = true
-            }
-            // Lets the app answer clicks between notes when many changed at once.
-            await Task.yield()
-        }
-        if stamped { save() }
+        }.value
+    }
+
+    /// A copy of what notes are built from, with the library as it is now.
+    /// `currentLibrary()` only includes changes made before it was called,
+    /// so a Forget made while it waited sends it round again: a library that
+    /// still has forgotten lines must never be what a note is built from.
+    private func source(_ model: AppModel) async -> SyncSource {
+        var library: Library
+        repeat {
+            let forgets = model.forgetCount
+            library = await model.currentLibrary()
+            if model.forgetCount == forgets { break }
+        } while true
+        return SyncSource(model: model, library: library, publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
+    }
+
+    /// A note's payload and stamp, built off the main thread from the note
+    /// as it is now. A note that changed while it was being built, such as
+    /// by Forget or a new line, is built again, so what's returned is never
+    /// older than the moment it's returned. Nil once the note is gone, or if
+    /// it keeps changing faster than it can be built; the next sync tries again.
+    private func payload(for id: Int, spaceId: String?, folderId: String?, model: AppModel) async
+        -> (payload: NotePayload, stamp: String)?
+    {
+        let key = sourceKey(id)
+        return await SyncSource.checked(
+            snapshot: { await source(model) },
+            build: { source in
+                guard let thread = source.library.thread(id) else { return nil }
+                return (
+                    payload: NotePayload(
+                        thread: thread, source: source, sourceKey: key, spaceId: spaceId, folderId: folderId),
+                    stamp: SyncStamp(source: source).stamp(thread)
+                )
+            },
+            unchanged: { then, now in then.builds(id, sameAs: now) })
     }
 
     // MARK: - Forgetting
@@ -321,12 +382,6 @@ final class Sharing {
 
     // MARK: - Publishing
 
-    private func payload(_ thread: Library.Thread, spaceId: String?, folderId: String?, model: AppModel) -> NotePayload {
-        NotePayload(
-            thread: thread, model: model, sourceKey: sourceKey(thread.id), spaceId: spaceId, folderId: folderId,
-            publishedIds: published.mapValues(\.id), ownerMemberId: me?.user.id)
-    }
-
     @discardableResult
     private func send(_ payload: NotePayload, threadId: Int, server: NotesServer) async throws -> Published {
         struct Created: Decodable { let id: String }
@@ -337,35 +392,76 @@ final class Sharing {
         save()
         // Forgotten while it was being sent, such as a first Copy Link still
         // on its way: it comes straight down again.
-        if let model, model.library.thread(threadId) == nil {
+        if let model, await model.currentLibrary().thread(threadId) == nil {
             await unpublish([threadId])
             throw CancellationError()
         }
         return entry
     }
 
+    /// The newest move asked for each note, and the move of it being sent.
+    @ObservationIgnored private var latestMove: [Int: Int] = [:]
+    @ObservationIgnored private var moving: [Int: Task<Void, Never>] = [:]
+    /// Where each note being moved was last confirmed by the server: what a
+    /// failed move puts back. A skipped move never reached the server, so the
+    /// place it showed can't be put back.
+    @ObservationIgnored private var confirmed: [Int: (entry: Published?, copy: SharedNote?)] = [:]
+
     /// Moves a note to a space or folder, or back to only My notes with a nil space.
     /// Shows the move at once and puts it back if the server refuses it.
+    ///
+    /// Moves of one note go to the server one at a time, in the order they
+    /// were asked for. A move that a newer one replaced before it was sent
+    /// is skipped, and one that fails after a newer one was asked for leaves
+    /// the newer one showing, so an older move never undoes a newer one.
     func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async {
         guard let server, let model else { return }
+        let number = (latestMove[thread.id] ?? 0) + 1
+        latestMove[thread.id] = number
         let previous = published[thread.id]
         let previousCopy = previous.flatMap { copies[$0.id] }
+        // With no move of this note in flight, what shows now is what the server has.
+        if moving[thread.id] == nil { confirmed[thread.id] = (previous, previousCopy) }
         if var entry = previous {
             entry.spaceId = spaceId
             entry.folderId = spaceId == nil ? nil : folderId
             published[thread.id] = entry
             copies[entry.id] = previousCopy?.moved(to: spaceId, folderId: entry.folderId, in: spaceId.flatMap(space))
         }
-        do {
-            try await send(payload(thread, spaceId: spaceId, folderId: folderId, model: model), threadId: thread.id, server: server)
-            lastError = nil
-            await refreshCopies()
-        } catch is CancellationError {
-            // The note was forgotten while it moved, and is already taken down.
-        } catch {
-            published[thread.id] = previous
-            if let previous { copies[previous.id] = previousCopy }
-            lastError = error.localizedDescription
+        let before = moving[thread.id]
+        let task = Task { [weak self] in
+            await before?.value
+            guard let self else { return }
+            @MainActor func isLatest() -> Bool { self.latestMove[thread.id] == number }
+            guard isLatest() else { return }
+            do {
+                guard let built = await self.payload(for: thread.id, spaceId: spaceId, folderId: folderId, model: model)
+                else {
+                    // Gone means forgotten; otherwise it kept changing, so the move is put back.
+                    if await model.currentLibrary().thread(thread.id) == nil { throw CancellationError() }
+                    throw NotesServer.Failure.server(status: 0, message: "The note changed while it was moving. Try again.")
+                }
+                // Replaced by a newer move while it was built, which goes next.
+                guard isLatest() else { return }
+                let sent = try await self.send(built.payload, threadId: thread.id, server: server)
+                self.confirmed[thread.id] = (sent, self.copies[sent.id]?.moved(to: sent.spaceId, folderId: sent.folderId, in: sent.spaceId.flatMap(self.space)))
+                self.lastError = nil
+                await self.refreshCopies()
+            } catch is CancellationError {
+                // The note was forgotten while it moved, and is already taken down.
+            } catch {
+                guard isLatest() else { return }
+                let back = self.confirmed[thread.id] ?? (previous, previousCopy)
+                self.published[thread.id] = back.entry
+                if let entry = back.entry { self.copies[entry.id] = back.copy }
+                self.lastError = error.localizedDescription
+            }
+        }
+        moving[thread.id] = task
+        await task.value
+        if moving[thread.id] == task {
+            moving[thread.id] = nil
+            confirmed[thread.id] = nil
         }
     }
 
@@ -388,7 +484,10 @@ final class Sharing {
     private func synced(_ thread: Library.Thread, server: NotesServer) async throws -> Published {
         if let entry = published[thread.id] { return entry }
         guard let model else { throw NotesServer.Failure.signedOut }
-        return try await send(payload(thread, spaceId: nil, folderId: nil, model: model), threadId: thread.id, server: server)
+        guard let built = await payload(for: thread.id, spaceId: nil, folderId: nil, model: model) else {
+            throw CancellationError()
+        }
+        return try await send(built.payload, threadId: thread.id, server: server)
     }
 
     /// Copies a link to the note, made with this access if there isn't one yet.

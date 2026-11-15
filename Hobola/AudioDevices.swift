@@ -3,7 +3,7 @@ import Foundation
 
 /// A microphone Core Audio knows about. `uid` stays the same across
 /// restarts and reconnects, so it's what the chosen input is saved as.
-struct InputDevice: Hashable, Identifiable {
+struct InputDevice: Hashable, Identifiable, Sendable {
     let id: AudioDeviceID
     let uid: String
     let name: String
@@ -38,13 +38,33 @@ struct InputDevice: Hashable, Identifiable {
         }
     }
 
+    /// The microphones and the defaults, read together. Core Audio can take
+    /// a long time to answer while a device comes or goes, which is exactly
+    /// when these are read, so this is for background threads.
+    struct Snapshot: Sendable {
+        let all: [InputDevice]
+        /// The system's default input, whatever it is.
+        let systemDefault: InputDevice?
+        /// What "System Default" records from.
+        let forDefault: InputDevice?
+    }
+
+    static func snapshot() -> Snapshot {
+        let devices = all()
+        let systemDefault = systemDefault(in: devices)
+        return Snapshot(all: devices, systemDefault: systemDefault, forDefault: forDefault(in: devices, systemDefault: systemDefault))
+    }
+
     /// What "System Default" records from: the system's default input, unless
     /// that's a Bluetooth headset. macOS makes AirPods the default input
     /// whenever they connect, and recording from them all day would leave
     /// them in call mode, so the Mac's own microphone is used instead.
     static func forDefault() -> InputDevice? {
         let devices = all()
-        let systemDefault = systemDefault(in: devices)
+        return forDefault(in: devices, systemDefault: systemDefault(in: devices))
+    }
+
+    private static func forDefault(in devices: [InputDevice], systemDefault: InputDevice?) -> InputDevice? {
         if let systemDefault, !systemDefault.isBluetooth { return systemDefault }
         let skipped = [kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate]
         return devices.first { $0.transport == kAudioDeviceTransportTypeBuiltIn }

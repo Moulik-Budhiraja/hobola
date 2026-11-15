@@ -40,12 +40,21 @@ final class AppModel {
     }
     private(set) var isListening = false {
         didSet {
-            libraryCache = nil
+            libraryInputsChanged()
             updateBeacon()
         }
     }
     /// Every saved utterance, oldest first.
-    private(set) var segments: [TranscriptSegment] = [] { didSet { libraryCache = nil; todayCache = nil } }
+    private(set) var segments: [TranscriptSegment] = [] {
+        didSet {
+            segmentChanges += 1
+            libraryInputsChanged()
+            todayCache = nil
+        }
+    }
+    /// Goes up with every change to `segments`, so work done from a copy of
+    /// them can tell whether the copy is still current.
+    @ObservationIgnored private var segmentChanges = 0
     private(set) var partialText: String?
     /// Pausing yourself lasts through quitting, restarts and updates.
     private(set) var pauseReasons: Set<PauseReason> = AppModel.savedPause().paused ? [.user] : []
@@ -72,20 +81,37 @@ final class AppModel {
     /// When a pause for a while ends by itself. Nil when paused until resumed.
     var pauseUntil: Date? = AppModel.savedPause().until
     @ObservationIgnored var pauseEndTask: Task<Void, Never>?
-    private(set) var speakers: [UUID: SpeakerProfile] = [:] { didSet { libraryCache = nil; todayCache = nil } }
+    /// Every voice, as the speaker registry last saved them. The registry
+    /// saves after every utterance, mostly to update voices and how much
+    /// each person has said, which nothing built from the transcript shows.
+    /// So the library and today's lines are only built again when something
+    /// they show changes: a name, a number, a merge.
+    private(set) var speakers: [UUID: SpeakerProfile] = [:] {
+        didSet {
+            let shown = Self.shownFields(speakers)
+            guard shown != shownSpeakers else { return }
+            shownSpeakers = shown
+            libraryInputsChanged()
+            todayCache = nil
+        }
+    }
+    @ObservationIgnored private var shownSpeakers: [UUID: ShownSpeaker] = [:]
     /// Topics from the segmenter, oldest first.
-    private(set) var topics: [Topic] = [] { didSet { libraryCache = nil } }
+    private(set) var topics: [Topic] = [] { didSet { libraryInputsChanged() } }
     /// Notes by topic ID.
-    private(set) var notes: [Int: Note] = [:] { didSet { libraryCache = nil } }
+    private(set) var notes: [Int: Note] = [:] { didSet { libraryInputsChanged() } }
     /// Utterance ID to its topic assignment.
-    private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryCache = nil } }
+    private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryInputsChanged() } }
     /// Ticks every minute so "live" and "now" stay current.
-    private var minute = Date() { didSet { libraryCache = nil } }
-    @ObservationIgnored private var libraryCache: Library?
+    private var minute = Date() { didSet { libraryInputsChanged() } }
     /// The threads of the last library, so only changed ones are built again.
+    /// Only the library build running at the time uses it, and there's only
+    /// ever one, so it's never touched from two threads at once.
     @ObservationIgnored private let libraryThreads = Library.Cache()
-    /// Goes up each time the library is rebuilt, so search knows when to index again.
+    /// Goes up each time a new library is published, so search knows when to index again.
     @ObservationIgnored private(set) var libraryVersion = 0
+    /// Builds the library off the main thread and publishes it to `library`.
+    @ObservationIgnored private let libraryBuilds = LatestBuild(Library())
     @ObservationIgnored private var todayCache: (day: Date, lines: [TranscriptLine])?
     /// Number of older utterances still waiting for speaker labels.
     private(set) var backfillRemaining = 0
@@ -147,6 +173,9 @@ final class AppModel {
     private var speakerPass: SpeakerPass?
     private var speakerPassTask: Task<Void, Never>?
     private var isSpeakerPassRunning = false
+    /// A speaker or language pass is rewriting lines now. Both save only
+    /// once a batch is done, so quitting meanwhile loses the batch.
+    var isPassRunning: Bool { isSpeakerPassRunning }
     /// End of the newest utterance the last pass over the open conversation saw.
     private var lastOpenPassThrough = Date.distantPast
     private var lastOpenPassAt = Date.distantPast
@@ -173,10 +202,11 @@ final class AppModel {
     private var isReconciling = false
     private var needsReconcile = false
     private var needsRestart = false
-    /// Microphones connected now, kept current as they come and go.
-    private(set) var inputDevices = InputDevice.all()
+    /// Microphones connected now, kept current as they come and go. Read
+    /// off the main thread, so empty for a moment at launch.
+    private(set) var inputDevices: [InputDevice] = []
     /// What "System Default" records from, which skips Bluetooth headsets.
-    private(set) var defaultInput = InputDevice.forDefault()
+    private(set) var defaultInput: InputDevice?
     /// The microphone capture is running on.
     @ObservationIgnored private var captureDeviceUID: String?
     /// The microphone chosen in Settings or the menu bar. Nil follows the
@@ -214,6 +244,7 @@ final class AppModel {
     private static let startingDeviceKey = "startingInputDeviceUID"
 
     init() {
+        setUpLibraryBuilds()
         palette.model = self
         if UserDefaults.standard.string(forKey: Self.startingDeviceKey) != nil {
             UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
@@ -258,19 +289,70 @@ final class AppModel {
     static let showLiveTranscriptKey = "showLiveTranscript"
     static let recordCallsKey = "recordCalls"
 
-    /// Topics, notes and transcript arranged as notes. Rebuilt only after
-    /// something it depends on changes.
-    var library: Library {
-        // Reading these makes views that use the library update when they change.
-        _ = (isListening, segments, speakers, topics, notes, topicAssignments, minute)
-        if let libraryCache { return libraryCache }
-        let library = Library(
-            segments: segments, topics: topics, notes: notes, assignments: topicAssignments,
-            isListening: isListening, now: Date(), cache: libraryThreads,
-            speaker: { [self] in speaker(for: $0) })
-        libraryCache = library
-        libraryVersion += 1
-        return library
+    /// Topics, notes and transcript arranged as notes.
+    ///
+    /// Built off the main thread whenever something it's built from changes,
+    /// and published here when done. Building it means going through every
+    /// line ever heard, which with a few weeks of speech held up the app for
+    /// up to a second and a half each time a line was heard, on top of every
+    /// view that shows it drawing again. Now views only update when a new
+    /// library arrives. It can be a moment behind; code that must see the
+    /// lines as they are right now, such as sending notes after Forget, uses
+    /// `currentLibrary()`.
+    private(set) var library = Library()
+
+    /// Builds the library off the main thread after each change to what
+    /// it's built from. See `LatestBuild` for the order builds run and publish in.
+    private func libraryInputsChanged() {
+        libraryBuilds.changed()
+    }
+
+    private func setUpLibraryBuilds() {
+        libraryBuilds.snapshot = { [weak self] in
+            guard let self else { return { Library() } }
+            let (segments, topics, notes, assignments, speakers) = (
+                segments, topics, notes, topicAssignments, speakers
+            )
+            let (isListening, cache) = (isListening, libraryThreads)
+            return {
+                let started = DispatchTime.now().uptimeNanoseconds
+                defer { HangWatch.markIfSlow("library build (background)", since: started) }
+                return Library(
+                    segments: segments, topics: topics, notes: notes, assignments: assignments,
+                    isListening: isListening, now: Date(), cache: cache,
+                    speaker: { Self.speaker(for: $0, in: speakers) })
+            }
+        }
+        libraryBuilds.publish = { [weak self] built in
+            self?.library = built
+            self?.libraryVersion += 1
+        }
+    }
+
+    /// The library built from everything as it was when this was called,
+    /// waiting for a build if anything changed since the last one.
+    func currentLibrary() async -> Library {
+        await libraryBuilds.current()
+    }
+
+    /// What the library and today's lines show of a voice.
+    struct ShownSpeaker: Hashable {
+        let number: Int?
+        let name: String?
+        let isMe: Bool
+        let discarded: Bool
+        let mergedInto: UUID?
+        let memberId: String?
+        let contactId: String?
+        let isProvisional: Bool
+    }
+
+    private static func shownFields(_ speakers: [UUID: SpeakerProfile]) -> [UUID: ShownSpeaker] {
+        speakers.mapValues {
+            ShownSpeaker(
+                number: $0.number, name: $0.name, isMe: $0.isMe, discarded: $0.discarded, mergedInto: $0.mergedInto,
+                memberId: $0.memberId, contactId: $0.contactId, isProvisional: $0.isProvisional)
+        }
     }
 
     /// Today's lines for the menu bar transcript. Rebuilt only after lines or
@@ -280,6 +362,8 @@ final class AppModel {
         _ = (segments, speakers)
         let startOfDay = Calendar.current.startOfDay(for: Date())
         if let todayCache, todayCache.day == startOfDay { return todayCache.lines }
+        let buildStarted = DispatchTime.now().uptimeNanoseconds
+        defer { HangWatch.markIfSlow("today lines", since: buildStarted) }
         let lines = segments.filter { $0.start >= startOfDay }.flatMap { segment -> [TranscriptLine] in
             guard let turns = segment.turns, !turns.isEmpty else {
                 return [
@@ -432,7 +516,12 @@ final class AppModel {
     /// to go off the record: the audio, the transcript lines, where they were
     /// filed, what's being said right now, and the copies the agents were
     /// given to read. It can't be undone.
+    /// How many times Forget has run, so work that waited on the library can
+    /// tell whether lines were taken away meanwhile.
+    @ObservationIgnored private(set) var forgetCount = 0
+
     func forget(last seconds: TimeInterval) {
+        forgetCount += 1
         let now = Date()
         let cutoff = now.addingTimeInterval(-seconds)
         forgottenRanges.append(cutoff...now)
@@ -492,8 +581,9 @@ final class AppModel {
         await Task.detached { Self.removeRuns(mentioning: ids, anyFiled: anyFiled) }.value
         await reloadNotes()
         // A note with no lines left isn't built here any more, so its
-        // published copy has to be taken down by name.
-        let library = library
+        // published copy has to be taken down by name. The library is built
+        // off the main thread, so wait for one that has the removal in it.
+        let library = await currentLibrary()
         await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
     }
 
@@ -703,14 +793,33 @@ final class AppModel {
 
     /// Reads topics and notes from disk. The segmenter and note writer save
     /// them from their own background stores.
+    ///
+    /// The files are read and decoded off the main thread: topics.json grows
+    /// by a few thousand lines a day and decoding it took a noticeable pause
+    /// each time. Reloads run one at a time in the order asked for, so an
+    /// older read can never land after a newer one, and a caller that awaits
+    /// this sees the files as they were when it asked or later. What hasn't
+    /// changed is left alone, so the library isn't rebuilt for nothing.
     func reloadNotes() async {
-        let topicData = await TopicStore().data
-        let noteData = await NoteStore().data
-        topics = topicData.topics
-        notes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
-        topicAssignments = Dictionary(
+        HangWatch.mark("reload notes")
+        await reloads.run { [weak self] in
+            let (topicData, noteData) = await Task.detached(priority: .userInitiated) {
+                (TopicStore.read(), NoteStore.read())
+            }.value
+            self?.apply(topicData, noteData)
+        }
+    }
+
+    @ObservationIgnored private let reloads = InOrder()
+
+    private func apply(_ topicData: TopicStore.Stored, _ noteData: NoteStore.Stored) {
+        if topics != topicData.topics { topics = topicData.topics }
+        let newNotes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
+        if notes != newNotes { notes = newNotes }
+        let newAssignments = Dictionary(
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
             uniquingKeysWith: { first, _ in first })
+        if topicAssignments != newAssignments { topicAssignments = newAssignments }
     }
 
     // MARK: - Changes by hand
@@ -792,7 +901,8 @@ final class AppModel {
         }
         Vocabulary.forget(topics: moved.emptied)
         await reloadNotes()
-        let library = library
+        // Built off the main thread: wait for a library that has the move in it.
+        let library = await currentLibrary()
         await sharing.unpublish(moved.emptied.filter { library.thread($0) == nil })
         #if DEBUG
             // Test runs don't start the agents.
@@ -973,6 +1083,10 @@ final class AppModel {
     /// Follows merges so old transcript lines show the speaker they now
     /// belong to. A discarded voice is nobody.
     func speaker(for id: UUID?) -> SpeakerProfile? {
+        Self.speaker(for: id, in: speakers)
+    }
+
+    nonisolated static func speaker(for id: UUID?, in speakers: [UUID: SpeakerProfile]) -> SpeakerProfile? {
         var current = id.flatMap { speakers[$0] }
         while let next = current?.mergedInto {
             current = speakers[next]
@@ -1131,25 +1245,32 @@ final class AppModel {
             if UserDefaults.standard.object(forKey: Self.speakerPassKey) == nil, let self {
                 // First run: start from the latest conversation. Older ones keep
                 // their labels until Recheck.
+                let started = DispatchTime.now().uptimeNanoseconds
                 self.speakerPassFinishedThrough =
                     SpeakerPass.chunks(self.segments.filter { $0.track != .mic }).last?.first?.start
                     .addingTimeInterval(-1) ?? Date()
+                HangWatch.markIfSlow("speaker chunks: first run", since: started)
             }
             if !UserDefaults.standard.bool(forKey: Self.callRelabelKey), let self {
                 // Recent calls were labelled when a voice heard at length could still
                 // match someone who only sounds alike, so they are labelled once more.
                 let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+                let beforeStarted = DispatchTime.now().uptimeNanoseconds
                 let before = Dictionary(self.segments.map { ($0.id, $0.turns) }, uniquingKeysWith: { first, _ in first })
+                HangWatch.markIfSlow("call relabel: lines before", since: beforeStarted)
                 var labelledAll = true
+                HangWatch.mark("relabel calls")
                 for call in CallStore.load() where call.speakersSettled == true && call.startedAt > cutoff {
                     let labelled = await self.relabelSpeakers(from: call.startedAt, to: call.endedAt ?? call.startedAt)
                     labelledAll = labelledAll && labelled
                 }
                 // Notes already written name the old speakers, so they are written
                 // again, and so is one being written now, which read the old labels.
+                let staleStarted = DispatchTime.now().uptimeNanoseconds
                 let stale = Set(
                     self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
                         .compactMap { self.topicAssignments[$0.id]?.topic })
+                HangWatch.markIfSlow("call relabel: changed lines", since: staleStarted)
                 if !stale.isEmpty {
                     await self.noteWriter.forgot()
                     try? await self.noteWriter.notes.remove(stale)
@@ -1193,6 +1314,7 @@ final class AppModel {
     private static let languageRewriteWindow: TimeInterval = 3 * 24 * 3600
 
     private func runLanguagePass(limit: Int = 20) async {
+        HangWatch.mark("language pass")
         // A line is left for a moment so the pass never races its saving.
         let settled = Date().addingTimeInterval(-20)
         // Whether a line reads as English is worked out once per line and off
@@ -1200,8 +1322,12 @@ final class AppModel {
         // milliseconds a line, which over every saved line froze the app.
         let unjudged = segments.filter { $0.language == nil && $0.end < settled && suspectLines[$0.id] == nil }
         if !unjudged.isEmpty {
+            let judgeStarted = Date()
             let verdicts = await Task.detached(priority: .utility) { LanguagePass.suspects(unjudged) }.value
             suspectLines.merge(verdicts) { _, new in new }
+            HangWatch.mark(
+                "language pass: judged \(unjudged.count) lines in \(Int(Date().timeIntervalSince(judgeStarted) * 1000)) ms, "
+                    + "\(verdicts.values.filter { $0 }.count) may not be English")
         }
         func isDue(_ segment: TranscriptSegment) -> Bool {
             segment.language == nil && segment.end < settled && suspectLines[segment.id] == true
@@ -1281,11 +1407,14 @@ final class AppModel {
 
     private func runSpeakerPasses() async {
         guard let speakerPass, speakerRecheckProgress == nil, !isSpeakerPassRunning else { return }
+        HangWatch.mark("speaker pass")
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
 
         let finished = speakerPassFinishedThrough
+        let chunksStarted = DispatchTime.now().uptimeNanoseconds
         let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished && $0.track != .mic })
+        HangWatch.markIfSlow("speaker chunks: pass", since: chunksStarted)
         let now = Date()
         for (index, chunk) in chunks.enumerated() {
             guard let last = chunk.last else { continue }
@@ -1315,11 +1444,13 @@ final class AppModel {
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
         // Whole conversations, so each voice is judged on everything it said.
+        let chunksStarted = DispatchTime.now().uptimeNanoseconds
         let around = SpeakerPass.chunks(segments.filter { $0.track != .mic }).filter { chunk in
             guard let first = chunk.first, let last = chunk.last else { return false }
             return last.end > start.addingTimeInterval(-SpeakerPass.conversationGap)
                 && first.start < end.addingTimeInterval(SpeakerPass.conversationGap)
         }
+        HangWatch.markIfSlow("speaker chunks: relabel", since: chunksStarted)
         var labelledAll = true
         for chunk in around {
             let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false)
@@ -1336,14 +1467,18 @@ final class AppModel {
     /// by hand keep it.
     func recheckSpeakers() {
         guard let speakerPass, let registry, speakerRecheckProgress == nil, backfillRemaining == 0 else { return }
+        let countStarted = DispatchTime.now().uptimeNanoseconds
         speakerRecheckProgress = (0, SpeakerPass.chunks(segments.filter { $0.track != .mic }).count)
+        HangWatch.markIfSlow("speaker chunks: recheck count", since: countStarted)
         speakerRecheckSummary = nil
         Task {
             while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
             isSpeakerPassRunning = true
             defer { isSpeakerPassRunning = false }
             // Read after the wait: the pass that just finished may have changed the lines.
+            let chunksStarted = DispatchTime.now().uptimeNanoseconds
             let chunks = SpeakerPass.chunks(segments.filter { $0.track != .mic })
+            HangWatch.markIfSlow("speaker chunks: recheck", since: chunksStarted)
             speakerRecheckProgress = (0, chunks.count)
 
             var heard: [(found: SpeakerPass.Heard, offset: Int)] = []
@@ -1387,7 +1522,10 @@ final class AppModel {
     /// turns. Returns how many lines changed.
     @discardableResult
     private func applySpeakers(_ update: SpeakerPass.Update, prune: Bool = false) async -> Int {
+        HangWatch.mark("apply speakers: \(update.turns.count) lines")
+        let indexStarted = DispatchTime.now().uptimeNanoseconds
         let index = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        HangWatch.markIfSlow("apply speakers: index", since: indexStarted)
         var turnsByDay: [Date: [UUID: [SpeakerTurn]]] = [:]
         var wordsByDay: [Date: [UUID: [TimedWord]]] = [:]
         var changed = 0
@@ -1419,10 +1557,35 @@ final class AppModel {
             }
         }
 
+        // Counted off the main thread: it goes through every line ever
+        // heard. The count is only used if no line and no speaker changed
+        // while it ran: a pruning recount treats a voice no line uses as
+        // unused, and a line given to a new voice meanwhile, or a merge undone
+        // meanwhile, would make it look unused. Lines that keep changing, such
+        // as during a long iPhone import, are counted here on the main thread
+        // as before, after a few tries. The registry checks once more that
+        // the merges the count went by are still its own (see `recount`).
+        var counted: (stats: [UUID: SpeechStats], speakers: [UUID: SpeakerProfile])?
+        for _ in 0..<3 {
+            let (changes, segments, speakers) = (segmentChanges, segments, speakers)
+            let result = await Task.detached(priority: .utility) { Self.speechStats(segments, speakers: speakers) }.value
+            if changes == segmentChanges && speakers == self.speakers {
+                counted = (result, speakers)
+                break
+            }
+        }
+        let used = counted ?? (Self.speechStats(segments, speakers: speakers), speakers)
+        await registry?.recount(used.stats, prune: prune, countedWith: used.speakers.mapValues(\.mergedInto))
+        return changed
+    }
+
+    nonisolated private static func speechStats(
+        _ segments: [TranscriptSegment], speakers: [UUID: SpeakerProfile]
+    ) -> [UUID: SpeechStats] {
         var stats: [UUID: SpeechStats] = [:]
         for segment in segments {
             for turn in segment.turns ?? [] {
-                guard let id = speaker(for: turn.speakerId)?.id ?? turn.speakerId else { continue }
+                guard let id = speaker(for: turn.speakerId, in: speakers)?.id ?? turn.speakerId else { continue }
                 let time = segment.start.addingTimeInterval(turn.start)
                 var stat = stats[id] ?? SpeechStats(seconds: 0, first: time, last: time)
                 stat.seconds += turn.end - turn.start
@@ -1431,8 +1594,7 @@ final class AppModel {
                 stats[id] = stat
             }
         }
-        await registry?.recount(stats, prune: prune)
-        return changed
+        return stats
     }
 
     private static func clip(of turn: SpeakerTurn, in samples: [Float]) -> [Float] {
@@ -1503,36 +1665,75 @@ final class AppModel {
                 mSelector: selector,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) {
-                [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    let wasConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
-                    self.inputDevices = InputDevice.all()
-                    self.defaultInput = InputDevice.forDefault()
-                    let isConnected = self.inputDevices.contains { $0.uid == self.inputDeviceUID }
-                    // The chosen microphone came back, so switch to it from the default.
-                    if self.inputDeviceUID != nil, !wasConnected, isConnected {
-                        self.useChosenDevice()
-                    }
-                    // Capture stays on one microphone, so it moves when the
-                    // one it should use changes, such as the system default.
-                    // A microphone appearing can also be what a failed start
-                    // was waiting for.
-                    if let session = self.callSession {
-                        if self.callInputDevice()?.uid != session.micDeviceUID {
-                            Task { await self.restartCapture() }
-                        }
-                        return
-                    }
-                    let wanted = self.deviceToCapture()?.uid
-                    let moved = self.captureTask != nil && wanted != self.captureDeviceUID
-                    let unblocked = self.captureTask == nil && self.isFailed && wanted != nil
-                    if moved || unblocked {
-                        Task { await self.restartCapture() }
-                    }
+            AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &address, Self.deviceListenerQueue
+            ) { [weak self] _, _ in
+                // Read on `deviceQueue`, then hand over to the main thread
+                // without waiting for it.
+                Self.deviceQueue.async {
+                    let devices = InputDevice.snapshot()
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.devicesChanged(devices) } }
                 }
             }
+        }
+        Self.deviceQueue.async { [weak self] in
+            let devices = InputDevice.snapshot()
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.devicesChanged(devices) } }
+        }
+    }
+
+    /// Where Core Audio tells Hobola about microphones coming and going.
+    /// Never the main queue: Core Audio delivers a listener by waiting for
+    /// its queue, and if the main thread was meanwhile in a Core Audio call
+    /// that waits for that delivery to finish, such as stopping capture on a
+    /// microphone that just disappeared, neither could go on and the app
+    /// froze for good. The listeners only queue a read and return, so a
+    /// delivery never waits on Core Audio either.
+    nonisolated private static let deviceListenerQueue = DispatchQueue(
+        label: "dev.moulik.hobola.devices.listeners", qos: .userInitiated)
+    /// Where the microphones are read. It's serial, so snapshots are read in
+    /// the order the changes came and reach the main queue in that order,
+    /// and the last one applied is the newest.
+    nonisolated private static let deviceQueue = DispatchQueue(label: "dev.moulik.hobola.devices", qos: .userInitiated)
+
+    /// The microphones as they are now, read off the main thread.
+    nonisolated private static func readDevices() async -> InputDevice.Snapshot {
+        await withCheckedContinuation { done in
+            deviceQueue.async { done.resume(returning: InputDevice.snapshot()) }
+        }
+    }
+
+    /// Counts device lists applied, and keeps the newest, so a capture that
+    /// was starting meanwhile can tell its microphone went out of date.
+    @ObservationIgnored private var deviceChanges = 0
+    @ObservationIgnored private var latestDevices: InputDevice.Snapshot?
+
+    private func devicesChanged(_ devices: InputDevice.Snapshot) {
+        deviceChanges += 1
+        latestDevices = devices
+        let wasConnected = inputDevices.contains { $0.uid == inputDeviceUID }
+        if inputDevices != devices.all { inputDevices = devices.all }
+        if defaultInput != devices.forDefault { defaultInput = devices.forDefault }
+        let isConnected = inputDevices.contains { $0.uid == inputDeviceUID }
+        // The chosen microphone came back, so switch to it from the default.
+        if inputDeviceUID != nil, !wasConnected, isConnected {
+            useChosenDevice()
+        }
+        // Capture stays on one microphone, so it moves when the
+        // one it should use changes, such as the system default.
+        // A microphone appearing can also be what a failed start
+        // was waiting for.
+        if let session = callSession {
+            if callInputDevice(in: devices)?.uid != session.micDeviceUID {
+                Task { await restartCapture() }
+            }
+            return
+        }
+        let wanted = deviceToCapture(in: devices)?.uid
+        let moved = captureTask != nil && wanted != captureDeviceUID
+        let unblocked = captureTask == nil && isFailed && wanted != nil
+        if moved || unblocked {
+            Task { await restartCapture() }
         }
     }
 
@@ -1579,22 +1780,27 @@ final class AppModel {
 
     /// The chosen microphone if it's connected and working, otherwise what
     /// "System Default" records from.
-    private func deviceToCapture() -> InputDevice? {
+    private func deviceToCapture(in devices: InputDevice.Snapshot) -> InputDevice? {
         let chosen = usingDefaultForNow ? nil : inputDeviceUID
-        return chosen.flatMap { uid in inputDevices.first { $0.uid == uid } } ?? InputDevice.forDefault()
+        return chosen.flatMap { uid in devices.all.first { $0.uid == uid } } ?? devices.forDefault
     }
 
     /// The microphone for a call: the chosen one, otherwise the system's
     /// default input even if it's a Bluetooth headset. The call app already
     /// put the headset in call mode, and it's the microphone the call hears.
-    private func callInputDevice() -> InputDevice? {
+    private func callInputDevice(in devices: InputDevice.Snapshot) -> InputDevice? {
         let chosen = usingDefaultForNow ? nil : inputDeviceUID
-        return chosen.flatMap { uid in inputDevices.first { $0.uid == uid } } ?? InputDevice.systemDefault()
-            ?? InputDevice.forDefault()
+        return chosen.flatMap { uid in devices.all.first { $0.uid == uid } } ?? devices.systemDefault
+            ?? devices.forDefault
     }
 
     private var isFailed: Bool {
         if case .failed = status { true } else { false }
+    }
+
+    /// Whether in-person listening should be running now, as `reconcileCapture` decides it.
+    private var wantsInPersonCapture: Bool {
+        pauseReasons.isEmpty && !(recordCalls && detectedCall != nil)
     }
 
     private func restartCapture() async {
@@ -1626,7 +1832,7 @@ final class AppModel {
             // finishes, so nothing said meanwhile is lost.
             if let callSession, !onCall {
                 callSession.stopCapturing()
-                if shouldRun, captureTask == nil { startCapture() }
+                if shouldRun, captureTask == nil { await startCapture() }
                 await stopCallCapture()
             }
             var startedCall = false
@@ -1648,7 +1854,7 @@ final class AppModel {
                     await startCallCapture()
                 }
             } else if shouldRun {
-                if captureTask == nil { startCapture() }
+                if captureTask == nil { await startCapture() }
             } else {
                 status = .paused
             }
@@ -1656,11 +1862,18 @@ final class AppModel {
         updateCallLead()
     }
 
-    private func startCapture() {
+    /// Only called from `reconcileCapture`, which runs one at a time, so no
+    /// second capture can start while this one waits for the microphone.
+    private func startCapture() async {
         guard let transcriber else { return }
         let stream: AsyncStream<[Float]>
+        let seenDeviceChanges = deviceChanges
+        let devices = await Self.readDevices()
+        // Paused, or a call started, while the microphones were read. The
+        // reconcile that asked for this runs again and does what's wanted now.
+        guard wantsInPersonCapture else { return }
+        let device = deviceToCapture(in: devices)
         do {
-            let device = deviceToCapture()
             if let device, device.uid == inputDeviceUID {
                 UserDefaults.standard.set(device.uid, forKey: Self.startingDeviceKey)
                 Task { [weak self] in
@@ -1671,8 +1884,7 @@ final class AppModel {
                     }
                 }
             }
-            stream = try capture.start(device: device?.id)
-            captureDeviceUID = device?.uid
+            stream = try await capture.start(device: device?.id)
         } catch {
             UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
             status = .failed(error.localizedDescription)
@@ -1690,6 +1902,23 @@ final class AppModel {
                 await self.hardwareChanged()
             }
             return
+        }
+        // Paused, or a call started, while the microphone started. Nothing
+        // it heard is kept.
+        guard wantsInPersonCapture else {
+            UserDefaults.standard.removeObject(forKey: Self.startingDeviceKey)
+            capture.stop()
+            return
+        }
+        captureDeviceUID = device?.uid
+        // The microphones changed while this one started, and it's no longer
+        // the one to use. `devicesChanged` saw no capture running then, so
+        // the reconcile running this restarts it.
+        if deviceChanges != seenDeviceChanges, let latest = latestDevices,
+            deviceToCapture(in: latest)?.uid != device?.uid
+        {
+            needsRestart = true
+            needsReconcile = true
         }
         startFailures = 0
         status = .listening
@@ -1805,7 +2034,7 @@ final class AppModel {
             let now = Date()
             let handedOver = inPerson == nil ? 0 : inPersonSpeechSince.map { now.timeIntervalSince($0) + 1.5 } ?? 1
             record = CallRecord.new(
-                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: OutputRoute.current(),
+                title: title, appIDs: call.apps.compactMap(\.bundleIDs.first), output: .unknown,
                 at: now.addingTimeInterval(-max(lead?.keptSeconds ?? 0, handedOver)))
         }
         pausedCall = nil
@@ -1820,9 +2049,20 @@ final class AppModel {
         callSession = session
         status = .onCall(title)
         // Both sides start before anything is awaited, so nothing more is missed.
-        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" }), output \(record.output)")
+        print("Recording \(title) call \(callId), tapping \(targets.map { "\($0.bundleID)[\($0.pid)]" })")
         session.startRemote(processes: targets.map(\.objectID), lead: lead)
         await startCallMic(session, after: inPerson)
+        // Where the call plays is read once both sides have started, and off
+        // the main thread: the read waits on the audio server, which is slow
+        // while devices change, as they do when a call begins. It is only
+        // kept on the record.
+        let output = await OutputRoute.read()
+        session.setOutput(output)
+        record.output = output
+        print("Call \(callId) plays to \(output)")
+        // Ended meanwhile: stopping it saved the finished record, which this
+        // first one mustn't replace.
+        guard callSession === session else { return }
         do {
             try await callStore.save(record)
         } catch {
@@ -1831,7 +2071,10 @@ final class AppModel {
     }
 
     private func startCallMic(_ session: CallSession, after inPerson: Task<Void, Never>? = nil) async {
-        let device = callInputDevice()
+        let devices = await Self.readDevices()
+        // The call stopped while the microphones were read.
+        guard callSession === session else { return }
+        let device = callInputDevice(in: devices)
         do {
             // What the in-person capture was in the middle of hearing goes
             // first. It waits here if the microphone doesn't start, for the retry.
@@ -2069,6 +2312,21 @@ final class AppModel {
                 if environment["HOBOLA_CALL_STOPPED"] == "1" { stopRecordingCall() }
             }
             showOfflineStatus()
+        }
+
+        /// Runs the language pass now, for scripted test runs.
+        func debugRunLanguagePass() async {
+            await runLanguagePass()
+        }
+
+        /// Starts or ends a pretend Zoom call, the way call detection does.
+        func debugCall(_ start: Bool) {
+            let zoom = CallApp.catalog.first { $0.id == "zoom" }!
+            if start {
+                callChanged(.started(CallDetection.Call(startedAt: Date(), apps: [zoom], activeApps: [zoom])))
+            } else if let call = detectedCall {
+                callChanged(.ended(call, lastActive: Date()))
+            }
         }
 
         /// `HOBOLA_FEED=1`: pretends someone talks every three seconds, the

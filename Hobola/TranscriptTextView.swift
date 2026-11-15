@@ -67,6 +67,9 @@ struct TranscriptTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        #if DEBUG
+            DebugCounters.panelTextUpdates += 1
+        #endif
         let coordinator = context.coordinator
         coordinator.lines = lines
         coordinator.menu = menu
@@ -250,12 +253,12 @@ struct TranscriptTextView: NSViewRepresentable {
             linesEnd = newLinesEnd
             self.partialText = partialText
             if followsEnd {
-                textView.scrollToEndOfDocument(nil)
+                textView.scrollToEnd()
             }
         }
 
         @objc func didScroll(_ notification: Notification) {
-            guard let clipView = notification.object as? NSClipView, let textView else { return }
+            guard let clipView = notification.object as? NSClipView, let textView, textView.hasWidth else { return }
             followsEnd = clipView.bounds.maxY >= textView.frame.height - 24
         }
 
@@ -304,8 +307,22 @@ final class TranscriptNSTextView: NSTextView {
         let follows = coordinator?.followsEnd ?? false
         super.setFrameSize(newSize)
         if follows {
-            scrollToEndOfDocument(nil)
+            scrollToEnd()
         }
+    }
+
+    /// Whether SwiftUI has given the view its width yet. It starts with none.
+    var hasWidth: Bool {
+        frame.width > textContainerInset.width * 2 + 1
+    }
+
+    /// Scrolling to the end lays the text out up to there. Before the view
+    /// has a width, that's one word per line for the whole day, which took
+    /// over 100 ms each time the panel opened, so it waits for `setFrameSize`
+    /// to bring the width.
+    func scrollToEnd() {
+        guard hasWidth else { return }
+        scrollToEndOfDocument(nil)
     }
 
     override func rightMouseDown(with event: NSEvent) {

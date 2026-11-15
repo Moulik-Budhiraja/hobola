@@ -3,115 +3,73 @@ import SwiftUI
 /// The menu bar panel: what Hobola is doing, today's live transcript, and the
 /// way into the main window. It is drawn like the window: the same surfaces,
 /// icon buttons and pill.
+///
+/// SwiftUI keeps a menu bar panel's views after it closes, and a body that
+/// reads the model runs again whenever what it read changes: about once a
+/// second during speech, with the transcript view editing its text each
+/// time. So this view reads the model only while its window is key or on
+/// screen. While the panel is hidden it gives its content the values it last
+/// showed, and nothing runs. Opening it reads the model again, and the
+/// transcript view adds what was said meanwhile as one edit.
 struct MenuContentView: View {
     let model: AppModel
 
     @AppStorage(AppModel.showLiveTranscriptKey) private var showsTranscript = true
-    @Environment(\.dismiss) private var dismiss
+    @State private var window = PanelWindow()
+    @State private var shown = ShownValues()
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            let lines = model.todayLines
-            if showsTranscript && (!lines.isEmpty || model.partialText != nil) {
-                Theme.separator.frame(height: 1)
-                TranscriptTextView(
-                    lines: lines,
-                    partialText: model.partialText,
-                    menu: { line, editSpeaker in lineMenu(line: line, model: model, editSpeaker: editSpeaker) },
-                    editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) }
-                )
-                .frame(height: 320)
-                .background(Theme.paneBackground)
-            }
-            Theme.separator.frame(height: 1)
-            footer
+        #if DEBUG
+            let _ = DebugCounters.panelBodies += 1
+        #endif
+        let values: PanelValues
+        if window.isShown || shown.values == nil {
+            values = PanelValues(model, showsTranscript: showsTranscript)
+            shown.values = values
+        } else {
+            values = shown.values!
         }
-        .frame(width: 410)
-        .background(Theme.windowBackground)
+        return PanelContent(model: model, values: values)
+            .background(PanelWindowWatcher(window: window))
+    }
+}
+
+/// Everything the panel shows that comes from the model.
+private struct PanelValues {
+    enum Controls {
+        case microphoneAccess
+        case unavailable
+        case pause(isPaused: Bool)
     }
 
-    private var header: some View {
-        let state = headerState
-        return HStack(spacing: 10) {
-            Circle()
-                .fill(state.dot)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(state.title)
-                    .font(Theme.headline)
-                    .lineLimit(1)
-                if let subtitle = state.subtitle {
-                    Text(subtitle)
-                        .font(Theme.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 2) {
-                if model.canStopRecordingCall { CallStopMenu(model: model) }
-                switch model.status {
-                case .needsMicrophoneAccess:
-                    IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }
-                case .loadingModels, .failed:
-                    IconButton(symbol: "pause.fill", help: "Pause") {}
-                        .disabled(true)
-                default:
-                    // Resuming is one click. Pausing asks for how long.
-                    if model.isUserPaused {
-                        IconButton(symbol: "play.fill", help: "Resume") { model.resume() }
-                    } else {
-                        PauseMenu(model: model)
-                    }
-                }
-                ForgetMenu(model: model)
-                MicrophoneMenu(model: model, debugName: "mic") { isOpen in
-                    IconButtonLabel(symbol: "mic", isActive: isOpen)
-                }
-                .help("Microphone")
-                IconButton(symbol: "gearshape", help: "Settings") {
-                    dismiss()
-                    MainWindowController.shared.show(model, route: .settings(.general))
-                }
-            }
+    let dot: Color
+    let title: String
+    let subtitle: String?
+    let controls: Controls
+    let canStopRecordingCall: Bool
+    let lines: [TranscriptLine]
+    let partialText: String?
+    let showsTranscript: Bool
+    let todaySeconds: TimeInterval
+
+    @MainActor
+    init(_ model: AppModel, showsTranscript: Bool) {
+        (dot, title, subtitle) = Self.header(model)
+        switch model.status {
+        case .needsMicrophoneAccess: controls = .microphoneAccess
+        case .loadingModels, .failed: controls = .unavailable
+        default: controls = .pause(isPaused: model.isUserPaused)
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 12)
-        .frame(height: 52)
+        canStopRecordingCall = model.canStopRecordingCall
+        self.showsTranscript = showsTranscript
+        // Only read while the transcript shows, so a hidden transcript doesn't update the panel.
+        lines = showsTranscript ? model.todayLines : []
+        partialText = showsTranscript ? model.partialText : nil
+        todaySeconds = model.library.todaySeconds
     }
 
-    /// How much was heard today, and the way into the main window.
-    private var footer: some View {
-        HStack {
-            let seconds = model.library.todaySeconds
-            if seconds > 0 {
-                Text("\(Format.duration(seconds)) today")
-                    .font(Theme.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer()
-            PillButton("Open Ebola") {
-                dismiss()
-                MainWindowController.shared.show(model)
-            }
-            // ⌘K here opens the main window with the palette: this is too narrow for its two panes.
-            .background {
-                Button("") {
-                    dismiss()
-                    MainWindowController.shared.show(model)
-                    model.palette.openRoot()
-                }
-                .keyboardShortcut("k", modifiers: .command)
-                .hidden()
-            }
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 12)
-        .frame(height: 44)
-    }
-
-    private var headerState: (dot: Color, title: String, subtitle: String?) {
+    @MainActor
+    private static func header(_ model: AppModel) -> (dot: Color, title: String, subtitle: String?) {
         if let forgotten = model.forgotten {
             return (.secondary, "Forgotten", "The last \(ForgetMenu.name(forgotten.seconds))")
         }
@@ -139,6 +97,174 @@ struct MenuContentView: View {
             let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
             return (Theme.live, live.title, "Listening since \(Format.time(today.start))")
         }
+    }
+}
+
+/// The values the panel last showed. Not observed: writing them doesn't redraw anything.
+private final class ShownValues {
+    var values: PanelValues?
+}
+
+/// Whether the panel's window is key or on screen.
+@Observable
+@MainActor
+private final class PanelWindow {
+    var isShown = true
+}
+
+/// Keeps `PanelWindow` up to date from the window the panel is in.
+private struct PanelWindowWatcher: NSViewRepresentable {
+    let window: PanelWindow
+
+    func makeNSView(context: Context) -> WatcherView {
+        WatcherView(window: window)
+    }
+
+    func updateNSView(_ view: WatcherView, context: Context) {}
+
+    final class WatcherView: NSView {
+        private let state: PanelWindow
+        private var observers: [NSObjectProtocol] = []
+
+        init(window: PanelWindow) {
+            state = window
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            let names = [
+                NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification,
+            ]
+            for name in names {
+                // Window notifications come on the main thread; with no queue the block runs as they're posted.
+                observers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] note in
+                        let closing = note.name == NSWindow.willCloseNotification
+                        MainActor.assumeIsolated { self?.update(closing: closing) }
+                    })
+            }
+            update(closing: false)
+        }
+
+        private func update(closing: Bool) {
+            guard let window else { return }
+            let shown = !closing && (window.isKeyWindow || (window.isVisible && window.occlusionState.contains(.visible)))
+            if state.isShown != shown { state.isShown = shown }
+        }
+    }
+}
+
+/// The panel itself, drawn from `values`. It reads the model only in actions.
+private struct PanelContent: View {
+    let model: AppModel
+    let values: PanelValues
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if values.showsTranscript && (!values.lines.isEmpty || values.partialText != nil) {
+                Theme.separator.frame(height: 1)
+                TranscriptTextView(
+                    lines: values.lines,
+                    partialText: values.partialText,
+                    menu: { line, editSpeaker in lineMenu(line: line, model: model, editSpeaker: editSpeaker) },
+                    editor: { AnyView(SpeakerEditor(speaker: $0, model: model)) }
+                )
+                .frame(height: 320)
+                .background(Theme.paneBackground)
+            }
+            Theme.separator.frame(height: 1)
+            footer
+        }
+        .frame(width: 410)
+        .background(Theme.windowBackground)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(values.dot)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(values.title)
+                    .font(Theme.headline)
+                    .lineLimit(1)
+                if let subtitle = values.subtitle {
+                    Text(subtitle)
+                        .font(Theme.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                if values.canStopRecordingCall { CallStopMenu(model: model) }
+                switch values.controls {
+                case .microphoneAccess:
+                    IconButton(symbol: "mic.slash", help: "Open Microphone Settings") { model.openMicrophoneSettings() }
+                case .unavailable:
+                    IconButton(symbol: "pause.fill", help: "Pause") {}
+                        .disabled(true)
+                case .pause(let isPaused):
+                    // Resuming is one click. Pausing asks for how long.
+                    if isPaused {
+                        IconButton(symbol: "play.fill", help: "Resume") { model.resume() }
+                    } else {
+                        PauseMenu(model: model)
+                    }
+                }
+                ForgetMenu(model: model)
+                MicrophoneMenu(model: model, debugName: "mic") { isOpen in
+                    IconButtonLabel(symbol: "mic", isActive: isOpen)
+                }
+                .help("Microphone")
+                IconButton(symbol: "gearshape", help: "Settings") {
+                    dismiss()
+                    MainWindowController.shared.show(model, route: .settings(.general))
+                }
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(height: 52)
+    }
+
+    /// How much was heard today, and the way into the main window.
+    private var footer: some View {
+        HStack {
+            if values.todaySeconds > 0 {
+                Text("\(Format.duration(values.todaySeconds)) today")
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            PillButton("Open Ebola") {
+                dismiss()
+                MainWindowController.shared.show(model)
+            }
+            // ⌘K here opens the main window with the palette: this is too narrow for its two panes.
+            .background {
+                Button("") {
+                    dismiss()
+                    MainWindowController.shared.show(model)
+                    model.palette.openRoot()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .hidden()
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .frame(height: 44)
     }
 }
 

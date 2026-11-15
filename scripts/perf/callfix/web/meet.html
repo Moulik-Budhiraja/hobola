@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- MeetingPages.service(title:) returns "Google Meet" for titles starting "Meet - ". -->
+<title>Meet - hob-fakecall-test</title>
+<style>
+  :root { color-scheme: light dark; font: 16px -apple-system, system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1f2124; color: #e8eaed; }
+  main { text-align: center; }
+  h1 { font-weight: 500; font-size: 22px; margin: 0 0 24px; }
+  button { font: inherit; font-size: 28px; padding: 20px 72px; border: 0; border-radius: 40px; cursor: pointer; }
+  #join { background: #1a73e8; color: white; }
+  #leave { background: #d93025; color: white; display: none; }
+  #status { margin-top: 20px; min-height: 1.5em; color: #9aa0a6; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="name">hob-fakecall-test</h1>
+  <button id="join">Join</button>
+  <button id="leave">Leave</button>
+  <div id="status">Not joined</div>
+</main>
+<script>
+  // Test fixture. Takes the microphone after a click and plays nothing.
+  // ?control gives a title no meeting rule matches, for checking the browser
+  // side without a call detector counting it as a call.
+  const params = new URLSearchParams(location.search);
+  if (params.has("control")) {
+    document.title = "Mic check control page";
+    document.getElementById("name").textContent = "control (not a meeting title)";
+  }
+  const join = document.getElementById("join");
+  const leave = document.getElementById("leave");
+  const status = document.getElementById("status");
+  let stream = null;
+  let started = 0;
+  let timer = null;
+
+  join.addEventListener("click", async () => {
+    join.disabled = true;
+    status.textContent = "Asking for the microphone…";
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      started = Date.now();
+      const label = stream.getAudioTracks()[0]?.label || "microphone";
+      join.style.display = "none";
+      leave.style.display = "inline-block";
+      const tick = () => { status.textContent = `In call on ${label} · ${Math.round((Date.now() - started) / 1000)} s`; };
+      tick();
+      timer = setInterval(tick, 1000);
+    } catch (error) {
+      status.textContent = `No microphone: ${error.name}`;
+      join.disabled = false;
+    }
+  });
+
+  leave.addEventListener("click", () => {
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    clearInterval(timer);
+    leave.style.display = "none";
+    join.style.display = "inline-block";
+    join.disabled = false;
+    status.textContent = "Left";
+  });
+</script>
+</body>
+</html>

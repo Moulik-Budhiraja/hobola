@@ -54,25 +54,56 @@ struct SearchSource {
     var titles: [Int: String] = [:]
     var vocabulary: [VocabularyTerm] = []
 
+    /// What the index is built from, copied on the main thread. Only
+    /// people's faces need the main thread, for their contact pictures, so
+    /// they're made here once per person; every note and line is gone
+    /// through off the main thread, in `init(_:)`, since with weeks of
+    /// speech that held up typing the first letter of a search.
+    /// Contact pictures are only read once made, so it's safe to hand over.
+    struct Snapshot: @unchecked Sendable {
+        let library: Library
+        let speakers: [UUID: SpeakerProfile]
+        let faces: [UUID: FaceStack.Face]
+        let titles: [Int: String]
+        let mine: Set<String>
+        let copies: [SharedNote]
+    }
+
     @MainActor
-    init(model: AppModel, library: Library) {
-        vocabulary = Vocabulary.load()
+    static func snapshot(model: AppModel, library: Library) -> Snapshot {
+        var faces: [UUID: FaceStack.Face] = [:]
         for speaker in model.speakers.values {
-            guard let number = speaker.number, let current = model.speaker(for: speaker.id) else { continue }
+            guard let current = model.speaker(for: speaker.id), faces[current.id] == nil else { continue }
+            faces[current.id] = FaceStack.Face(current)
+        }
+        var titles: [Int: String] = [:]
+        for topic in model.topics { titles[topic.id] = model.notes[topic.id]?.title ?? topic.title }
+        return Snapshot(
+            library: library, speakers: model.speakers, faces: faces, titles: titles,
+            mine: Set(model.sharing.published.values.map(\.id)), copies: Array(model.sharing.copies.values))
+    }
+
+    init(_ snapshot: Snapshot) {
+        vocabulary = Vocabulary.load()
+        for speaker in snapshot.speakers.values {
+            guard let number = speaker.number, let current = AppModel.speaker(for: speaker.id, in: snapshot.speakers)
+            else { continue }
             names["S\(number)"] = current.displayName
         }
-        for topic in model.topics { titles[topic.id] = model.notes[topic.id]?.title ?? topic.title }
+        titles = snapshot.titles
 
         // Speech not sorted into a note yet is searched too, as its own entry.
-        for thread in library.threads {
+        for thread in snapshot.library.threads {
             let people = thread.people.compactMap { $0 }
-            let threadNames = model.names(for: thread)
+            let threadNames = AppModel.names(for: thread, speakers: snapshot.speakers)
             notes.append(
                 Note(
                     target: .note(thread.id), title: thread.title,
                     body: thread.parts.compactMap { $0.note?.body }.joined(separator: "\n"),
                     description: thread.parts.map(\.topic.description).joined(separator: " "),
-                    people: people.map(\.displayName), names: people.map(threadNames.name), faces: people.map(FaceStack.Face.init), date: thread.lastStarted))
+                    people: people.map(\.displayName), names: people.map(threadNames.name),
+                    faces: people.map { snapshot.faces[$0.id] ?? FaceStack.Face(color: Theme.color(for: $0), initial: $0.initial) },
+                    date: thread.lastStarted))
             let index = notes.count - 1
             for conversation in thread.conversations {
                 for line in conversation.lines {
@@ -86,8 +117,7 @@ struct SearchSource {
         }
 
         // Notes from the workspace, without this Mac's own, which are above.
-        let mine = Set(model.sharing.published.values.map(\.id))
-        for note in model.sharing.copies.values where !mine.contains(note.id) {
+        for note in snapshot.copies where !snapshot.mine.contains(note.id) {
             let people = note.people.filter { $0.handle.hasPrefix("S") }
             // Whole handles in one pass, so @S1 never eats the start of @S10.
             let body = note.body.replacing(#/@(S\d+|U-[0-9a-f]{4})/#) { match in
@@ -311,8 +341,12 @@ final class PaletteSearch {
     private(set) var lastDuration: TimeInterval = 0
 
     private let engine = SearchEngine()
+    /// Builds the newest index. Every search waits for it, so none runs on
+    /// an index that's still being built, and builds go in the order they
+    /// were asked for, skipping any a newer one replaced before it began.
     private var task: Task<Void, Never>?
-    /// The library, the workspace's notes and the learned words the index was built from.
+    private var indexRequests = 0
+    /// The library, the workspace's notes and the learned words the newest index is built from.
     private var indexedKey = ""
 
     private func key(_ model: AppModel) -> String {
@@ -321,16 +355,24 @@ final class PaletteSearch {
         return "\(model.libraryVersion)|\(model.sharing.copiesVersion)|\(learned?.timeIntervalSince1970 ?? 0)"
     }
 
-    /// Builds the index when what it holds has changed, off the main thread.
+    /// Builds the index when what it holds has changed. Only the snapshot is
+    /// taken on the main thread; going through every line happens off it.
     func prepare(_ model: AppModel) {
         let key = key(model)
         guard key != indexedKey else { return }
         indexedKey = key
-        let source = SearchSource(model: model, library: model.library)
-        self.source = source
+        let started = DispatchTime.now().uptimeNanoseconds
+        let snapshot = SearchSource.snapshot(model: model, library: model.library)
+        HangWatch.markIfSlow("search source", since: started)
+        indexRequests += 1
+        let request = indexRequests
         let earlier = task
-        task = Task { [engine] in
+        task = Task { [weak self, engine] in
             await earlier?.value
+            guard self?.indexRequests == request else { return }
+            let source = await Task.detached(priority: .userInitiated) { SearchSource(snapshot) }.value
+            // Set on the main thread just before the engine has it, as before.
+            self?.source = source
             await engine.index(source)
         }
     }

@@ -387,7 +387,14 @@ actor SpeakerRegistry {
     /// tidied away: passing voices are deleted, and unnamed numbered speakers
     /// are merged into the speaker their voice matches so old notes that
     /// mention them still name someone.
-    func recount(_ stats: [UUID: SpeechStats], prune: Bool) {
+    /// Saves how much each voice said. `countedWith` is each voice's merge as
+    /// the count saw it: a count made before a merge or its undo landed here
+    /// credits lines to the wrong voice, so it is dropped, and the next pass
+    /// counts again. Pruning only removes voices the count knew about.
+    func recount(_ stats: [UUID: SpeechStats], prune: Bool, countedWith: [UUID: UUID?]? = nil) {
+        if let countedWith {
+            for (id, merged) in countedWith where profiles[id].map({ $0.mergedInto != merged }) ?? false { return }
+        }
         for (id, stat) in stats where profiles[id] != nil {
             profiles[id]?.speechSeconds = stat.seconds
             profiles[id]?.firstSeen = stat.first
@@ -395,9 +402,10 @@ actor SpeakerRegistry {
         }
         if prune {
             let redirected = Set(profiles.values.compactMap(\.mergedInto))
-            let unused = profiles.values.filter {
-                $0.mergedInto == nil && stats[$0.id] == nil && $0.name == nil && !$0.isMe && $0.memberId == nil
-                    && !redirected.contains($0.id) && !$0.discarded
+            let unused = profiles.values.filter { profile in
+                profile.mergedInto == nil && stats[profile.id] == nil && profile.name == nil && !profile.isMe
+                    && profile.memberId == nil && !redirected.contains(profile.id) && !profile.discarded
+                    && (countedWith.map { known in known[profile.id] != nil } ?? true)
             }
             for profile in unused {
                 if profile.isProvisional {

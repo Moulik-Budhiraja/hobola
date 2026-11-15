@@ -24,10 +24,17 @@ extension AppModel {
     /// What everyone in a thread is called in it: the people who talked and
     /// anyone its notes mention.
     func names(for thread: Library.Thread) -> Names {
+        Self.names(for: thread, speakers: speakers)
+    }
+
+    /// The same from a copy of the speakers, for work off the main thread.
+    nonisolated static func names(for thread: Library.Thread, speakers: [UUID: SpeakerProfile]) -> Names {
         var people = thread.people
         for body in thread.parts.compactMap({ $0.note?.body }) {
             for match in body.matches(of: #/@S(\d+)/#) {
-                if let profile = profile(numbered: match.1) { people.append(speaker(for: profile.id) ?? profile) }
+                guard let number = Int(match.1), let profile = speakers.values.first(where: { $0.number == number })
+                else { continue }
+                people.append(speaker(for: profile.id, in: speakers) ?? profile)
             }
         }
         return Names(people)

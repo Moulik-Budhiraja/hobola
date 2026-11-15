@@ -153,8 +153,14 @@ struct NotesServer {
         return decoder
     }()
 
+    /// One formatter for every date, since a payload formats one per line
+    /// and making a formatter costs far more than using one. Apple documents
+    /// ISO8601DateFormatter as safe to use from several threads at once,
+    /// and nothing changes its options after this.
+    nonisolated(unsafe) private static let isoFormatter = ISO8601DateFormatter()
+
     static func iso(_ date: Date) -> String {
-        ISO8601DateFormatter().string(from: date)
+        isoFormatter.string(from: date)
     }
 }
 

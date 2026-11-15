@@ -247,13 +247,28 @@ struct NoteMarkdown: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        NoteTextView(text: attributed, openLink: { openURL($0) })
+        NoteTextView(text: Self.attributed(resolve(markdown)), openLink: { openURL($0) })
     }
 
     private static let bodyFont = NSFont.systemFont(ofSize: 15)
     private static let indent: CGFloat = 20
 
-    private var attributed: NSAttributedString {
+    /// Notes already laid out as text, by their markdown with names and
+    /// links filled in. A note page is drawn again whenever a new line is
+    /// heard anywhere, and parsing a long note's markdown each time took a
+    /// noticeable pause. Main thread only, like the views that use it.
+    @MainActor private static var laidOut: [String: NSAttributedString] = [:]
+
+    @MainActor
+    private static func attributed(_ markdown: String) -> NSAttributedString {
+        if let known = laidOut[markdown] { return known }
+        let built = build(markdown)
+        if laidOut.count >= 32 { laidOut.removeAll() }
+        laidOut[markdown] = built
+        return built
+    }
+
+    private static func build(_ markdown: String) -> NSAttributedString {
         let result = NSMutableAttributedString()
         var paragraph: [String] = []
         var previous: String?
@@ -266,7 +281,7 @@ struct NoteMarkdown: View {
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
             let style = Self.style(spacingBefore: previous == nil ? 0 : 12)
-            append(inline(paragraph.joined(separator: " "), font: Self.bodyFont, style: style), kind: "paragraph")
+            append(Self.inline(paragraph.joined(separator: " "), font: Self.bodyFont, style: style), kind: "paragraph")
             paragraph = []
         }
 
@@ -281,7 +296,7 @@ struct NoteMarkdown: View {
                 let text = trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
                 let size: CGFloat = level <= 2 ? 20 : level == 3 ? 17 : 15
                 let style = Self.style(spacingBefore: previous == nil ? 0 : 28, spacingAfter: 4)
-                append(inline(text, font: .systemFont(ofSize: size, weight: .semibold), style: style), kind: "heading")
+                append(Self.inline(text, font: .systemFont(ofSize: size, weight: .semibold), style: style), kind: "heading")
             } else if let marker = ["- ", "* ", "+ "].first(where: { trimmed.hasPrefix($0) }) {
                 flushParagraph()
                 let spaces = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
@@ -296,7 +311,7 @@ struct NoteMarkdown: View {
                     attributes: [
                         .font: Self.bodyFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: style,
                     ])
-                bullet.append(inline(String(trimmed.dropFirst(marker.count)), font: Self.bodyFont, style: style))
+                bullet.append(Self.inline(String(trimmed.dropFirst(marker.count)), font: Self.bodyFont, style: style))
                 append(bullet, kind: "bullet")
             } else {
                 paragraph.append(trimmed)
@@ -315,8 +330,7 @@ struct NoteMarkdown: View {
     }
 
     /// Inline markdown (bold, italic, code, links) in the given font.
-    private func inline(_ text: String, font: NSFont, style: NSParagraphStyle) -> NSAttributedString {
-        let text = resolve(text)
+    private static func inline(_ text: String, font: NSFont, style: NSParagraphStyle) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
 
@@ -367,6 +381,9 @@ private struct NoteTextView: NSViewRepresentable {
 
     func updateNSView(_ textView: NSTextView, context: Context) {
         context.coordinator.openLink = openLink
+        // The same note is the very same text, which is quicker to tell than comparing it.
+        guard context.coordinator.shown !== text else { return }
+        context.coordinator.shown = text
         if let storage = textView.textStorage, !storage.isEqual(to: text) {
             storage.setAttributedString(text)
         }
@@ -379,6 +396,9 @@ private struct NoteTextView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var openLink: ((URL) -> Void)?
+        /// The text the view shows, and the last one measured with its width and height.
+        var shown: NSAttributedString?
+        private var measured: (text: NSAttributedString, width: CGFloat, height: CGFloat)?
 
         // Measured apart from the text view. Its own layout is mid-resize when
         // SwiftUI asks, and came back short, so the text ran past the frame
@@ -394,10 +414,13 @@ private struct NoteTextView: NSViewRepresentable {
         }
 
         func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
+            if let measured, measured.text === text, measured.width == width { return measured.height }
             if !storage.isEqual(to: text) { storage.setAttributedString(text) }
             container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
             layout.ensureLayout(for: container)
-            return ceil(layout.usedRect(for: container).height)
+            let height = ceil(layout.usedRect(for: container).height)
+            measured = (text, width, height)
+            return height
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -515,8 +538,7 @@ struct TranscriptPane: View {
                         }
                         ConversationRows(
                             model: model, thread: thread, conversation: conversation, names: names, focus: focus,
-                            find: find,
-                            partialText: conversation.isLive ? model.partialText : nil)
+                            find: find, showsPartial: conversation.isLive)
                     }
                     Color.clear.frame(height: 24).id(Self.end)
                 }
@@ -625,7 +647,7 @@ struct ConversationRows: View {
     let names: Names
     var focus: Navigation.LineFocus?
     var find: TranscriptFind?
-    var partialText: String?
+    var showsPartial = false
 
     var body: some View {
         Group {
@@ -648,11 +670,8 @@ struct ConversationRows: View {
             ForEach(Self.groups(conversation), id: \.first!.id) { group in
                 UtteranceView(model: model, lines: group, names: names, focus: focus, find: find)
             }
-            if let partialText, !partialText.isEmpty {
-                Text(partialText)
-                    .font(Theme.body)
-                    .lineSpacing(3)
-                    .foregroundStyle(.secondary)
+            if showsPartial {
+                LivePartial(model: model)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -674,6 +693,21 @@ struct ConversationRows: View {
             }
         }
         return groups
+    }
+}
+
+/// The words being heard now. Its own view, so the words changing several
+/// times a second only redraws them, not the transcript around them.
+private struct LivePartial: View {
+    let model: AppModel
+
+    var body: some View {
+        if let partialText = model.partialText, !partialText.isEmpty {
+            Text(partialText)
+                .font(Theme.body)
+                .lineSpacing(3)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

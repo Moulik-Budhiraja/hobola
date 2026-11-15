@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for codex in test runs, so no agent reads or changes the test data.
+echo "codex stub: agents are off in test runs" >&2
+exit 1

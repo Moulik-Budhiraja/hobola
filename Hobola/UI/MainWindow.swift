@@ -50,6 +50,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { window.makeFirstResponder(responder === window ? nil : responder) }
     }
 
+    #if DEBUG
+        /// For scripted test runs.
+        var debugWindow: NSWindow? { window }
+        var debugNavigation: Navigation? { navigation }
+    #endif
+
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
         let window = self.window ?? makeWindow(model)
@@ -58,6 +64,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             if case .settings(let section) = route { navigation?.openSettings(section) } else { navigation?.push(route) }
         }
         #if DEBUG
+            // Test runs beside the owner's own work never take focus or show on
+            // their screens: the window opens off screen, for an agent's private
+            // display to take, and the menu bar panel opens as a window beside it.
+            if DebugRun.isQuiet {
+                window.orderFront(nil)
+                return
+            }
             // Screenshot runs open the window behind everything, without taking focus.
             if let route = ProcessInfo.processInfo.environment["HOBOLA_ROUTE"] {
                 if ProcessInfo.processInfo.environment["HOBOLA_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
@@ -81,6 +94,23 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     #if DEBUG
         private var preview: NSWindow?
+
+        /// The window that stands in for the menu bar panel in quiet runs,
+        /// made on the main window's display when first asked for.
+        func debugPreview(_ model: AppModel) -> NSWindow? {
+            if let preview { return preview }
+            // Over the main window's top right corner, which keeps it on the
+            // same display.
+            guard let main = window else { return nil }
+            let window = NSWindow(contentViewController: NSViewController())
+            window.title = "popover"
+            window.isReleasedWhenClosed = false
+            window.setFrame(
+                NSRect(x: main.frame.maxX - 430, y: main.frame.maxY - 500, width: 410, height: 450), display: false)
+            window.orderFront(nil)
+            preview = window
+            return window
+        }
 
         /// The popover in a plain window, for screenshots.
         private func showPreview(_ model: AppModel) {
@@ -110,6 +140,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
+        #if DEBUG
+            if DebugRun.isQuiet {
+                // Past the right edge of every attached screen, so ordering it
+                // front shows nothing on the owner's displays.
+                let screens = NSScreen.screens.map(\.frame).reduce(NSRect.null) { $0.union($1) }
+                window.setFrameOrigin(NSPoint(x: (screens.isNull ? 0 : screens.maxX) + 200, y: screens.isNull ? 0 : screens.minY))
+                return window
+            }
+        #endif
         window.setFrameAutosaveName("Main")
         if !window.setFrameUsingName("Main") { window.center() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
@@ -379,7 +418,8 @@ struct MainView: View {
                 try? await Task.sleep(for: .seconds(2))
                 let threads = model.library.threads
                 let started = Date()
-                let stamps = SyncStamp(model: model, publishedIds: [:], ownerMemberId: nil)
+                let stamps = SyncStamp(
+                    source: SyncSource(model: model, library: model.library, publishedIds: [:], ownerMemberId: nil))
                 for thread in threads { _ = stamps.stamp(thread) }
                 DebugRun.log("sync stamps: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
                 let longest = threads.max { $0.lines.count < $1.lines.count }
