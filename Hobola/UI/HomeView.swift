@@ -84,12 +84,15 @@ private struct TabPill: View {
 }
 
 /// Notes grouped by the day they were last talked about, newest first.
+/// Within a day, notes from one stretch of talking sit together under who
+/// was there (see `Library.Session`).
 struct NoteList: View {
     let threads: [Library.Thread]
 
     var body: some View {
         let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastStarted) }
         let newest = days.keys.max()
+        let folds = SessionFolds.shared
         // Lazy, and one flat list, so only the rows on screen are built.
         // Building a row for every note took a third of a second each time
         // a page with this list opened or closed.
@@ -105,70 +108,147 @@ struct NoteList: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, day == newest ? 0 : 20)
                     .padding(.bottom, 4)
-                ForEach((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted }) { thread in
-                    NoteRow(thread: thread)
+                let sessions = Library.sessions((days[day] ?? []).sorted { $0.lastStarted > $1.lastStarted })
+                ForEach(sessions) { session in
+                    if session.threads.count == 1 {
+                        NoteRow(thread: session.threads[0])
+                    } else {
+                        let isFolded = folds.isFolded(session)
+                        SessionRow(session: session, isFolded: isFolded) { folds.toggle(session) }
+                        if !isFolded {
+                            ForEach(session.threads) { thread in
+                                NoteRow(thread: thread, session: session)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/// The row a session's notes sit under: who was there, how many notes and
+/// how long, and when. Clicking it folds the notes away.
+private struct SessionRow: View {
+    let session: Library.Session
+    let isFolded: Bool
+    let toggle: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        let people = session.people
+        Button(action: toggle) {
+            HStack(spacing: 12) {
+                NoteIcon(people: people)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(people.isEmpty ? "Conversation" : people.map(Names(people).name).joined(separator: ", "))
+                        .font(Theme.headline)
+                    Text(session.summary)
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 16)
+                HStack(spacing: 10) {
+                    if session.isLive {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.live).frame(width: 6, height: 6)
+                            Text("Now")
+                        }
+                        .foregroundStyle(Theme.live)
+                    } else {
+                        Text("\(Format.time(session.start)) – \(Format.time(session.end))")
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isFolded ? 0 : 90))
+                }
+                .font(Theme.body)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 52)
+            .background(isHovering ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -8)
+        .onHover { isHovering = $0 }
+        .help(isFolded ? "Show Notes" : "Hide Notes")
+    }
+}
+
 /// A 52 pt row. Pointing at a sorted note shows where it's filed as a pill
-/// that moves it, and a menu of links, in place of the time.
+/// that moves it, and a menu of links, in place of the time. Under a session
+/// it's a shorter row with only the title, since the session's row says who
+/// was there.
+///
+/// A folder suggested for the note shows as a dashed pill before the time.
+/// It stays where it is when the pointer comes over the row, so it can be
+/// clicked, and what replaces the time is then a way to dismiss it.
 private struct NoteRow: View {
     let thread: Library.Thread
+    var session: Library.Session? = nil
 
     @Environment(Navigation.self) private var navigation
     @Environment(AppModel.self) private var model
     @State private var isHovering = false
     @State private var openMenus = 0
 
+    /// The dismiss button and the "…" beside a suggestion.
+    private static let suggestionControlsWidth: CGFloat = 26 + 4 + 26
+
     var body: some View {
         let people = thread.people
         let hasControls = !thread.isUnsorted && model.sharing.isSignedIn
         let showsControls = hasControls && (isHovering || openMenus > 0)
+        let suggestion = hasControls ? model.sharing.suggestedPlace(for: thread) : nil
         Button {
             navigation.push(.note(thread.id))
         } label: {
             HStack(spacing: 12) {
-                NoteIcon(people: people)
-                VStack(alignment: .leading, spacing: 2) {
+                if session == nil {
+                    NoteIcon(people: people)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(thread.title)
+                            .font(Theme.headline)
+                            .foregroundStyle(thread.isUnsorted ? .secondary : .primary)
+                        Text(people.isEmpty ? Format.duration(thread.duration) : people.map(Names(people).name).joined(separator: ", "))
+                            .font(Theme.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                } else {
+                    SessionGuide()
                     Text(thread.title)
-                        .font(Theme.headline)
-                        .foregroundStyle(thread.isUnsorted ? .secondary : .primary)
-                    Text(people.isEmpty ? Format.duration(thread.duration) : people.map(Names(people).name).joined(separator: ", "))
-                        .font(Theme.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(Theme.body)
+                        .lineLimit(1)
                 }
-                .lineLimit(1)
                 Spacer(minLength: 16)
                 HStack(spacing: 16) {
-                    // Where it's filed, when it's in a space, as on the website.
-                    if let place = model.sharing.filedPlace(of: thread) {
+                    if let suggestion {
+                        // Holds the pill's place. The pill is in the overlay, where it can be clicked.
+                        SuggestionPill.Title(title: suggestion.title).hidden()
+                    } else if let place = model.sharing.filedPlace(of: thread) {
+                        // Where it's filed, when it's in a space, as on the website.
                         HStack(spacing: 6) {
                             place.icon
                             Text(place.title).lineLimit(1)
                         }
                         .font(Theme.body)
                         .foregroundStyle(.secondary)
+                        .opacity(showsControls ? 0 : 1)
                     }
-                    if thread.isLive {
-                        HStack(spacing: 6) {
-                            Circle().fill(Theme.live).frame(width: 6, height: 6)
-                            Text("Now")
-                        }
-                        .font(Theme.body)
-                        .foregroundStyle(Theme.live)
-                    } else {
-                        Text(Format.time(thread.lastStarted))
-                            .font(Theme.body)
-                            .foregroundStyle(.secondary)
+                    ZStack(alignment: .trailing) {
+                        if suggestion != nil { Color.clear.frame(width: Self.suggestionControlsWidth, height: 1) }
+                        when.opacity(showsControls ? 0 : 1)
                     }
                 }
-                .opacity(showsControls ? 0 : 1)
             }
             .padding(.horizontal, 8)
-            .frame(height: 52)
+            .frame(height: session == nil ? 52 : 32)
             .background(isHovering || openMenus > 0 ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -179,22 +259,68 @@ private struct NoteRow: View {
             // Always there and only shown on hover: adding and removing the
             // controls while the pointer moves over the list crashed AppKit.
             if hasControls {
-                HStack(spacing: 4) {
-                    LocationMenu(model: model, thread: thread, onOpenChange: track)
-                    RowMoreMenu(model: model, thread: thread, onOpenChange: track)
+                HStack(spacing: 16) {
+                    if let suggestion {
+                        SuggestionPill(model: model, thread: thread, place: suggestion)
+                    }
+                    ZStack(alignment: .trailing) {
+                        if suggestion != nil {
+                            // As wide as the time it covers, so the pill is where the row left room for it.
+                            when.hidden()
+                            Color.clear.frame(width: Self.suggestionControlsWidth, height: 1)
+                        }
+                        HStack(spacing: 4) {
+                            if suggestion != nil {
+                                DismissSuggestionButton { model.sharing.dismissSuggestion(for: thread) }
+                            } else {
+                                LocationMenu(model: model, thread: thread, onOpenChange: track)
+                            }
+                            RowMoreMenu(model: model, thread: thread, onOpenChange: track)
+                        }
+                        .opacity(showsControls ? 1 : 0)
+                        .allowsHitTesting(showsControls)
+                    }
                 }
                 .padding(.trailing, 8)
-                .opacity(showsControls ? 1 : 0)
-                .allowsHitTesting(showsControls)
             }
         }
         .padding(.horizontal, -8)
         .onHover { isHovering = $0 }
     }
 
+    /// "Now" while it's being talked about, otherwise when it last was.
+    @ViewBuilder
+    private var when: some View {
+        if thread.isLive {
+            HStack(spacing: 6) {
+                Circle().fill(Theme.live).frame(width: 6, height: 6)
+                Text("Now")
+            }
+            .font(Theme.body)
+            .foregroundStyle(Theme.live)
+        } else {
+            Text(Format.time(thread.lastStarted))
+                .font(Theme.body)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     /// Keeps the row lit while one of its menus is open.
     private func track(_ isOpen: Bool) {
         openMenus = max(0, openMenus + (isOpen ? 1 : -1))
+    }
+}
+
+/// In place of faces on a session's notes: a line down from the session's
+/// row, running through the gaps between rows.
+private struct SessionGuide: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.separator)
+            .frame(width: 1.5)
+            .padding(.vertical, -2)
+            .frame(width: 24)
+            .frame(width: FaceStack.width, alignment: .leading)
     }
 }
 

@@ -630,7 +630,8 @@ final class AppModel {
     /// titles and descriptions of recent topics. A note writer run names
     /// only its own topic's utterances, and also holds the transcripts of
     /// recent topics and every note written so far. So once any forgotten
-    /// line had been filed in a topic, every run of both goes.
+    /// line had been filed in a topic, every run of both goes, and so does
+    /// a folder suggester run, which holds the notes it's deciding on.
     private nonisolated static func removeRuns(mentioning ids: Set<UUID>, anyFiled: Bool) {
         guard !ids.isEmpty else { return }
         let fm = FileManager.default
@@ -638,6 +639,7 @@ final class AppModel {
         if anyFiled {
             try? fm.removeItem(at: NoteWriter.runsURL)
             try? fm.removeItem(at: Segmenter.runsURL)
+            try? fm.removeItem(at: FolderSuggester.runsURL)
         }
         for (root, file) in [
             (Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile),

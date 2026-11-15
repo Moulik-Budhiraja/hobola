@@ -49,6 +49,9 @@ final class Sharing {
     /// Thread IDs to their published copies.
     private(set) var published: [Int: Published] = [:]
     private(set) var lastError: String?
+    /// Where the agent thinks each private note belongs, by thread ID, and
+    /// what the owner said to that. Changed only in `Sharing+Suggestions`.
+    var suggestions: [Int: FolderSuggestion] = FolderSuggestion.load()
     /// iPhone recordings this Mac transcribes when it's the home Mac.
     let inbox = RecordingInbox()
     /// Carries out what connected apps ask of this Mac.
@@ -64,6 +67,9 @@ final class Sharing {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var isRefreshingCopies = false
+    /// The run asking the agent where new notes belong, while there is one.
+    @ObservationIgnored var suggesting: Task<Void, Never>?
+    @ObservationIgnored var lastSuggestionFailure: Date?
 
     /// Tells this Mac's notes apart from the same topic numbers on another Mac.
     let installId: String = {
@@ -161,6 +167,7 @@ final class Sharing {
         WorkspaceCopy.remove()
         BeaconKey.delete()
         beaconKey = nil
+        forgetSuggestions()
     }
 
     /// Reloads spaces, folders and members, and the notes that changed, after
@@ -196,6 +203,7 @@ final class Sharing {
             await refreshCopies()
             await inbox.check(server)
             lastError = nil
+            suggestFolders()
         } catch NotesServer.Failure.signedOut {
             ServerToken.delete()
             forgetAccount()
