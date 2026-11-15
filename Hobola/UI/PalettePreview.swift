@@ -22,7 +22,9 @@ struct PaletteRootList: View {
                 // Above the list's padding, so scrolling to the top shows the padding too.
                 Color.clear.frame(height: 0).id(Self.top)
                 VStack(alignment: .leading, spacing: 1) {
-                    if rows.isEmpty, !palette.list.text.isEmpty, palette.list.slowQuery == palette.list.text {
+                    if rows.isEmpty, !palette.list.text.isEmpty,
+                        palette.list.slowQuery == palette.list.text || palette.completion != nil
+                    {
                         SectionLabel(title: "No results", isFirst: true)
                     }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
@@ -59,6 +61,9 @@ struct PaletteRootList: View {
                 // The first row brings its heading with it.
                 if id == rows.first?.id { proxy.scrollTo(Self.top, anchor: .top) } else { proxy.scrollTo(id) }
             }
+            // Every keystroke starts the list from its top, also when the first row stays the same one
+            // and the selection doesn't move, or when the list was scrolled with the trackpad.
+            .onChange(of: palette.typedCount) { proxy.scrollTo(Self.top, anchor: .top) }
         }
     }
 }
@@ -123,7 +128,7 @@ struct PaletteItemRow: View {
 
     private var title: AttributedString {
         if let marked = item.marked { return marked }
-        return PaletteRow.marked(item.title(model), palette.list.text)
+        return PaletteRow.marked(item.title(model), palette.query)
     }
 
     @ViewBuilder
@@ -211,9 +216,9 @@ struct PalettePreview: View {
         case .now(let thread):
             LivePreview(model: model, thread: library.thread(thread.id) ?? thread)
         case .note(let thread):
-            NotePreview(model: model, thread: library.thread(thread.id) ?? thread)
+            NotePreview(model: model, thread: library.thread(thread.id) ?? thread, marks: palette.marks)
         case .shared(let note):
-            SharedPreview(model: model, note: note)
+            SharedPreview(model: model, note: note, marks: palette.marks)
         case .person(let person), .voice(let person):
             let current = model.speaker(for: person.id) ?? person
             padded {
@@ -222,7 +227,7 @@ struct PalettePreview: View {
                     isPerson: current.name != nil || current.isMe)
             }
         case .said(let line, _):
-            SaidPreview(model: model, palette: palette, line: line, group: item.group)
+            SaidPreview(model: model, palette: palette, line: line, group: item.group, marks: palette.marks)
         case .setting(let setting):
             SettingPreview(model: model, palette: palette, setting: setting)
         case .command:
@@ -256,6 +261,7 @@ private struct PreviewTitle: View {
     /// The conversation going on now: the line of when is blue, with the dot.
     var isLive = false
     var people: [String] = []
+    var marks = SearchMarks()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -268,12 +274,12 @@ private struct PreviewTitle: View {
                         .lineLimit(1)
                 }
             }
-            Text(title)
+            Text(marks.mark(title))
                 .font(.system(size: 26, design: .serif))
                 .tracking(-0.5)
                 .lineLimit(2)
             if !people.isEmpty {
-                Text(people.joined(separator: ", "))
+                Text(marks.mark(people.joined(separator: ", ")))
                     .font(Theme.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -366,6 +372,7 @@ private struct LivePreview: View {
 private struct NotePreview: View {
     let model: AppModel
     let thread: Library.Thread
+    var marks = SearchMarks()
 
     var body: some View {
         let people = thread.people.compactMap { $0 }
@@ -373,15 +380,22 @@ private struct NotePreview: View {
         VStack(alignment: .leading, spacing: 20) {
             PreviewTitle(
                 title: thread.title, detail: "\(Format.dayAndTime(thread.lastStarted)) · \(Format.duration(thread.duration))",
-                people: people.map(names.name))
+                people: people.map(names.name), marks: marks)
             if let body = thread.parts.last?.note?.body, !body.isEmpty {
-                Opening(text: model.resolvingHandles(body, names: names) { _, title in title })
+                // Earlier parts' notes, newest first, in case the match is in one of them.
+                let earlier = marks.isEmpty
+                    ? [] : thread.parts.dropLast().reversed().compactMap(\.note?.body).filter { !$0.isEmpty }
+                Opening(
+                    text: model.resolvingHandles(body, names: names) { _, title in title },
+                    earlier: earlier.map { model.resolvingHandles($0, names: names) { _, title in title } }, marks: marks)
             } else {
+                // A note not written yet: its first lines, or the ones the search found.
+                let found = marks.isEmpty ? [] : Array(thread.lines.lazy.filter { marks.contains($0.text) }.prefix(5))
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(thread.lines.prefix(5))) { line in
+                    ForEach(found.isEmpty ? Array(thread.lines.prefix(5)) : found) { line in
                         PreviewLine(
                             time: line.start, name: names.name(line.speaker),
-                            color: Theme.nameColor(for: line.speaker), text: AttributedString(line.text))
+                            color: Theme.nameColor(for: line.speaker), text: marks.mark(line.text))
                     }
                 }
             }
@@ -396,16 +410,17 @@ private struct NotePreview: View {
 private struct SharedPreview: View {
     let model: AppModel
     let note: PaletteItem.Shared
+    var marks = SearchMarks()
 
     var body: some View {
         let copy = model.sharing.copies[note.id]
         VStack(alignment: .leading, spacing: 16) {
-            PreviewTitle(title: note.title, detail: Format.dayAndTime(note.date))
+            PreviewTitle(title: note.title, detail: Format.dayAndTime(note.date), marks: marks)
             if let copy {
                 Opening(
                     text: copy.body.replacing(#/@(S\d+|U-[0-9a-f]{4})/#) { match in
                         copy.person(String(match.1))?.name ?? "someone"
-                    })
+                    }, marks: marks)
             }
             Spacer(minLength: 0)
         }
@@ -415,12 +430,16 @@ private struct SharedPreview: View {
     }
 }
 
-/// The start of a note's text, without Markdown's marks.
+/// The start of a note's text, without Markdown's marks. While searching,
+/// the part with the first match, with what was found marked.
 private struct Opening: View {
     let text: String
+    /// Other notes of the same thread, shown instead when only they have a match.
+    var earlier: [String] = []
+    var marks = SearchMarks()
 
-    var body: some View {
-        let lines = text.split(whereSeparator: \.isNewline)
+    static func lines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline)
             .map { line in
                 line.trimmingCharacters(in: .whitespaces)
                     .replacing(#/^#+\s+/#, with: "")
@@ -428,8 +447,20 @@ private struct Opening: View {
                     .replacingOccurrences(of: "**", with: "")
             }
             .filter { !$0.isEmpty }
-            .prefix(14)
-        Text(lines.joined(separator: "\n"))
+    }
+
+    var body: some View {
+        var lines = Self.lines(text)
+        if !marks.isEmpty, !lines.contains(where: marks.contains),
+            let other = earlier.lazy.map(Self.lines).first(where: { $0.contains(where: marks.contains) })
+        {
+            lines = other
+        }
+        // A match further down than the first few lines comes up, with a line above it.
+        let first = marks.isEmpty ? nil : lines.firstIndex(where: marks.contains)
+        let start = first.map { $0 >= 5 ? $0 - 1 : 0 } ?? 0
+        let shown = (start > 0 ? ["…"] : []) + lines[start...].prefix(14)
+        return Text(marks.mark(shown.joined(separator: "\n")))
             .font(Theme.body)
             .lineSpacing(4)
             .foregroundStyle(.primary.opacity(0.8))
@@ -443,6 +474,7 @@ private struct SaidPreview: View {
     let palette: Palette
     let line: SearchResults.LineHit
     let group: (title: String, date: Date, more: Int)?
+    var marks = SearchMarks()
 
     /// Where the line is now: lines heard since the search move everything after them.
     private func position(in lines: [SearchSource.Line]) -> Int? {
@@ -466,7 +498,7 @@ private struct SaidPreview: View {
                     let other = lines[index]
                     PreviewLine(
                         time: other.time, name: other.speakerName, color: other.color,
-                        text: index == at ? line.full : AttributedString(other.text), isDim: index != at,
+                        text: index == at ? line.full : marks.mark(other.text), isDim: index != at,
                         isFound: index == at)
                 }
                 if around.isEmpty {
