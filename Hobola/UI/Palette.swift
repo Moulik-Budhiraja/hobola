@@ -291,7 +291,7 @@ final class Palette {
         case .now(let thread), .note(let thread):
             return !saysWho && chips.allSatisfy { thread.contains($0.person) }
         case .shared(let note):
-            return !saysWho && chips.allSatisfy { note.people.contains(SearchSource.token(name: $0.name)) }
+            return !saysWho && chips.allSatisfy { $0.isNamed && note.people.contains(SearchSource.token(name: $0.name)) }
         case .person(let person), .voice(let person):
             return !chips.contains { $0.person == person.id }
         default:
@@ -301,7 +301,9 @@ final class Palette {
 
     /// The chips as the search index knows them.
     private var filter: SearchFilter {
-        func tokens(_ chip: PaletteChip) -> [String] { [SearchSource.token(chip.person), SearchSource.token(name: chip.name)] }
+        func tokens(_ chip: PaletteChip) -> [String] {
+            [SearchSource.token(chip.person)] + (chip.isNamed ? [SearchSource.token(name: chip.name)] : [])
+        }
         return SearchFilter(with: chips.map(tokens), said: chips.filter { $0.kind == .said }.map(tokens))
     }
 
@@ -332,7 +334,7 @@ final class Palette {
             marks.prefixes = PaletteMatch.words(query)
             marks.words = foundWords
         }
-        for chip in chips where !chip.isMe && !chip.name.hasPrefix("Speaker ") {
+        for chip in chips where !chip.isMe && chip.isNamed {
             marks.names.formUnion(PaletteMatch.words(chip.name))
         }
         return marks
@@ -359,7 +361,8 @@ final class Palette {
         if let index = chips.firstIndex(where: { $0.person == person.id }) {
             chips[index].kind = kind
         } else {
-            chips.append(PaletteChip(person: person.id, name: person.displayName, isMe: person.isMe, kind: kind))
+            chips.append(
+                PaletteChip(person: person.id, name: person.displayName, isMe: person.isMe, kind: kind, isNamed: Self.isNamed(person)))
         }
         selectedChip = nil
         flip = nil
@@ -383,7 +386,7 @@ final class Palette {
         } else if field == "i said", let me = model?.activeSpeakers.first(where: \.isMe),
             !chips.contains(where: { $0.person == me.id })
         {
-            chips.append(PaletteChip(person: me.id, name: me.displayName, isMe: true, kind: .said))
+            chips.append(PaletteChip(person: me.id, name: me.displayName, isMe: true, kind: .said, isNamed: Self.isNamed(me)))
             flip = .me
         } else {
             return false
@@ -439,6 +442,7 @@ final class Palette {
             chip.person = current.id
             chip.name = current.displayName
             chip.isMe = current.isMe
+            chip.isNamed = Self.isNamed(current)
             if let index = resolved.firstIndex(where: { $0.person == chip.person }) {
                 // "… said" is the narrower of the two.
                 if chip.kind == .said { resolved[index].kind = .said }
@@ -452,6 +456,8 @@ final class Palette {
             flip = nil
         }
     }
+
+    private static func isNamed(_ person: SpeakerProfile) -> Bool { person.name?.isEmpty == false }
 
     /// Esc: clears the text, then the chips, then leaves the step.
     func escape() {

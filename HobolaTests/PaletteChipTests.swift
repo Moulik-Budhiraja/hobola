@@ -46,7 +46,7 @@ final class PaletteCompletionTests: XCTestCase {
         let id = UUID()
         XCTAssertEqual(PaletteChip(person: id, name: "Archie Shou", isMe: false, kind: .with).title, "with Archie")
         XCTAssertEqual(PaletteChip(person: id, name: "Archie Shou", isMe: false, kind: .said).title, "Archie said")
-        XCTAssertEqual(PaletteChip(person: id, name: "Speaker 46", isMe: false, kind: .with).title, "with Speaker 46")
+        XCTAssertEqual(PaletteChip(person: id, name: "Speaker 46", isMe: false, kind: .with, isNamed: false).title, "with Speaker 46")
         XCTAssertEqual(PaletteChip(person: id, name: "Moulik Budhiraja", isMe: true, kind: .said).title, "I said")
         XCTAssertEqual(PaletteChip(person: id, name: "Moulik Budhiraja", isMe: true, kind: .with).title, "with me")
     }

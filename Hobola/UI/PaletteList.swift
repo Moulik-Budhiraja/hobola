@@ -60,12 +60,16 @@ struct PaletteChip: Equatable, Identifiable {
     var name: String
     var isMe: Bool
     var kind: Kind
+    /// Whether they have a name someone gave them. Speaker numbers are
+    /// each Mac's own, so only a real name can find them in notes from
+    /// other Macs, which know people by name alone.
+    var isNamed = true
 
     var id: UUID { person }
 
     /// "with Archie", "Archie said", "I said".
     var title: String {
-        let short = isMe ? "me" : name.hasPrefix("Speaker ") ? name : String(name.split(separator: " ").first ?? Substring(name))
+        let short = isMe ? "me" : !isNamed ? name : String(name.split(separator: " ").first ?? Substring(name))
         switch kind {
         case .with: return "with \(short)"
         case .said: return isMe ? "I said" : "\(short) said"
