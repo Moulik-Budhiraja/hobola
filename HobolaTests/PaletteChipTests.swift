@@ -190,6 +190,12 @@ final class SearchFilterTests: XCTestCase {
         XCTAssertEqual(found.notes.count, 1)
     }
 
+    func testNamesWithTheSameLettersAreDifferentPeople() {
+        XCTAssertNotEqual(SearchSource.token(name: "Ann Alee"), SearchSource.token(name: "Anna Lee"))
+        // Case, accents and punctuation don't make another person.
+        XCTAssertEqual(SearchSource.token(name: "José  Álvarez"), SearchSource.token(name: "jose alvarez"))
+    }
+
     func testTheWordsFoundIncludeOnesMatchedByTheirStem() async {
         var source = SearchSource()
         source.notes = [note("Plans", body: "Everything was priced per seat.", people: [archie])]

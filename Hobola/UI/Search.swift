@@ -70,9 +70,12 @@ struct SearchSource {
         "p" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") + "0"
     }
 
-    /// The same for someone in a note from the workspace, who is known only by name.
+    /// The same for someone in a note from the workspace, who is known only
+    /// by name. The name's words, spaces kept, as hex: Ann Alee and Anna Lee
+    /// stay two people, and nothing in a name can make it another's token.
     static func token(name: String) -> String {
-        "n" + PaletteMatch.words(name).joined() + "0"
+        let folded = PaletteMatch.words(name).joined(separator: " ")
+        return "n" + folded.utf8.map { String(format: "%02x", $0) }.joined() + "0"
     }
 
     /// What the index is built from, copied on the main thread. Only
