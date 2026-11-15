@@ -56,6 +56,7 @@ struct RootView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active, account.isSignedIn else { return }
+            ContactsBook.shared.start()
             await library.refresh()
             // Keeps upload and transcription status current while the app is
             // open, and the lists every two minutes.

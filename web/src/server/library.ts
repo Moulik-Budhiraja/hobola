@@ -215,8 +215,17 @@ export type NoteListItem = {
   durationSeconds: number;
   /** Who was there, everyone else before the owner. */
   people: string[];
-  /** The same people as avatars, in the hue their speaker number gives them, or grey for the owner. */
-  faces: { name: string; slot: number | null }[];
+  /**
+   * The same people as avatars, in the hue their speaker number gives them,
+   * or grey for the owner. The full name and the owner's label let the
+   * iPhone app find each person among its own contacts.
+   */
+  faces: {
+    name: string;
+    slot: number | null;
+    fullName: string;
+    label: string;
+  }[];
 };
 
 export function whoWasThere(people: Person[]) {
@@ -228,6 +237,8 @@ export function whoWasThere(people: Person[]) {
     faces: shown.map((p) => ({
       name: p.name,
       slot: p.isOwner ? null : speakerSlot(p.handle),
+      fullName: p.fullName,
+      label: p.label,
     })),
   };
 }
