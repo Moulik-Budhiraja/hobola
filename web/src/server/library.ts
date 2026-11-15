@@ -213,6 +213,8 @@ export type NoteListItem = {
   ownerName: string | null;
   startedAt: Date;
   durationSeconds: number;
+  /** "Not sorted yet", which can't be moved or shared. See `isUnsorted`. */
+  unsorted: boolean;
   /** Who was there, everyone else before the owner. */
   people: string[];
   /**
@@ -326,6 +328,7 @@ async function listNotes(
       ownerName: users.name,
       startedAt: notes.startedAt,
       durationSeconds: notes.durationSeconds,
+      sourceKey: notes.sourceKey,
     })
     .from(notes)
     .innerJoin(users, eq(users.id, notes.ownerId))
@@ -334,8 +337,9 @@ async function listNotes(
     .limit(limit);
   if (rows.length === 0) return [];
   const people = await peopleOf(rows.map((r) => r.id));
-  return rows.map((row) => ({
+  return rows.map(({ sourceKey, ...row }) => ({
     ...row,
+    unsorted: isUnsorted(sourceKey),
     ...whoWasThere(people.filter((p) => p.noteId === row.id)),
   }));
 }
@@ -515,6 +519,7 @@ export async function noteDetail(noteId: string) {
     spaceName: row.spaceName,
     folderPath: path,
     people: await peopleOf([noteId]),
+    unsorted: isUnsorted(row.note.sourceKey),
   };
 }
 
@@ -673,8 +678,20 @@ export const publishInput = z.object({
 
 export type PublishInput = z.infer<typeof publishInput>;
 
+/**
+ * The Mac's "Not sorted yet": speech the segmenter hasn't put in a topic.
+ * Later speech keeps replacing what's in it, so it stays in its owner's My
+ * notes and never gets a space or a share link. The Mac sends it as thread -1.
+ */
+export function isUnsorted(sourceKey: string) {
+  return sourceKey.endsWith(":-1");
+}
+
 /** Adds or replaces a note from the Mac. */
 export async function publish(ownerId: string, input: PublishInput) {
+  if (isUnsorted(input.sourceKey)) {
+    input = { ...input, spaceId: null, folderId: null };
+  }
   if (input.spaceId) {
     await requireRole(ownerId, input.spaceId);
     if (input.folderId) {
@@ -791,10 +808,23 @@ export async function deleteSpace(spaceId: string) {
 
 export async function requireOwnNote(userId: string, noteId: string) {
   const [note] = await db
-    .select({ ownerId: notes.ownerId, spaceId: notes.spaceId })
+    .select({
+      ownerId: notes.ownerId,
+      spaceId: notes.spaceId,
+      sourceKey: notes.sourceKey,
+    })
     .from(notes)
     .where(eq(notes.id, noteId));
   if (note?.ownerId !== userId) fail("NOT_FOUND", "No such note");
+  return note;
+}
+
+/** The owner's note, unless it's "Not sorted yet", which can't be moved or shared. */
+export async function requireShareableNote(userId: string, noteId: string) {
+  const note = await requireOwnNote(userId, noteId);
+  if (note && isUnsorted(note.sourceKey)) {
+    fail("BAD_REQUEST", "Speech not sorted yet stays in My notes");
+  }
   return note;
 }
 
@@ -864,7 +894,7 @@ export async function linkFor(
   access: LinkAccess,
   transcript = true,
 ) {
-  const note = await requireOwnNote(userId, noteId);
+  const note = await requireShareableNote(userId, noteId);
   if (access === "space" && !note.spaceId) {
     fail("BAD_REQUEST", "This note isn't in a space");
   }

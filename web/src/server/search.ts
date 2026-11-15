@@ -7,6 +7,7 @@ import { matchRanges, queryWords, wordMatch } from "~/app/_components/match";
 import { db } from "~/server/db";
 import { notes, users } from "~/server/db/schema";
 import {
+  isUnsorted,
   type NoteListItem,
   peopleOf,
   type Person,
@@ -69,6 +70,7 @@ export async function searchNotes(
       ownerName: users.name,
       startedAt: notes.startedAt,
       durationSeconds: notes.durationSeconds,
+      sourceKey: notes.sourceKey,
       body: notes.body,
     })
     .from(notes)
@@ -90,9 +92,13 @@ export async function searchNotes(
     /** The note's plain text when a word is in it. */
     text: string | null;
   }[] = [];
-  for (const { body, ...row } of rows) {
+  for (const { body, sourceKey, ...row } of rows) {
     const people = peopleIn.get(row.id) ?? [];
-    const item = { ...row, ...whoWasThere(people) };
+    const item = {
+      ...row,
+      unsorted: isUnsorted(sourceKey),
+      ...whoWasThere(people),
+    };
     items.set(row.id, item);
     const title = row.title.toLowerCase();
     const names = people

@@ -583,8 +583,10 @@ final class AppModel {
         // A note with no lines left isn't built here any more, so its
         // published copy has to be taken down by name. The library is built
         // off the main thread, so wait for one that has the removal in it.
+        // Speech not sorted yet is filed under no topic, so "Not sorted yet"
+        // is checked too: it may have had only these lines.
         let library = await currentLibrary()
-        await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
+        await sharing.unpublish(removal.filed.union([Library.unsortedId]).filter { library.thread($0) == nil })
     }
 
     /// Deletes the recordings of calls that ran into the forgotten stretch.

@@ -490,10 +490,13 @@ extension SharedNote {
                 isOwner: person.isOwner, memberId: user?.id, linkedBy: user == nil ? nil : "claim",
                 fullName: user?.displayName ?? person.label)
         }
-        return SharedNote(
+        var claimed = SharedNote(
             id: id, title: title, body: body, ownerId: ownerId, ownerName: ownerName, spaceId: spaceId,
             spaceName: spaceName, folderId: folderId, startedAt: startedAt, durationSeconds: durationSeconds,
             transcript: transcript, people: people)
+        claimed.sourceKey = sourceKey
+        claimed.unsorted = unsorted
+        return claimed
     }
 }
 

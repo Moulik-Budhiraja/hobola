@@ -198,7 +198,8 @@ struct NoteRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if mine {
+            // "Not sorted yet" keeps changing, so it can't be moved or shared.
+            if mine, note.unsorted != true {
                 Button("Move…", systemImage: "folder") { moving = true }
                 CopyLinkMenu(noteId: note.id, inSpace: note.spaceId != nil)
             }

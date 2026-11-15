@@ -88,7 +88,10 @@ export function NoteScreen({ id }: { id: string }) {
           </span>
         }
         tools={
-          mine ? (
+          // "Not sorted yet" keeps changing, so it can't be moved or shared.
+          mine && note.unsorted ? (
+            <MarkdownMenu note={note} />
+          ) : mine ? (
             <>
               <MoveMenu noteId={note.id} place={note} />
               <ShareMenu note={note} />

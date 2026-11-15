@@ -113,7 +113,7 @@ struct NoteScreen: View {
         .background(Theme.background)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if mine {
+                if mine, note.unsorted != true {
                     Button {
                         moving = true
                     } label: {
@@ -121,7 +121,8 @@ struct NoteScreen: View {
                     }
                     .accessibilityLabel("Move")
                 }
-                ShareMenu(note: note, mine: mine)
+                // "Not sorted yet" keeps changing, so it can't be moved or shared.
+                ShareMenu(note: note, mine: mine, canLink: note.unsorted != true)
             }
         }
         .sheet(isPresented: $moving) {
@@ -320,6 +321,8 @@ struct CopyLinkMenu: View {
 private struct ShareMenu: View {
     let note: SharedNote
     let mine: Bool
+    /// Whether its owner can make links to it.
+    let canLink: Bool
 
     @Environment(Library.self) private var library
     @AppStorage("linkTranscript") private var transcript = true
@@ -329,14 +332,16 @@ private struct ShareMenu: View {
         let live = mine ? (library.links[noteId] ?? []).filter { $0.revokedAt == nil } : []
         let markdown = NoteExport.markdown(note, includesTranscript: transcript)
         Menu {
-            if mine {
+            if mine, canLink {
                 CopyLinkMenu(noteId: noteId, inSpace: note.spaceId != nil)
             } else {
                 if !note.transcript.isEmpty {
                     Toggle("Include Transcript", isOn: $transcript)
                 }
-                Button("Copy Link", systemImage: "link") {
-                    library.copy(NotesServer.url("/notes/\(noteId)").absoluteString, "Link copied")
+                if !mine {
+                    Button("Copy Link", systemImage: "link") {
+                        library.copy(NotesServer.url("/notes/\(noteId)").absoluteString, "Link copied")
+                    }
                 }
             }
             if !live.isEmpty {
