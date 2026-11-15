@@ -65,8 +65,10 @@ final class ContactsBook {
         return nil
     }
 
+    /// Never by `name`, which is often only a first name and would match
+    /// someone else.
     func photo(for person: SharedNote.Person) -> UIImage? {
-        photo(names: [person.fullName, person.label, person.name])
+        photo(names: [person.fullName, person.label])
     }
 
     func photo(for face: SharedNoteSummary.Face) -> UIImage? {
