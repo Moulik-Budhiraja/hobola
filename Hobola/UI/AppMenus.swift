@@ -52,13 +52,14 @@ struct SearchMenuItems: View {
         Divider()
         Button("Search…") {
             if MainWindowController.shared.window?.isVisible != true { MainWindowController.shared.show(model) }
-            model.palette.toggleRoot()
+            model.palette.commandK()
         }
             .keyboardShortcut("k", modifiers: .command)
     }
 }
 
-/// View: the sidebar's pages, and ⌘J for the actions of the row or page in hand.
+/// View: the sidebar's pages, and the actions of the row or page in hand,
+/// which in ⌘K are ⌘K again.
 struct ViewMenuItems: View {
     let model: AppModel
 
@@ -69,7 +70,6 @@ struct ViewMenuItems: View {
         Button("My Notes") { go(.space) }
         Divider()
         Button("Actions…") { palette.openActions() }
-            .keyboardShortcut("j", modifiers: .command)
             .disabled(!canAct)
         Divider()
     }

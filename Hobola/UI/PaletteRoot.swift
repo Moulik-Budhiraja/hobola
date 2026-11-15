@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // ⌘K itself: what the palette lists with nothing typed, the rows a query
-// finds, what Return does on each, and the actions ⌘J offers. The order and
+// finds, what Return does on each, and the actions ⌘K again offers. The order and
 // the Return rule are in PaletteList.
 
 /// A setting the palette can find. A switch is flipped in place; a page opens.
@@ -119,7 +119,7 @@ enum PaletteCommand: String, CaseIterable {
     var shortcut: String? { self == .currentConversation ? "⌘L" : nil }
 }
 
-/// What ⌘J offers for a row.
+/// What ⌘K again offers for a row.
 enum PaletteAction: String {
     case playVoice, playClip, name, rename, merge, markMe, discard, open
     case copyLine, changeSpeaker, copyMarkdown, copyLink, export, openInBrowser, openInSettings

@@ -173,16 +173,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private static let digitKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
 
     /// The palette's keys that a text field would otherwise keep or never
-    /// see: ⌘K and ⌘J, and in ⌘K itself ⌘↑ ⌘↓, ⌘Return, ⌃N ⌃P and ⌘1 to ⌘9.
+    /// see: ⌘K, and in ⌘K itself ⌘↑ ⌘↓, ⌘Return, ⌃N ⌃P and ⌘1 to ⌘9.
     private func handlePaletteKey(_ event: NSEvent, model: AppModel) -> Bool {
         let palette = model.palette
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch (flags, event.keyCode) {
         case (.command, 40):
-            palette.toggleRoot()
-            return true
-        case (.command, 38):
-            palette.openActions()
+            palette.commandK()
             return true
         case (.control, 45) where palette.isOpen, (.control, 35) where palette.isOpen:
             palette.move(event.keyCode == 45 ? 1 : -1)
@@ -564,7 +561,7 @@ private struct Sidebar: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.tertiary)
             } action: {
-                model.palette.toggleRoot()
+                model.palette.openRoot()
             }
             SidebarRow(title: "Home", selected: isSelected(.home)) {
                 icon("house", selected: isSelected(.home))

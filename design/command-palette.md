@@ -6,7 +6,7 @@ The plan for replacing the sidebar search field with a ⌘K palette. Phases 1 an
 
 One list model everywhere, a who/when query on ⌘K, and no search page.
 
-- Every list in the app (People, Home, a note's transcript, the palette) has a highlighted row and the same keys: ↑↓ move, Return does the row's main thing, ⌘J shows its actions, Space or ⌘Y plays its audio.
+- Every list in the app (People, Home, a note's transcript, the palette) has a highlighted row and the same keys: ↑↓ move, Return does the row's main thing, ⌘K shows its actions, Space or ⌘Y plays its audio.
 - ⌘K is that list over everything: people, voices, notes, what was said, settings, commands, spaces.
 - ⌘F filters the page you are on. ⌘K searches everything.
 - The palette is always two panes, so nothing moves while arrowing: the list on the left, a preview of the selected row on the right.
@@ -45,7 +45,7 @@ What the preview shows:
 
 Every row is the same shape: a mark column, one line of text, right-aligned data. The mark column is three faces wide (60 pt) for every row, the same as Home, so there is one left text edge.
 
-| Row | Mark | Text | Data | Return | ⌘J actions |
+| Row | Mark | Text | Data | Return | Actions (⌘K again) |
 |---|---|---|---|---|---|
 | Now | Face stack | Note title | Blue dot, minutes | Open | As a note |
 | Person | Face | Name | Last heard | Open | Play Voice · Rename… · Merge Into… · Mark as Me · Discard Voice |
@@ -61,7 +61,7 @@ Every row is the same shape: a mark column, one line of text, right-aligned data
 - A said line's text is cut around the match with a leading "…", so the matched word is never cut off.
 - Said lines are grouped under their note's title and date.
 - Settings that do nothing today (another app using the mic, battery below 20%, summarize with Codex, keep audio forever) are not indexed.
-- The field's right end shows the verb only when Return does something other than Open ("Name ↩", "Merge ↩"), then a fixed grey "⌘J". Row data is never replaced.
+- The field's right end shows the verb only when Return does something other than Open ("Name ↩", "Merge ↩"), then a grey "⌘K" when the row has actions. Row data is never replaced.
 
 ## Empty state
 
@@ -71,7 +71,7 @@ The same on every page:
 2. **Not named yet**: up to three voices from the last day.
 3. **Recent**: the five notes you opened most recently.
 
-Actions for the page you are on are under ⌘J with nothing selected, not here.
+Actions for the page you are on are under View › Actions…, not here.
 
 ## Query: chips and parsing
 
@@ -172,9 +172,9 @@ One top hit across kinds, then fixed sections: People, Notes, Said, Heard as, Se
 - Playback continues while the playing row stays selected. It stops when that row leaves the list or the palette closes.
 - Samples are capped at 15 s.
 
-## ⌘J
+## Actions (⌘K again)
 
-⌘J is a step: the field shows the row as a chip, the list becomes its actions, the preview stays on that row. Typing filters. Esc or Backspace on an empty field goes back to the results with the same row selected.
+⌘K opens the palette, and pressed again opens the selected row's actions; Esc is the only way out. It used to be ⌘J, with ⌘K closing the palette: two keys to learn where one does both. The actions step: the field shows the row as a chip, the list becomes its actions, the preview stays on that row. Typing filters. Esc or Backspace on an empty field goes back to the results with the same row selected.
 
 Where each action leaves you:
 
@@ -255,13 +255,12 @@ A rename does the same without the voice changes. A discard only hides the voice
 
 | Key | Does |
 |---|---|
-| ⌘K | Open the palette; again closes and restores focus |
+| ⌘K | Open the palette; again, the highlighted row's actions |
 | ⌘F | Filter the page you are on |
 | ↑ ↓, ⌃N ⌃P | Move |
 | ⌘↑ ⌘↓ | Jump between sections |
 | Return | The row's main action |
 | ⌘Return | Open without closing the palette |
-| ⌘J | Actions for the highlighted row, or for the page with nothing highlighted |
 | Space | Play, outside a field or while the field is empty |
 | ⌘Y | Play; in the merge step, flip between the two voices |
 | ⌥⌘← ⌥⌘→ | Skip 3 s inside a clip |
@@ -279,7 +278,6 @@ Why these:
 | Shortcut | Reason |
 |---|---|
 | ⌘K | Means Add Link in rich text; Hobola has none, and the app already uses it |
-| ⌘J | Finder uses it for View Options; nothing here clashes |
 | ⌘Y | Finder's Quick Look key; this is the audio preview |
 | ⇧⌘L | The Contacts key for merging cards |
 | ⌘⌫ | Finder's Move to Trash; a discarded voice can be restored |
@@ -294,7 +292,7 @@ The menu bar exists only while the main window is open. Every action with a shor
 | Menu | Items |
 |---|---|
 | Edit | Undo ⌘Z · Redo ⇧⌘Z · Search… ⌘K · Find ⌘F |
-| View | Home · People · My Notes · Actions… ⌘J |
+| View | Home · People · My Notes · Actions… (for the page; no key) |
 | Person | Name… / Rename… · Merge Into… ⇧⌘L · Mark as Me · Discard Voice ⌘⌫ · Name Voices… |
 | Note | Copy as Markdown ⇧⌘C · Copy Link · Export… ⇧⌘E · Copy Line · Change Speaker… |
 | Controls | Play ⌘Y · Skip Back ⌥⌘← · Skip Forward ⌥⌘→ · Audition While Browsing · Go to Current Conversation ⌘L · Pause Listening · Forget the Last… |
@@ -315,13 +313,13 @@ Items that don't apply are disabled, not hidden.
 
 ## Strings
 
-Everything the palette and ⌘J can show.
+Everything the palette and its actions can show.
 
 - **Placeholders:** Search · Name · Person · Action
 - **Sections:** Now · Not named yet · Recent · People · Notes · Said · Heard as · Settings · Commands · Spaces · Merge into · Name as · Sounds alike · Everyone · No results
 - **Preview labels:** Latest notes · Recent lines · Also said · Heard in · Both heard in
 - **Chips:** with Archie · Archie said · I said · Today · Yesterday · Tuesday · This week · Last week · November
-- **Steps:** Name Speaker 46 · Rename Jeffrey Zang · Merge Speaker 46 into · Forget the last · the row's own name for ⌘J
+- **Steps:** Name Speaker 46 · Rename Jeffrey Zang · Merge Speaker 46 into · Forget the last · the row's own name for its actions
 - **Field verbs:** Name ↩ · Merge ↩ · Turn On ↩ · Turn Off ↩ · Search ↩
 - **Row data words:** Contact · New · Now
 - **Actions:** Play Voice · Play Clip · Name… · Rename… · Merge Into… · Mark as Me · Discard Voice · Restore Voice · Open · Open in Note · Copy Line · Change Speaker… · Copy as Markdown · Copy Link · Export… · Open in Browser · Open in Settings · Skip
@@ -425,7 +423,7 @@ Built as specified, with these differences:
 - **Recent** shows the latest notes until five have been opened.
 - A said heading shows how many more lines its note has ("3 more").
 - ⌘Z in the palette's field undoes the last change to a voice while that change's undo line is showing, even with a search typed.
-- The ⌘J chip is the row's name without its face.
+- The actions chip is the row's name without its face.
 - Debug builds: `HOBOLA_PALETTE=<words>` opens ⌘K with them typed, `HOBOLA_NOW` sets the time "Not named yet" counts back from, `HOBOLA_DARK=1` forces dark, and `HOBOLA_KEYS=<file>` plays key presses from a file through the app's own event queue.
 
 Walkthroughs, on a debug build with a copy of real data. The keys were played through the app's own event queue (`HOBOLA_KEYS`), not by an outside tool, and the menu bar's shortcuts (⇧⌘L, ⌘Z) ran their menu actions directly, because a background app's menu items stay disabled:

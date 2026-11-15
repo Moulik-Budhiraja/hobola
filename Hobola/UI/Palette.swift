@@ -52,7 +52,7 @@ final class Palette {
     enum Step: Equatable {
         /// ⌘K itself: the list over everything.
         case root
-        /// ⌘J: the actions for one row, which `subject` holds.
+        /// ⌘K again: the actions for one row, which `subject` holds.
         case actions(String)
         /// Going through the voices not named yet, at `index`.
         case naming(queue: [UUID], index: Int)
@@ -150,7 +150,7 @@ final class Palette {
     private(set) var typedCount = 0
     /// The words the slow tier matched for the current query, folded.
     private(set) var foundWords: Set<String> = []
-    /// The row a ⌘J step, and any step opened from it, is about.
+    /// The row an actions step, and any step opened from it, is about.
     private(set) var subject: PaletteItem?
     private(set) var notice: Notice?
     /// Goes up when a setting is flipped, which nothing else here would notice.
@@ -206,7 +206,7 @@ final class Palette {
 
     var rootRows: [PaletteItem] { list.entries.compactMap { item($0.id) } }
 
-    /// The row the keys act on: the selected one in ⌘K, or the one a ⌘J step is about.
+    /// The row the keys act on: the selected one in ⌘K, or the one an actions step is about.
     var selectedItem: PaletteItem? {
         switch step {
         case .root: list.selected.flatMap { item($0.id) }
@@ -570,9 +570,17 @@ final class Palette {
 
     // MARK: - Opening and closing
 
-    /// ⌘K: opens the palette, or closes it and gives the focus back.
-    func toggleRoot() {
-        if isOpen { close() } else { openRoot() }
+    /// ⌘K: opens the palette, and pressed again, the selected row's
+    /// actions. Esc is the way out.
+    func commandK() {
+        guard isOpen else { return openRoot() }
+        if step == .root { openActions() }
+    }
+
+    /// Whether ⌘K would open the selected row's actions.
+    var canOpenActions: Bool {
+        guard step == .root, let item = selectedItem else { return false }
+        return !actions(for: item).isEmpty
     }
 
     func openRoot() {
@@ -616,7 +624,8 @@ final class Palette {
         if let item = restingItem { _ = clip(for: item) }
     }
 
-    /// ⌘J: the actions for the selected row, or with the palette closed, for the page.
+    /// ⌘K in ⌘K: the actions for the selected row. View › Actions… with the
+    /// palette closed: the actions for the page.
     func openActions() {
         if step == .root, let item = selectedItem, !actions(for: item).isEmpty {
             subject = item
@@ -1355,8 +1364,8 @@ private struct PalettePanel: View {
                     .font(Theme.caption)
                     .foregroundStyle(.secondary)
             }
-            if palette.step == .root {
-                Text("⌘J")
+            if palette.canOpenActions {
+                Text("⌘K")
                     .font(Theme.caption)
                     .foregroundStyle(.tertiary)
             }
