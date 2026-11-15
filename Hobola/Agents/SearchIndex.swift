@@ -53,15 +53,22 @@ final class SearchIndex {
         }
     }
 
+    /// bm25 with the columns' weights, as an expression for `rows`: it's
+    /// negative, and lower is better.
+    var bm25: String { "bm25(entries, \(weights.map { String($0) }.joined(separator: ", ")))" }
+
     /// Rows matching an FTS5 query, best first, with any FTS5 expressions for
-    /// each, such as `highlight(entries, 0, '<', '>')`. Throws when FTS5 can't
-    /// parse the query.
-    func rows(matching query: String, expressions: [String], limit: Int) throws -> [(id: Int64, values: [String])] {
+    /// each, such as `highlight(entries, 0, '<', '>')`. `order` replaces
+    /// bm25 as what's best, lowest first. `among` keeps only those rows, in no
+    /// particular order. Throws when FTS5 can't parse the query.
+    func rows(
+        matching query: String, expressions: [String], limit: Int, order: String? = nil, among ids: [Int64]? = nil
+    ) throws -> [(id: Int64, values: [String])] {
         if sqlite3_get_autocommit(db) == 0 { try execute("COMMIT") }
-        let ranking = weights.map { String($0) }.joined(separator: ", ")
         let selected = (["rowid"] + expressions).joined(separator: ", ")
-        let statement = try prepare(
-            "SELECT \(selected) FROM entries WHERE entries MATCH ? ORDER BY bm25(entries, \(ranking)) LIMIT \(limit)")
+        // Rows asked for by ID go in the caller's own order, so they aren't ranked.
+        let filter = ids.map { " AND rowid IN (\($0.map(String.init).joined(separator: ", ")))" } ?? " ORDER BY \(order ?? bm25)"
+        let statement = try prepare("SELECT \(selected) FROM entries WHERE entries MATCH ?\(filter) LIMIT \(limit)")
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, query, -1, Self.transient)
         var rows: [(id: Int64, values: [String])] = []
@@ -77,11 +84,25 @@ final class SearchIndex {
         return rows
     }
 
+    /// Every row matching an FTS5 query, unranked.
+    func ids(matching query: String) throws -> Set<Int64> {
+        if sqlite3_get_autocommit(db) == 0 { try execute("COMMIT") }
+        let statement = try prepare("SELECT rowid FROM entries WHERE entries MATCH ?")
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, query, -1, Self.transient)
+        var ids = Set<Int64>()
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw failure("Couldn't search for \"\(query)\"") }
+            ids.insert(sqlite3_column_int64(statement, 0))
+        }
+        return ids
+    }
+
     private func run(_ query: String) throws -> [Hit] {
-        let ranking = weights.map { String($0) }.joined(separator: ", ")
         let statement = try prepare(
-            "SELECT rowid, snippet(entries, -1, '', '', '…', 24) FROM entries WHERE entries MATCH ? ORDER BY bm25(entries, \(ranking))"
-        )
+            "SELECT rowid, snippet(entries, -1, '', '', '…', 24) FROM entries WHERE entries MATCH ? ORDER BY \(bm25)")
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, query, -1, Self.transient)
         var hits: [Hit] = []

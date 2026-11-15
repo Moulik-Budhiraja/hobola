@@ -150,7 +150,14 @@ One top hit across kinds, then fixed sections: People, Notes, Said, Heard as, Se
 - Survivors go in a "Heard as" section that can never be the top hit.
 - Known leftovers: victor→vector, liam→lime. Multi-word mishearings ("air term") are only caught by the learned-words list.
 
-**Learning:** only as a tie-break among names, keyed to what was typed. Notes rank by match and recency.
+**Learning:** only as a tie-break among names, keyed to what was typed.
+
+**Notes and lines in the slow tier**
+
+- Notes come in three tiers: every word in the title, every word in the title, people or summary, then the rest (words only in the text).
+- Within a tier, and among said lines, bm25 is multiplied by freshness: 1 today, ½ at two weeks, ¼ at six weeks.
+- bm25 alone sorted passing mentions by note length, so a short note from a month ago beat yesterday's.
+- Freshness for lines is worked out in the query from each row ID, which holds the seconds before 2242 above the line's index. FTS5 meets the newest lines first, so the search costs what bm25 alone did.
 
 ## Audio
 

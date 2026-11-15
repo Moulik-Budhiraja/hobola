@@ -10,6 +10,11 @@ import SwiftUI
 // word Hobola has learned also matches the ways it was misheard. When no
 // note has every word, notes with some of them are shown.
 //
+// Notes named for the words come first, then notes about them, then ones that
+// only mention them. Within those, and among lines, a match counts for less
+// the longer ago it was: bm25 alone put a passing mention in a short note
+// from a month ago above one from yesterday.
+//
 // Search by meaning was tried with macOS's sentence embeddings and left out:
 // on real notes the right one came first for only 4 of 9 reworded queries.
 
@@ -252,11 +257,11 @@ actor SearchEngine {
                 [note.title, note.people.joined(separator: " "), note.description, Self.plain(note.body, source), who[index]])
         }
         for (index, line) in source.lines.enumerated() {
-            try? lines?.insert(id: Int64(index), [line.text, line.by, who[line.note]])
+            try? lines?.insert(id: Self.lineRow(index, line.time), [line.text, line.by, who[line.note]])
         }
     }
 
-    func search(_ query: String, filter: SearchFilter = SearchFilter()) -> SearchResults {
+    func search(_ query: String, filter: SearchFilter = SearchFilter(), now: Date = Date()) -> SearchResults {
         var results = SearchResults(query: query)
         guard let source, let notes, let lines else { return results }
         let terms = terms(query)
@@ -271,6 +276,17 @@ actor SearchEngine {
         let any = (["(\(text.joined(separator: " OR ")))"] + with).joined(separator: " AND ")
 
         // Notes with every word, or with some of them when none has them all.
+        // "… said" finds only what was said.
+        var noteQuery = all
+        var found = filter.said.isEmpty ? Self.relevance(notes, all) : []
+        var count = 12
+        if found.isEmpty, terms.count > 1, filter.said.isEmpty {
+            noteQuery = any
+            found = Self.relevance(notes, any)
+            count = 8
+        }
+        let shown = Self.ranked(found, terms: terms, with: with, in: notes, now: now) { source.notes[Int($0)].date }
+            .prefix(count)
         let marked = "'\(Self.start)', '\(Self.end)'"
         let noteExpressions = [
             "highlight(entries, 0, \(marked))",
@@ -278,45 +294,114 @@ actor SearchEngine {
             "highlight(entries, 1, \(marked))",
             "highlight(entries, 3, \(marked))",
         ]
-        // "… said" finds only what was said.
-        var rows = filter.said.isEmpty ? (try? notes.rows(matching: all, expressions: noteExpressions, limit: 12)) ?? [] : []
-        if rows.isEmpty, terms.count > 1, filter.said.isEmpty {
-            rows = (try? notes.rows(matching: any, expressions: noteExpressions, limit: 8)) ?? []
-        }
-        results.notes = rows.prefix(12).map { row in
-            let note = source.notes[Int(row.id)]
-            let snippet = row.values[1].contains(Self.start) ? Self.attributed(Self.flat(row.values[1])) : nil
-            for value in [row.values[0], row.values[2], row.values[3]] { results.found.formUnion(Self.found(in: value)) }
+        let noteRows = Self.rows(notes, noteQuery, noteExpressions, among: Array(shown))
+        results.notes = shown.compactMap { id in
+            guard let values = noteRows[id] else { return nil }
+            let note = source.notes[Int(id)]
+            let snippet = values[1].contains(Self.start) ? Self.attributed(Self.flat(values[1])) : nil
+            for value in [values[0], values[2], values[3]] { results.found.formUnion(Self.found(in: value)) }
             return SearchResults.NoteHit(
-                target: note.target, title: Self.attributed(row.values[0]), snippet: snippet, people: note.names,
+                target: note.target, title: Self.attributed(values[0]), snippet: snippet, people: note.names,
                 faces: note.faces, date: note.date)
         }
 
-        // What was said, grouped by note in the order the best lines came.
-        var lineRows =
+        // What was said: the lines that match best and were said most
+        // recently, grouped by note in the order their best lines came.
+        // `freshness` is worked out in the query, from the time in each row's
+        // ID, so only the lines kept are marked.
+        let when = "(\(Self.lastSecond) - (rowid >> \(Self.indexBits)))"
+        let fresh = "\(lines.bm25) / (1 + max(\(Int64(now.timeIntervalSince1970)) - \(when), 0) / \(Self.fortnight))"
+        let lineRows =
             (try? lines.rows(
                 matching: (terms.map { "text : \($0)" } + with + said).joined(separator: " AND "),
-                expressions: ["highlight(entries, 0, \(marked))"], limit: 200))
+                expressions: ["highlight(entries, 0, \(marked))"], limit: 200, order: fresh))
             ?? []
+        var spoken = lineRows.map { (index: Self.lineIndex($0.id), marked: $0.values[0]) }
         // With someone in a chip, their own lines come first.
         let theirs = Set(filter.with.flatMap { $0 })
         if !theirs.isEmpty {
-            lineRows = lineRows.filter { theirs.contains(source.lines[Int($0.id)].by) }
-                + lineRows.filter { !theirs.contains(source.lines[Int($0.id)].by) }
+            spoken = spoken.filter { theirs.contains(source.lines[$0.index].by) }
+                + spoken.filter { !theirs.contains(source.lines[$0.index].by) }
         }
-        var hits: [SearchResults.LineHit] = []
-        for row in lineRows {
-            let line = source.lines[Int(row.id)]
-            results.found.formUnion(Self.found(in: row.values[0]))
-            hits.append(
-                SearchResults.LineHit(
-                    id: Int(row.id), speakerName: line.speakerName, speaker: line.speaker, color: line.color,
-                    text: Self.attributed(Self.windowed(row.values[0])), full: Self.attributed(row.values[0]),
-                    time: line.time, focus: line.focus))
+        let marks = Dictionary(spoken.map { ($0.index, $0.marked) }, uniquingKeysWith: { first, _ in first })
+        results.said = Self.grouped(spoken.map(\.index), source, perNote: 3).map { group in
+            let hits = group.lines.map { id in
+                let line = source.lines[id]
+                let value = marks[id] ?? line.text
+                results.found.formUnion(Self.found(in: value))
+                return SearchResults.LineHit(
+                    id: id, speakerName: line.speakerName, speaker: line.speaker, color: line.color,
+                    text: Self.attributed(Self.windowed(value)), full: Self.attributed(value), time: line.time,
+                    focus: line.focus)
+            }
+            return Self.said(group, hits, source)
         }
-        results.said = Self.grouped(hits, source, perNote: 3)
         return results
     }
+
+    /// Every row matching `query` with how well it matches, best first.
+    private static func relevance(_ index: SearchIndex, _ query: String, limit: Int = 500) -> [(id: Int64, score: Double)] {
+        ((try? index.rows(matching: query, expressions: [index.bm25], limit: limit)) ?? [])
+            .map { ($0.id, -(Double($0.values[0]) ?? 0)) }
+    }
+
+    /// The rows `ids` with `expressions` worked out for each, by ID.
+    private static func rows(
+        _ index: SearchIndex, _ query: String, _ expressions: [String], among ids: [Int64]
+    ) -> [Int64: [String]] {
+        guard !ids.isEmpty else { return [:] }
+        let rows = (try? index.rows(matching: query, expressions: expressions, limit: ids.count, among: ids)) ?? []
+        return Dictionary(rows.map { ($0.id, $0.values) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The notes to show, best first. A note named for every word comes
+    /// before one about them (in its people or summary), and that before
+    /// one that only mentions them. Within each, how well it matches is
+    /// weighed against how long ago it was.
+    private static func ranked(
+        _ found: [(id: Int64, score: Double)], terms: [String], with: [String], in index: SearchIndex, now: Date,
+        date: (Int64) -> Date
+    ) -> [Int64] {
+        guard !found.isEmpty else { return [] }
+        func ids(_ columns: String) -> Set<Int64> {
+            let query = (terms.map { "\(columns) : \($0)" } + with).joined(separator: " AND ")
+            return (try? index.ids(matching: query)) ?? []
+        }
+        let named = ids("title")
+        let about = ids("{title people description}")
+        let tiers = found.map { hit in
+            (id: hit.id, tier: named.contains(hit.id) ? 0 : about.contains(hit.id) ? 1 : 2,
+             score: hit.score * freshness(date(hit.id), now: now))
+        }
+        return tiers.sorted { ($0.tier, -$0.score) < ($1.tier, -$1.score) }.map(\.id)
+    }
+
+    /// How much a match from `date` counts: all of it today, half two weeks
+    /// on, a quarter six weeks on.
+    static func freshness(_ date: Date, now: Date) -> Double {
+        1 / (1 + max(now.timeIntervalSince(date), 0) / fortnight)
+    }
+
+    private static let fortnight: TimeInterval = 14 * 86_400
+
+    /// A line's row ID: the seconds from when it was said to `lastSecond`,
+    /// above its index in the source's lines. A query weighs how long ago a
+    /// line was from its ID, which costs nothing, where reading a column for
+    /// every match doubled the time a search took. And FTS5 goes through
+    /// matches by ID, so it meets the newest first: once it has the best 200,
+    /// an older line gets in only by matching much better, so few are marked
+    /// for nothing.
+    static func lineRow(_ index: Int, _ time: Date) -> Int64 {
+        precondition(index < 1 << indexBits, "More lines than a row ID has room for")
+        let second = min(max(Int64(time.timeIntervalSince1970), 0), lastSecond)
+        return (lastSecond - second) << indexBits | Int64(index)
+    }
+
+    static func lineIndex(_ row: Int64) -> Int { Int(row & (1 << indexBits - 1)) }
+
+    private static let indexBits = 24
+    /// The year 2242: room for every second before it under the index's bits.
+    private static let lastSecond: Int64 = 1 << 33
 
     /// With no words typed and someone in an "said" chip: the longer things
     /// they said, newest first, grouped by note.
@@ -332,32 +417,42 @@ actor SearchEngine {
             }
             .sorted { source.lines[$0].time > source.lines[$1].time }
             .prefix(80)
-        let hits = found.map { index in
-            let line = source.lines[index]
-            return SearchResults.LineHit(
-                id: index, speakerName: line.speakerName, speaker: line.speaker, color: line.color,
-                text: AttributedString(line.text), full: AttributedString(line.text), time: line.time, focus: line.focus)
+        results.said = Self.grouped(Array(found), source, perNote: 3).map { group in
+            let hits = group.lines.map { index in
+                let line = source.lines[index]
+                return SearchResults.LineHit(
+                    id: index, speakerName: line.speakerName, speaker: line.speaker, color: line.color,
+                    text: AttributedString(line.text), full: AttributedString(line.text), time: line.time,
+                    focus: line.focus)
+            }
+            return Self.said(group, hits, source)
         }
-        results.said = Self.grouped(hits, source, perNote: 3)
         return results
     }
 
-    /// Lines under their notes, the notes in the order their first line came.
-    private static func grouped(_ hits: [SearchResults.LineHit], _ source: SearchSource, perNote: Int) -> [SearchResults.Said] {
+    /// Lines under their notes: the first 20 notes in the order their first
+    /// line came, each with its first `perNote` lines and how many more there were.
+    private static func grouped(
+        _ lines: [Int], _ source: SearchSource, perNote: Int
+    ) -> [(note: Int, lines: [Int], more: Int)] {
         var order: [Int] = []
-        var grouped: [Int: [SearchResults.LineHit]] = [:]
-        for hit in hits {
-            let note = source.lines[hit.id].note
+        var grouped: [Int: [Int]] = [:]
+        for line in lines {
+            let note = source.lines[line].note
             if grouped[note] == nil { order.append(note) }
-            grouped[note, default: []].append(hit)
+            grouped[note, default: []].append(line)
         }
-        return order.prefix(20).map { index in
-            let note = source.notes[index]
-            let hits = grouped[index] ?? []
-            return SearchResults.Said(
-                target: note.target, title: note.title, date: note.date, lines: Array(hits.prefix(perNote)),
-                more: max(hits.count - perNote, 0))
+        return order.prefix(20).map { note in
+            let lines = grouped[note] ?? []
+            return (note, Array(lines.prefix(perNote)), max(lines.count - perNote, 0))
         }
+    }
+
+    private static func said(
+        _ group: (note: Int, lines: [Int], more: Int), _ hits: [SearchResults.LineHit], _ source: SearchSource
+    ) -> SearchResults.Said {
+        let note = source.notes[group.note]
+        return SearchResults.Said(target: note.target, title: note.title, date: note.date, lines: hits, more: group.more)
     }
 
     /// An FTS5 term matching any of `tokens` in one column.
