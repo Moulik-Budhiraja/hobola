@@ -116,8 +116,9 @@ struct NoteList: View {
                         let isFolded = folds.isFolded(session)
                         SessionRow(session: session, isFolded: isFolded) { folds.toggle(session) }
                         if !isFolded {
+                            let last = session.threads[session.threads.count - 1].id
                             ForEach(session.threads) { thread in
-                                NoteRow(thread: thread, session: session)
+                                NoteRow(thread: thread, session: session, isLastInSession: thread.id == last)
                             }
                         }
                     }
@@ -191,6 +192,8 @@ private struct SessionRow: View {
 private struct NoteRow: View {
     let thread: Library.Thread
     var session: Library.Session? = nil
+    /// The session's guide line turns in to its last note.
+    var isLastInSession = false
 
     @Environment(Navigation.self) private var navigation
     @Environment(AppModel.self) private var model
@@ -221,7 +224,7 @@ private struct NoteRow: View {
                     }
                     .lineLimit(1)
                 } else {
-                    SessionGuide()
+                    SessionGuide(turnsIn: isLastInSession)
                     Text(thread.title)
                         .font(Theme.body)
                         .lineLimit(1)
@@ -249,7 +252,12 @@ private struct NoteRow: View {
             }
             .padding(.horizontal, 8)
             .frame(height: session == nil ? 52 : 32)
-            .background(isHovering || openMenus > 0 ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background {
+                // Under a session the highlight starts past the guide line, so it never crosses it.
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isHovering || openMenus > 0 ? Theme.fill : .clear)
+                    .padding(.leading, session == nil ? 0 : SessionGuide.width + 12)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -312,15 +320,41 @@ private struct NoteRow: View {
 }
 
 /// In place of faces on a session's notes: a line down from the session's
-/// row, running through the gaps between rows.
+/// row, under its first face, running through the gaps between rows. At the
+/// last note it turns in toward the title and stops.
 private struct SessionGuide: View {
+    let turnsIn: Bool
+
+    /// The faces' width, so titles line up with the session's.
+    static let width = FaceStack.width
+
     var body: some View {
-        Rectangle()
-            .fill(Theme.separator)
-            .frame(width: 1.5)
-            .padding(.vertical, -2)
-            .frame(width: 24)
-            .frame(width: FaceStack.width, alignment: .leading)
+        Line(turnsIn: turnsIn)
+            .stroke(Theme.separator, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            .frame(width: Self.width)
+    }
+
+    private struct Line: Shape {
+        let turnsIn: Bool
+
+        func path(in rect: CGRect) -> Path {
+            // Under the middle of the first face, and 2 pt past the row at
+            // each end, which is half the gap between rows.
+            let x = rect.minX + 12
+            var path = Path()
+            path.move(to: CGPoint(x: x, y: rect.minY - 2))
+            guard turnsIn else {
+                path.addLine(to: CGPoint(x: x, y: rect.maxY + 2))
+                return path
+            }
+            let radius: CGFloat = 8
+            path.addLine(to: CGPoint(x: x, y: rect.midY - radius))
+            path.addArc(
+                tangent1End: CGPoint(x: x, y: rect.midY), tangent2End: CGPoint(x: x + radius, y: rect.midY),
+                radius: radius)
+            path.addLine(to: CGPoint(x: rect.maxX - 6, y: rect.midY))
+            return path
+        }
     }
 }
 
