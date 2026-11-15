@@ -153,6 +153,22 @@ final class SearchFilterTests: XCTestCase {
         XCTAssertTrue(nothing.isEmpty)
     }
 
+    func testTypedWordsNeverMatchThePeopleTokens() async {
+        var source = SearchSource()
+        source.notes = [note("Office move", body: "Bring the kombucha.", people: [archie])]
+        source.lines = [line(0, "Who brings the kombucha this time around", by: archie, at: 1)]
+        let engine = SearchEngine()
+        await engine.index(source)
+        // Every person token starts with "p", and workspace names with "n".
+        for typed in ["p", "n", "zebra p"] {
+            let found = await engine.search(typed)
+            XCTAssertTrue(found.isEmpty, typed)
+        }
+        let kombucha = await engine.search("kombucha", filter: SearchFilter(with: with(archie)))
+        XCTAssertEqual(kombucha.notes.count, 1)
+        XCTAssertEqual(kombucha.said.count, 1)
+    }
+
     func testTheWordsFoundIncludeOnesMatchedByTheirStem() async {
         var source = SearchSource()
         source.notes = [note("Plans", body: "Everything was priced per seat.", people: [archie])]

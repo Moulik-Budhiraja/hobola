@@ -254,11 +254,14 @@ actor SearchEngine {
         guard let source, let notes, let lines else { return results }
         let terms = terms(query)
         guard !terms.isEmpty else { return filter.said.isEmpty ? results : said(filter, source) }
+        // Typed words match only text, never the people tokens, which a
+        // word being typed ("p", "n") would otherwise match by prefix.
+        let text = terms.map { "{title people description body} : \($0)" }
         // Each person in a chip is one more term every row has to match.
         let with = filter.with.map { Self.any(of: $0, in: "who") }
         let said = filter.said.isEmpty ? [] : [Self.any(of: filter.said.flatMap { $0 }, in: "speaker")]
-        let all = (terms + with).joined(separator: " AND ")
-        let any = (["(\(terms.joined(separator: " OR ")))"] + with).joined(separator: " AND ")
+        let all = (text + with).joined(separator: " AND ")
+        let any = (["(\(text.joined(separator: " OR ")))"] + with).joined(separator: " AND ")
 
         // Notes with every word, or with some of them when none has them all.
         let marked = "'\(Self.start)', '\(Self.end)'"
@@ -285,7 +288,7 @@ actor SearchEngine {
         // What was said, grouped by note in the order the best lines came.
         var lineRows =
             (try? lines.rows(
-                matching: (terms + with + said).joined(separator: " AND "),
+                matching: (terms.map { "text : \($0)" } + with + said).joined(separator: " AND "),
                 expressions: ["highlight(entries, 0, \(marked))"], limit: 200))
             ?? []
         // With someone in a chip, their own lines come first.
