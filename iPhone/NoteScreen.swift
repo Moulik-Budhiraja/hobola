@@ -44,6 +44,8 @@ struct NoteScreen: View {
     private func page(_ note: SharedNote) -> some View {
         let mine = note.ownerId == library.me?.user.id
         let target = focus.flatMap { TranscriptView.line(startedAt: $0, in: note) }
+        // Before the Mac has written the note, there's only the transcript to show.
+        let hasNote = !note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -67,7 +69,7 @@ struct NoteScreen: View {
                     PeopleRow(note: note)
                         .padding(.top, 12)
 
-                    if !note.transcript.isEmpty {
+                    if hasNote, !note.transcript.isEmpty {
                         HStack(spacing: 20) {
                             ForEach([false, true], id: \.self) { transcript in
                                 Button(transcript ? "Transcript" : "Note") { showsTranscript = transcript }
@@ -80,7 +82,7 @@ struct NoteScreen: View {
                     }
 
                     Group {
-                        if showsTranscript, !note.transcript.isEmpty {
+                        if showsTranscript || !hasNote, !note.transcript.isEmpty {
                             TranscriptView(note: note, focus: target)
                         } else {
                             NoteMarkdown(markdown: note.body) { Self.resolve($0, in: note) }

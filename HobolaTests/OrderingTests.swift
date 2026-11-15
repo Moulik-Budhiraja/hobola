@@ -195,3 +195,57 @@ final class SyncCheckTests: XCTestCase {
         XCTAssertEqual(snapshots.taken, 1)
     }
 }
+
+/// Notes go to the server before they're written, so the iPhone and the web
+/// can read their transcripts: open topics, and speech not sorted yet.
+@MainActor
+final class UnwrittenPayloadTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let sam = SpeakerProfile(
+        id: UUID(), number: 3, name: "Sam", isMe: false, centroid: [], speechSeconds: 0, firstSeen: Date(),
+        lastSeen: Date(), mergedInto: nil, voiceSeconds: 0)
+
+    private func segment(at offset: TimeInterval, _ text: String) -> TranscriptSegment {
+        TranscriptSegment(
+            id: UUID(), start: start.addingTimeInterval(offset), end: start.addingTimeInterval(offset + 5), text: text,
+            confidence: 1, audioFile: "",
+            turns: [SpeakerTurn(speakerId: sam.id, start: 0, end: 5, text: text)])
+    }
+
+    private func payload(_ thread: Library.Thread, library: Library) -> NotePayload {
+        let source = SyncSource(
+            library: library, speakers: [sam.id: sam], notes: [:], topicTitles: [:], publishedIds: [:],
+            ownerMemberId: nil)
+        return NotePayload(thread: thread, source: source, sourceKey: "mac:\(thread.id)", spaceId: nil, folderId: nil)
+    }
+
+    func testSpeechNotSortedYetGoesOutWithItsTranscript() throws {
+        let segments = [segment(at: 0, "Shall we get lunch?"), segment(at: 10, "Sure.")]
+        let library = Library(
+            segments: segments, topics: [], notes: [:], assignments: [:], isListening: false, now: start,
+            speaker: { [sam] id in id == sam.id ? sam : nil })
+        let thread = try XCTUnwrap(library.thread(Library.unsortedId))
+        let built = payload(thread, library: library)
+        XCTAssertEqual(built.title, "Not sorted yet")
+        XCTAssertEqual(built.body, "")
+        XCTAssertEqual(built.transcript.flatMap(\.lines).map(\.text), ["Shall we get lunch?", "Sure."])
+        XCTAssertEqual(built.people.map(\.handle), ["S3"])
+    }
+
+    func testOpenTopicGoesOutBeforeItsNoteIsWritten() throws {
+        let first = segment(at: 0, "About the deck.")
+        let topic = Topic(
+            id: 4, title: "", description: "", continues: nil, isClosed: false, firstLineAt: first.start,
+            lastLineAt: first.end, createdAt: start, updatedAt: start)
+        let library = Library(
+            segments: [first], topics: [topic], notes: [:], assignments: [first.id: TopicAssignment(kind: .topic, topic: 4)],
+            isListening: false, now: start, speaker: { [sam] id in id == sam.id ? sam : nil })
+        let thread = try XCTUnwrap(library.thread(4))
+        XCTAssertNil(thread.parts.last?.note)
+        let built = payload(thread, library: library)
+        // The server needs a title, and this topic doesn't have one yet.
+        XCTAssertEqual(built.title, "Untitled")
+        XCTAssertEqual(built.body, "")
+        XCTAssertEqual(built.transcript.flatMap(\.lines).map(\.text), ["About the deck."])
+    }
+}
