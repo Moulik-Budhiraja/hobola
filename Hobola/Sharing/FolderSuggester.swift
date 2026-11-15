@@ -55,6 +55,8 @@ enum FolderSuggester {
     static let batch = 12
     /// Notes last talked about longer ago than this aren't looked at.
     static let recent: TimeInterval = 14 * 24 * 3600
+    /// What came of a note is kept this long. By then it's too old to be looked at again.
+    static let kept: TimeInterval = 90 * 24 * 3600
     /// The newest notes of each folder shown to the agent, and the most folders.
     static let examples = 6
     static let maximumFolders = 40

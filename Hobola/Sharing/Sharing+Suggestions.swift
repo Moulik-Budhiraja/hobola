@@ -138,6 +138,8 @@ extension Sharing {
                 state: folder == nil ? .none : .suggested, spaceId: folder?.spaceId, folderId: folder?.folderId,
                 checkedAt: now, choices: choices)
         }
+        // Long past the point of being looked at again, whatever came of them.
+        suggestions = suggestions.filter { now.timeIntervalSince($0.value.checkedAt) < FolderSuggester.kept }
         FolderSuggestion.save(suggestions)
         // More than one run's worth were waiting.
         if due.count == FolderSuggester.batch {
