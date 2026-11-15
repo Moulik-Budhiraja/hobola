@@ -1301,8 +1301,8 @@ final class AppModel {
     @ObservationIgnored private var suspectLines: [UUID: Bool] = [:]
 
     /// Every minute, transcribes again the lines that didn't come out as
-    /// English, a few at a time, oldest first. Lines from before this existed
-    /// are caught up the same way.
+    /// English, and the lines near them, a few at a time, oldest first. Lines
+    /// from before this existed are caught up the same way.
     private func startLanguagePasses() {
         guard languagePassTask == nil else { return }
         languagePassTask = Task { [weak self] in
@@ -1335,10 +1335,7 @@ final class AppModel {
                 "language pass: judged \(unjudged.count) lines in \(Int(Date().timeIntervalSince(judgeStarted) * 1000)) ms, "
                     + "\(verdicts.values.filter { $0 }.count) may not be English")
         }
-        func isDue(_ segment: TranscriptSegment) -> Bool {
-            segment.language == nil && segment.end < settled && suspectLines[segment.id] == true
-        }
-        guard segments.contains(where: isDue) else { return }
+        guard !LanguagePass.due(segments, suspects: suspectLines, settled: settled).isEmpty else { return }
         // Speaker passes rewrite the same lines, so the two take turns. The
         // lines are picked after the wait, as a speaker pass may change them.
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
@@ -1346,7 +1343,7 @@ final class AppModel {
         defer { isSpeakerPassRunning = false }
 
         var outcomes: [UUID: LanguagePass.Outcome] = [:]
-        for segment in segments.filter(isDue).prefix(limit) {
+        for segment in LanguagePass.due(segments, suspects: suspectLines, settled: settled).prefix(limit) {
             outcomes[segment.id] = await languagePass.check(store.audioURL(for: segment))
         }
 
