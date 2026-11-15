@@ -141,3 +141,37 @@ enum UpdateRelaunch {
         }
     }
 }
+
+/// Sparkle installs the release it downloaded, even when newer ones have come
+/// out while it waited. Installing one that's behind leaves a note for the
+/// relaunched Hobola to go straight on to the newest.
+@MainActor
+enum UpdateChain {
+    private static let key = "updateToNewest"
+    /// A note older than this is from an install that didn't happen.
+    private static let expiry: TimeInterval = 10 * 60
+
+    /// Whether the relaunch after installing `build` should look again.
+    nonisolated static func isNeeded(installing build: Int, newest: Int) -> Bool {
+        build > 0 && newest > build
+    }
+
+    /// `asked` is whether the owner asked for this install, which the next
+    /// one then needn't wait for Hobola to be idle.
+    static func save(installing build: Int, newest: Int, asked: Bool) {
+        guard isNeeded(installing: build, newest: newest) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        UserDefaults.standard.set(["at": Date(), "asked": asked], forKey: key)
+    }
+
+    /// Whether the owner asked for the install, when this launch is the
+    /// relaunch into a release that was behind. Nil otherwise. Clears the note.
+    static func take() -> Bool? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key) else { return nil }
+        UserDefaults.standard.removeObject(forKey: key)
+        guard let at = saved["at"] as? Date, Date().timeIntervalSince(at) < expiry else { return nil }
+        return saved["asked"] as? Bool ?? false
+    }
+}
