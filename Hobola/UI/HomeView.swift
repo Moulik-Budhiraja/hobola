@@ -330,7 +330,9 @@ private struct SessionGuide: View {
 
     var body: some View {
         Line(turnsIn: turnsIn)
-            .stroke(Theme.separator, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            // Square ends: each row's piece meets the next exactly. Round ones overlap, and the
+            // see-through colour shows darker where they do.
+            .stroke(Theme.separator, style: StrokeStyle(lineWidth: 1.5, lineCap: .butt, lineJoin: .round))
             .frame(width: Self.width)
     }
 
