@@ -9,6 +9,12 @@ APP="$OUT/Hobola Update Test.app"
 mkdir -p "$OUT" "$UT/data"; rm -rf "$APP"
 ditto "$UT_SRC" "$APP"
 codesign -d --entitlements - --xml "$UT_SRC" > "$UT/entitlements.plist" 2>/dev/null
+if [[ $PERF_SIGN_IDENTITY == - ]]; then
+  # Ad-hoc signed with the hardened runtime, it may only load its own
+  # Sparkle with library validation off, as in build.sh.
+  /usr/libexec/PlistBuddy -c "Delete :com.apple.security.cs.disable-library-validation" "$UT/entitlements.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$UT/entitlements.plist"
+fi
 mv "$APP/Contents/MacOS/Hobola" "$APP/Contents/MacOS/Hobola Update Test"
 P="$APP/Contents/Info.plist"
 pb() { /usr/libexec/PlistBuddy -c "$1" "$P"; }
@@ -34,6 +40,9 @@ env_add HOBOLA_UPDATE_QUIET_SECONDS 20
 env_add HOBOLA_UPDATE_AWAY_SECONDS 0
 env_add HOBOLA_UPDATE_CHECK_SECONDS 5
 env_add HOBOLA_UPDATE_HOLD_FILE "$UT/hold"
+env_add HOBOLA_UPDATE_CLICK_FILE "$UT/click"
+env_add HOBOLA_UPDATE_CHECK_FILE "$UT/check"
+env_add HOBOLA_UPDATE_FEED_SECONDS 10
 [[ $HIDDEN == 1 ]] && env_add HOBOLA_LAUNCH_HIDDEN 1
 codesign --force --sign "$PERF_SIGN_IDENTITY" --options runtime \
   --entitlements "$UT/entitlements.plist" --timestamp=none "$APP"
