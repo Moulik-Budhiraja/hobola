@@ -26,6 +26,8 @@ enum UpdateIdleRule {
     static var awayFor: TimeInterval { setting("HOBOLA_UPDATE_AWAY_SECONDS", default: 5 * 60) }
     static let awayNoLongerNeededAfter: TimeInterval = 24 * 3600
     static var checkEvery: TimeInterval { setting("HOBOLA_UPDATE_CHECK_SECONDS", default: 60) }
+    /// How often the feed is read for the update button.
+    static var readFeedEvery: TimeInterval { setting("HOBOLA_UPDATE_FEED_SECONDS", default: 600) }
 
     /// A speaker pass that should have run this long ago isn't coming, and
     /// mustn't hold up updates forever.
@@ -90,7 +92,7 @@ enum UpdateIdleRule {
         return max(Int(count), 0)
     }
 
-    private static func setting(_ name: String, default value: TimeInterval) -> TimeInterval {
+    static func setting(_ name: String, default value: TimeInterval) -> TimeInterval {
         #if DEBUG
             if let override = ProcessInfo.processInfo.environment[name].flatMap(TimeInterval.init) { return override }
         #endif

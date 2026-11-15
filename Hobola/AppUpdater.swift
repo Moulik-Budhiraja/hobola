@@ -72,9 +72,24 @@ final class AppUpdater {
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.checkFeed()
-                try? await Task.sleep(for: .seconds(600))
+                try? await Task.sleep(for: .seconds(UpdateIdleRule.readFeedEvery))
             }
         }
+        #if DEBUG
+            // HOBOLA_UPDATE_CLICK_FILE=<path>: that file appearing is a click
+            // on the update button, for update tests.
+            if Self.isUpdateTest, let click = ProcessInfo.processInfo.environment["HOBOLA_UPDATE_CLICK_FILE"] {
+                Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(1))
+                        if (try? FileManager.default.removeItem(atPath: click)) != nil {
+                            print("Updater: test click on the update button")
+                            self?.checkForUpdates()
+                        }
+                    }
+                }
+            }
+        #endif
     }
 
     /// Gives the updater what it needs to tell whether Hobola is idle.

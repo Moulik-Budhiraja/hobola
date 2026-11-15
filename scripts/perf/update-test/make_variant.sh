@@ -34,6 +34,8 @@ env_add HOBOLA_UPDATE_QUIET_SECONDS 20
 env_add HOBOLA_UPDATE_AWAY_SECONDS 0
 env_add HOBOLA_UPDATE_CHECK_SECONDS 5
 env_add HOBOLA_UPDATE_HOLD_FILE "$UT/hold"
+env_add HOBOLA_UPDATE_CLICK_FILE "$UT/click"
+env_add HOBOLA_UPDATE_FEED_SECONDS 10
 [[ $HIDDEN == 1 ]] && env_add HOBOLA_LAUNCH_HIDDEN 1
 codesign --force --sign "$PERF_SIGN_IDENTITY" --options runtime \
   --entitlements "$UT/entitlements.plist" --timestamp=none "$APP"
