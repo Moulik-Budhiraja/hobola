@@ -24,8 +24,9 @@ final class AppUpdater {
     @ObservationIgnored private var newestBuild = 0
     /// This launch is the relaunch into a release that was already behind,
     /// which the owner asked for, so the next one installs as soon as it's
-    /// downloaded rather than waiting for Hobola to be idle.
-    @ObservationIgnored private var installsNextRightAway = false
+    /// downloaded rather than waiting for Hobola to be idle. Only until then:
+    /// a check that finds nothing ends it, and so does the time running out.
+    @ObservationIgnored private var installsNextRightAwayUntil: Date?
 
     @ObservationIgnored private let sparkleDelegate: SparkleDelegate
     @ObservationIgnored private let controller: SPUStandardUpdaterController
@@ -63,7 +64,7 @@ final class AppUpdater {
         let chained = UpdateChain.take()
         if let chained {
             print("Updater: relaunched into a release that's behind; getting the newest")
-            installsNextRightAway = chained
+            if chained { installsNextRightAwayUntil = Date().addingTimeInterval(10 * 60) }
             controller.updater.checkForUpdatesInBackground()
         }
         #if DEBUG
@@ -99,11 +100,11 @@ final class AppUpdater {
     }
 
     /// Compares the newest build in the feed with this one, without any UI.
-    func checkFeed() async {
+    func checkFeed(timeout: TimeInterval = 60) async {
         guard let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
             let url = URL(string: feed),
             let current = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""),
-            let (data, _) = try? await URLSession.shared.data(from: url),
+            let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: timeout)),
             let xml = String(data: data, encoding: .utf8)
         else { return }
         let builds = xml.matches(of: #/<sparkle:version>(\d+)</sparkle:version>/#).compactMap { Int($0.1) }
@@ -120,7 +121,9 @@ final class AppUpdater {
             return
         }
         Task {
-            await checkFeed()
+            // Briefly, so a slow server doesn't hold up what's already here.
+            // Without an answer, what's newest is from the last read.
+            await checkFeed(timeout: 3)
             guard let pending else { return }
             install(pending, asked: true)
         }
@@ -133,8 +136,9 @@ final class AppUpdater {
         pending = (version, build, since, install)
         installAskedAt = nil
         lastBusyReason = nil
-        if installsNextRightAway {
-            installsNextRightAway = false
+        let rightAway = installsNextRightAwayUntil.map { Date() < $0 } ?? false
+        installsNextRightAwayUntil = nil
+        if rightAway {
             print("Updater: \(version) is ready; installing it now, as asked")
             self.install(pending!, asked: true)
             return
@@ -161,6 +165,11 @@ final class AppUpdater {
         }
         // What's newest is from the feed's last read, at most 10 minutes old.
         install(pending, asked: false)
+    }
+
+    /// A check ended without downloading anything, so the one asked for isn't coming.
+    fileprivate func checkFoundNothing() {
+        installsNextRightAwayUntil = nil
     }
 
     private func install(_ pending: (version: String, build: Int, since: Date, install: () -> Void), asked: Bool) {
@@ -219,7 +228,12 @@ private final class SparkleDelegate: NSObject, SPUUpdaterDelegate {
         print("Updater: downloaded \(item.displayVersionString) (\(item.versionString))")
     }
 
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        MainActor.assumeIsolated { self.updater?.checkFoundNothing() }
+    }
+
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        MainActor.assumeIsolated { self.updater?.checkFoundNothing() }
         let code = (error as NSError).code
         guard code != Int(SUError.noUpdateError.rawValue) else { return }
         print("Updater: stopped: \(error.localizedDescription)")
