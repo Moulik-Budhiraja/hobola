@@ -504,7 +504,15 @@ final class Palette {
         // The field's text while a step is open over ⌘K is the step's own.
         let found = instant(step == .root ? text : rootText)
         instantItems = Dictionary(found.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        list.refresh(instant: found.rows.map(\.entry), topHit: found.top?.entry)
+        if found.key == list.text {
+            list.refresh(instant: found.rows.map(\.entry), topHit: found.top?.entry)
+        } else {
+            // A chip followed a merge, so this is another search: as after a keystroke, the
+            // list takes its new key, and the old slow rows go when the new answer lands.
+            list.type(found.key, instant: found.rows.map(\.entry), topHit: found.top?.entry, asks: found.asks)
+            foundWords = []
+            typedCount += 1
+        }
         if found.asks { ask(found.key, query: query, filter: filter) }
         if let subject, let current = item(subject.id) { self.subject = current }
     }
