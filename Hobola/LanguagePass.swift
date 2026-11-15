@@ -17,6 +17,12 @@ import Speech
 /// all of them right, and left the rest alone. It is cautious on purpose. A
 /// line it isn't sure of stays as it was.
 ///
+/// Parakeet often writes Hindi as English words it is sure of, which no
+/// check of the text catches, so lines near one found to be Hindi or Chinese
+/// are checked too (see `due`). On three weeks of recordings that checked 243
+/// more lines and rewrote 45 of them, after `readsAsChinese` turned away four
+/// where the Mandarin transcriber had written worse English.
+///
 /// Needs macOS 26, whose transcribers these are. The Hindi and Mandarin models
 /// are downloaded by the system the first time a line needs them.
 actor LanguagePass {
@@ -59,6 +65,40 @@ actor LanguagePass {
         return segment.confidence < 0.6 && english < 0.8
     }
 
+    /// Lines this close to one that turned out to be Hindi or Chinese are
+    /// checked too, however English they read and however short they are.
+    /// Parakeet often turns Hindi into ordinary English words it is sure of,
+    /// and those lines never look suspect, but someone who switched language
+    /// once is likely to switch again nearby.
+    static let neighbourhood: TimeInterval = 10 * 60
+
+    /// The lines to check, oldest first: lines not checked yet that ended
+    /// before `settled` and either look like they weren't English or are
+    /// near a line that wasn't. Each line found to be Hindi or Chinese
+    /// brings the lines around it in, so the checks follow a conversation
+    /// for as long as it keeps switching.
+    nonisolated static func due(_ segments: [TranscriptSegment], suspects: [UUID: Bool], settled: Date)
+        -> [TranscriptSegment]
+    {
+        let found = segments.filter { $0.language == "hi" || $0.language == "zh" }.map(\.start).sorted()
+        func isNear(_ segment: TranscriptSegment) -> Bool {
+            guard !found.isEmpty else { return false }
+            // The first line found at or after this one starts, and the one before it.
+            var low = 0
+            var high = found.count
+            while low < high {
+                let mid = (low + high) / 2
+                if found[mid] < segment.start { low = mid + 1 } else { high = mid }
+            }
+            let after = low < found.count ? found[low].timeIntervalSince(segment.start) : .infinity
+            let before = low > 0 ? segment.start.timeIntervalSince(found[low - 1]) : .infinity
+            return min(after, before) <= neighbourhood
+        }
+        return segments.filter { segment in
+            segment.language == nil && segment.end < settled && (suspects[segment.id] == true || isNear(segment))
+        }
+    }
+
     /// `isSuspect` for many lines with one detector, whose model is slow to load.
     nonisolated static func suspects(_ segments: [TranscriptSegment]) -> [UUID: Bool] {
         let recognizer = NLLanguageRecognizer()
@@ -84,7 +124,7 @@ actor LanguagePass {
             return .rewrite(Rewrite(language: "hi", text: words.map(\.text).joined(separator: " "), words: words))
         }
         if mandarin.confidence >= Self.minMandarin, mandarin.confidence - english.confidence >= Self.marginOverEnglish,
-            mandarin.confidence - hindi.confidence >= Self.marginOverOther
+            mandarin.confidence - hindi.confidence >= Self.marginOverOther, Self.readsAsChinese(mandarin.pieces)
         {
             let words = Self.pinyin(mandarin.pieces)
             // One stray syllable isn't worth trusting over what was there.
@@ -198,6 +238,31 @@ actor LanguagePass {
     }
 
     // MARK: Pinyin
+
+    /// The Mandarin transcriber writes English it hears as English, and can
+    /// be surer of its English than the English transcriber is. This checks
+    /// that what it wrote is mostly Chinese: at least as many characters as
+    /// English words.
+    static func readsAsChinese(_ pieces: [Piece]) -> Bool {
+        var characters = 0
+        var words = 0
+        // A run of other letters is a word, even where it touches Chinese with no space between.
+        for piece in pieces {
+            var inWord = false
+            for scalar in piece.text.unicodeScalars {
+                if scalar.properties.isIdeographic {
+                    characters += 1
+                    inWord = false
+                } else if scalar.properties.isAlphabetic {
+                    if !inWord { words += 1 }
+                    inWord = true
+                } else {
+                    inWord = false
+                }
+            }
+        }
+        return characters > 0 && characters >= words
+    }
 
     private static let punctuation: [Character: String] = [
         "，": ",", "。": ".", "？": "?", "！": "!", "、": ",", "；": ";", "：": ":", ",": ",", ".": ".", "?": "?", "!": "!",
