@@ -333,7 +333,7 @@ final class Palette {
             marks.words = foundWords
         }
         for chip in chips where !chip.isMe && !chip.name.hasPrefix("Speaker ") {
-            marks.words.formUnion(PaletteMatch.words(chip.name))
+            marks.names.formUnion(PaletteMatch.words(chip.name))
         }
         return marks
     }
@@ -428,6 +428,31 @@ final class Palette {
         typed()
     }
 
+    /// Chips follow their people: someone merged into another person
+    /// becomes that person, one renamed shows the new name, and two chips
+    /// that are now the same person become one. Someone gone leaves.
+    private func resolveChips() {
+        guard let model, !chips.isEmpty else { return }
+        var resolved: [PaletteChip] = []
+        for var chip in chips {
+            guard let current = model.speaker(for: chip.person) else { continue }
+            chip.person = current.id
+            chip.name = current.displayName
+            chip.isMe = current.isMe
+            if let index = resolved.firstIndex(where: { $0.person == chip.person }) {
+                // "… said" is the narrower of the two.
+                if chip.kind == .said { resolved[index].kind = .said }
+            } else {
+                resolved.append(chip)
+            }
+        }
+        if resolved != chips {
+            chips = resolved
+            selectedChip = nil
+            flip = nil
+        }
+    }
+
     /// Esc: clears the text, then the chips, then leaves the step.
     func escape() {
         if !text.isEmpty {
@@ -475,6 +500,7 @@ final class Palette {
         indexedVersion = version
         index = Self.index(model)
         guard stack.first == .root else { return }
+        resolveChips()
         // The field's text while a step is open over ⌘K is the step's own.
         let found = instant(step == .root ? text : rootText)
         instantItems = Dictionary(found.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -508,6 +534,7 @@ final class Palette {
         let isRecent = closedAt.map { Date().timeIntervalSince($0) < 30 } == true
         let restored = isRecent ? lastQuery : ""
         chips = isRecent ? lastChips : []
+        resolveChips()
         selectedChip = nil
         flip = nil
         keepsSaid = false

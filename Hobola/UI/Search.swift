@@ -62,13 +62,17 @@ struct SearchSource {
 
     /// A word the index holds for one of this Mac's people, so a search can
     /// be narrowed to notes they were in or lines they said.
+    ///
+    /// Tokens end in a digit: the index's stemmer only takes letters off
+    /// the end of a word, so it leaves them as they are. Without it, Alex
+    /// Cooke's token would lose its "e" and be Alex Cook's.
     static func token(_ id: UUID) -> String {
-        "p" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        "p" + id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") + "0"
     }
 
     /// The same for someone in a note from the workspace, who is known only by name.
     static func token(name: String) -> String {
-        "n" + PaletteMatch.words(name).joined()
+        "n" + PaletteMatch.words(name).joined() + "0"
     }
 
     /// What the index is built from, copied on the main thread. Only

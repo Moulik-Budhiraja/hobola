@@ -384,14 +384,15 @@ private struct NotePreview: View {
                 people: people.map(names.name), marks: marks)
             if let body = thread.parts.last?.note?.body, !body.isEmpty {
                 // Earlier parts' notes, newest first, in case the match is in one of them.
-                let earlier = marks.isEmpty
+                let earlier = marks.found.isEmpty
                     ? [] : thread.parts.dropLast().reversed().compactMap(\.note?.body).filter { !$0.isEmpty }
                 Opening(
                     text: model.resolvingHandles(body, names: names) { _, title in title },
                     earlier: earlier.map { model.resolvingHandles($0, names: names) { _, title in title } }, marks: marks)
             } else {
                 // A note not written yet: its first lines, or the ones the search found.
-                let found = marks.isEmpty ? [] : Array(thread.lines.lazy.filter { marks.contains($0.text) }.prefix(5))
+                let search = marks.found
+                let found = search.isEmpty ? [] : Array(thread.lines.lazy.filter { search.contains($0.text) }.prefix(5))
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(found.isEmpty ? Array(thread.lines.prefix(5)) : found) { line in
                         PreviewLine(
@@ -452,13 +453,15 @@ private struct Opening: View {
 
     var body: some View {
         var lines = Self.lines(text)
-        if !marks.isEmpty, !lines.contains(where: marks.contains),
-            let other = earlier.lazy.map(Self.lines).first(where: { $0.contains(where: marks.contains) })
+        // Where to start is decided by the words searched for, not by the names in chips.
+        let search = marks.found
+        if !search.isEmpty, !lines.contains(where: search.contains),
+            let other = earlier.lazy.map(Self.lines).first(where: { $0.contains(where: search.contains) })
         {
             lines = other
         }
         // A match further down than the first few lines comes up, with a line above it.
-        let first = marks.isEmpty ? nil : lines.firstIndex(where: marks.contains)
+        let first = search.isEmpty ? nil : lines.firstIndex(where: search.contains)
         let start = first.map { $0 >= 5 ? $0 - 1 : 0 } ?? 0
         let shown = (start > 0 ? ["…"] : []) + lines[start...].prefix(14)
         return Text(marks.mark(shown.joined(separator: "\n")))

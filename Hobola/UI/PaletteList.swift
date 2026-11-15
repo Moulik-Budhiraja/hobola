@@ -55,10 +55,10 @@ struct PaletteChip: Equatable, Identifiable {
         case said
     }
 
-    let person: UUID
+    var person: UUID
     /// The name the person has now.
-    let name: String
-    let isMe: Bool
+    var name: String
+    var isMe: Bool
     var kind: Kind
 
     var id: UUID { person }
@@ -116,15 +116,22 @@ struct SearchMarks: Equatable {
     /// Typed words, each matching the start of a word.
     var prefixes: [String] = []
     /// Whole words: what the full-text search matched, which stemming and
-    /// learned spellings make differ from what was typed, and the people in chips.
+    /// learned spellings make differ from what was typed.
     var words: Set<String> = []
+    /// The names of the people in chips, marked whole too.
+    var names: Set<String> = []
 
-    var isEmpty: Bool { prefixes.isEmpty && words.isEmpty }
+    var isEmpty: Bool { prefixes.isEmpty && words.isEmpty && names.isEmpty }
+
+    /// Only what the text search matched, without the names: what decides
+    /// which part of a note a preview shows. A name near a note's start
+    /// would otherwise keep a match further down out of sight.
+    var found: SearchMarks { SearchMarks(prefixes: prefixes, words: words) }
 
     /// How much of a word to mark: all of it, the typed start of it, or none.
     private func length(_ word: Substring) -> Int {
         let folded = PaletteMatch.fold(word)
-        if words.contains(folded) { return word.count }
+        if words.contains(folded) || names.contains(folded) { return word.count }
         let typed = prefixes.filter { folded.hasPrefix($0) }.map(\.count).max() ?? 0
         return min(typed, word.count)
     }

@@ -82,6 +82,14 @@ final class SearchMarksTests: XCTestCase {
         XCTAssertEqual(marked("It was priced per seat; pricing later.", marks), ["priced", "pricing"])
     }
 
+    func testNamesInChipsAreMarkedButDoNotChooseThePassage() {
+        let marks = SearchMarks(prefixes: ["pricing"], names: ["archie"])
+        XCTAssertEqual(marked("Archie on pricing", marks), ["Archie", "pricing"])
+        XCTAssertFalse(marks.found.contains("Archie opened the meeting"))
+        XCTAssertTrue(marks.found.contains("then pricing"))
+        XCTAssertTrue(SearchMarks(names: ["archie"]).found.isEmpty)
+    }
+
     func testAccentsAndCaseDoNotMatter() {
         XCTAssertEqual(marked("José said it", SearchMarks(prefixes: ["jose"])), ["José"])
         XCTAssertTrue(SearchMarks(words: ["cafe"]).contains("At the CAFÉ"))
@@ -167,6 +175,19 @@ final class SearchFilterTests: XCTestCase {
         let kombucha = await engine.search("kombucha", filter: SearchFilter(with: with(archie)))
         XCTAssertEqual(kombucha.notes.count, 1)
         XCTAssertEqual(kombucha.said.count, 1)
+    }
+
+    func testAPersonTokenIsNotStemmedIntoSomeoneElses() async {
+        var source = SearchSource()
+        var cooke = note("Hiring", body: "Interview loop.", people: [])
+        cooke.who = [SearchSource.token(name: "Alex Cooke")]
+        source.notes = [cooke]
+        let engine = SearchEngine()
+        await engine.index(source)
+        let cook = await engine.search("interview", filter: SearchFilter(with: [[SearchSource.token(name: "Alex Cook")]]))
+        XCTAssertTrue(cook.notes.isEmpty)
+        let found = await engine.search("interview", filter: SearchFilter(with: [[SearchSource.token(name: "Alex Cooke")]]))
+        XCTAssertEqual(found.notes.count, 1)
     }
 
     func testTheWordsFoundIncludeOnesMatchedByTheirStem() async {
