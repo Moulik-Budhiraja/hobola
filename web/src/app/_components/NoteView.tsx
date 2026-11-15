@@ -23,6 +23,15 @@ export function NoteView({
   /** When a line started, to mark it: the one a search result opened. */
   focus?: string | null;
 }) {
+  // Before the Mac has written the note, the transcript takes its place.
+  const hasNote = note.body.trim().length > 0;
+  const transcript = (
+    <Transcript
+      conversations={note.transcript}
+      people={note.people}
+      focus={focus}
+    />
+  );
   return (
     <div className="flex min-h-full flex-col lg:h-full lg:flex-row print:block print:h-auto">
       <main className="min-w-0 flex-1 lg:overflow-y-auto print:overflow-visible">
@@ -51,22 +60,20 @@ export function NoteView({
             />
           </div>
           <div className="mt-10">
-            <NoteBody body={note.body} people={note.people} />
+            {hasNote || note.transcript.length === 0 ? (
+              <NoteBody body={note.body} people={note.people} />
+            ) : (
+              transcript
+            )}
           </div>
         </article>
       </main>
-      {note.transcript.length > 0 && (
+      {hasNote && note.transcript.length > 0 && (
         <aside className="border-line bg-pane border-t lg:w-[380px] lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:border-l print:w-auto print:overflow-visible print:border-l-0 print:bg-transparent">
           <div className="flex h-[52px] items-center px-4 text-[13px] font-semibold sm:px-6 print:px-0">
             Transcript
           </div>
-          <div className="px-4 pb-8 sm:px-6 print:px-0">
-            <Transcript
-              conversations={note.transcript}
-              people={note.people}
-              focus={focus}
-            />
-          </div>
+          <div className="px-4 pb-8 sm:px-6 print:px-0">{transcript}</div>
         </aside>
       )}
     </div>

@@ -122,7 +122,7 @@ function NoteRow({
             )}
           <span className="tabular-nums">{time(new Date(note.startedAt))}</span>
         </span>
-        {mine && (
+        {mine && !note.unsorted && (
           <span
             className={`pointer-events-auto shrink-0 items-center gap-1 ${pinned ? "flex" : "hidden group-hover:flex"}`}
           >

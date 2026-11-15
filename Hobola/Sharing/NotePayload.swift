@@ -223,7 +223,9 @@ extension NotePayload {
         }
 
         self.init(
-            sourceKey: sourceKey, spaceId: spaceId, folderId: folderId, title: thread.title,
+            sourceKey: sourceKey, spaceId: spaceId, folderId: folderId,
+            // The server needs a title, and a topic just made may not have one yet.
+            title: thread.title.isEmpty ? "Untitled" : thread.title,
             body: body.trimmingCharacters(in: .whitespacesAndNewlines),
             startedAt: NotesServer.iso(thread.start), endedAt: NotesServer.iso(thread.lastTalked),
             durationSeconds: Int(thread.duration.rounded()), transcript: transcript, people: people)

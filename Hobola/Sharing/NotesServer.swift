@@ -280,6 +280,9 @@ struct SharedNoteSummary: Codable, Hashable, Identifiable {
     let startedAt: Date
     let durationSeconds: Int
     let people: [String]
+    /// "Not sorted yet": speech the Mac hasn't put in a topic, which can't
+    /// be moved or shared. Missing from servers before 0.1.19.
+    var unsorted: Bool? = nil
     /// The same people with the hue their speaker number gives them, nil for the owner.
     /// Missing from servers before 0.1.10.
     let faces: [Face]?
@@ -337,6 +340,10 @@ struct SharedNote: Codable, Hashable {
     let people: [Person]
     /// The Mac and topic it came from, as `<install>:<topic>`.
     var sourceKey: String? = nil
+    /// "Not sorted yet": speech the Mac hasn't put in a topic. Later speech
+    /// keeps replacing it, so it can't be moved or shared. Missing from
+    /// servers before 0.1.19.
+    var unsorted: Bool? = nil
     /// Changes whenever the note, where it is, or its people change. Set on
     /// the copies the Mac keeps.
     var version: String? = nil

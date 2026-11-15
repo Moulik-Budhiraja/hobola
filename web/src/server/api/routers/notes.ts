@@ -14,6 +14,7 @@ import {
   requireFolderVisible,
   requireOwnNote,
   requireRole,
+  requireShareableNote,
   setClaim,
 } from "~/server/library";
 import { searchNotes } from "~/server/search";
@@ -78,7 +79,7 @@ export const notesRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await requireOwnNote(ctx.session.user.id, input.id);
+      await requireShareableNote(ctx.session.user.id, input.id);
       if (input.spaceId) {
         await requireRole(ctx.session.user.id, input.spaceId);
         if (input.folderId) {

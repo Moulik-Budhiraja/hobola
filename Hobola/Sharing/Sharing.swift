@@ -3,8 +3,9 @@ import Foundation
 import Observation
 
 /// Signing in to the notes server, syncing notes, and reading what others
-/// shared. Every note with a written note syncs to the owner's My notes, and
-/// goes out again when it changes here. Adding it to a space also shows it to
+/// shared. Every note syncs to the owner's My notes, with its transcript
+/// before its note is written, and goes out again when it changes here. So
+/// does speech not sorted into a topic yet. Adding it to a space also shows it to
 /// the space's members. People others claimed in these notes are linked here too.
 @MainActor
 @Observable
@@ -242,6 +243,7 @@ final class Sharing {
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
         guard await waitOutHoldOff(model) != nil else { return }
+        await unpublishSorted(model)
         var changed = await changedNotes(model)
         var stamped = false
         while let id = changed.first {
@@ -278,6 +280,15 @@ final class Sharing {
         if stamped { save() }
     }
 
+    /// Takes down the copy of "Not sorted yet" once none of it is left
+    /// unsorted: all of it went into topics or was filed as noise.
+    private func unpublishSorted(_ model: AppModel) async {
+        // Before launch has read the lines, the library is empty because nothing was read.
+        guard published[Library.unsortedId] != nil, model.hasLoaded else { return }
+        guard await model.currentLibrary().thread(Library.unsortedId) == nil else { return }
+        await unpublish([Library.unsortedId])
+    }
+
     /// Waits until no change made by hand can still be undone for free.
     /// True when it had to wait, nil when the sync was cancelled meanwhile.
     private func waitOutHoldOff(_ model: AppModel) async -> Bool? {
@@ -301,7 +312,7 @@ final class Sharing {
             defer { HangWatch.markIfSlow("sync stamps (background)", since: started) }
             let stamps = SyncStamp(source: source)
             return source.library.threads.compactMap { thread in
-                guard !thread.isUnsorted, thread.parts.last?.note != nil || sentStamps[thread.id] != nil else { return nil }
+                guard !thread.lines.isEmpty else { return nil }
                 return sentStamps[thread.id].flatMap { $0 } == stamps.stamp(thread) ? nil : thread.id
             }
         }.value

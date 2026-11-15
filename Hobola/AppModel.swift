@@ -300,6 +300,9 @@ final class AppModel {
     /// lines as they are right now, such as sending notes after Forget, uses
     /// `currentLibrary()`.
     private(set) var library = Library()
+    /// Set once launch has read every line, topic and note from disk, so an
+    /// empty library means there's nothing to show rather than nothing read yet.
+    @ObservationIgnored private(set) var hasLoaded = false
 
     /// Builds the library off the main thread after each change to what
     /// it's built from. See `LatestBuild` for the order builds run and publish in.
@@ -583,8 +586,10 @@ final class AppModel {
         // A note with no lines left isn't built here any more, so its
         // published copy has to be taken down by name. The library is built
         // off the main thread, so wait for one that has the removal in it.
+        // Speech not sorted yet is filed under no topic, so "Not sorted yet"
+        // is checked too: it may have had only these lines.
         let library = await currentLibrary()
-        await sharing.unpublish(removal.filed.filter { library.thread($0) == nil })
+        await sharing.unpublish(removal.filed.union([Library.unsortedId]).filter { library.thread($0) == nil })
     }
 
     /// Deletes the recordings of calls that ran into the forgotten stretch.
@@ -664,6 +669,7 @@ final class AppModel {
         segments = all.sorted { $0.start < $1.start }
         await finishInterruptedCalls()
         await reloadNotes()
+        hasLoaded = true
         // Briefs on people are gone. Remove what an older version wrote.
         for name in ["briefs.json", "Runs/briefs"] {
             try? FileManager.default.removeItem(at: TranscriptStore.dataURL.appendingPathComponent(name))
