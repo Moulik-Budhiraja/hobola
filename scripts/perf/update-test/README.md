@@ -41,3 +41,8 @@ scripts/perf/update-test/add_to_feed.sh 1003      # the app reads the feed every
 
 Either way it ends on 1003, and app.log shows "relaunched into a release
 that's behind".
+
+If the release a click was going on to can't be had (delete 1003's zip after
+`add_to_feed.sh 1003`), the follow-up stops and the next release waits for
+idle as usual: `add_to_feed.sh 1004`, then `touch "$UT/check"` for Sparkle's
+hourly check; 1004 downloads and waits on the hold.

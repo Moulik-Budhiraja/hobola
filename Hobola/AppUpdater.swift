@@ -77,15 +77,23 @@ final class AppUpdater {
             }
         }
         #if DEBUG
-            // HOBOLA_UPDATE_CLICK_FILE=<path>: that file appearing is a click
-            // on the update button, for update tests.
-            if Self.isUpdateTest, let click = ProcessInfo.processInfo.environment["HOBOLA_UPDATE_CLICK_FILE"] {
+            // For update tests: HOBOLA_UPDATE_CLICK_FILE=<path> appearing is a
+            // click on the update button, and HOBOLA_UPDATE_CHECK_FILE=<path>
+            // appearing is Sparkle's hourly check coming due.
+            let environment = ProcessInfo.processInfo.environment
+            if Self.isUpdateTest {
+                let click = environment["HOBOLA_UPDATE_CLICK_FILE"]
+                let check = environment["HOBOLA_UPDATE_CHECK_FILE"]
                 Task { [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(1))
-                        if (try? FileManager.default.removeItem(atPath: click)) != nil {
+                        if let click, (try? FileManager.default.removeItem(atPath: click)) != nil {
                             print("Updater: test click on the update button")
                             self?.checkForUpdates()
+                        }
+                        if let check, (try? FileManager.default.removeItem(atPath: check)) != nil {
+                            print("Updater: test scheduled check")
+                            self?.controller.updater.checkForUpdatesInBackground()
                         }
                     }
                 }
