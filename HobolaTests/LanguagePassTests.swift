@@ -61,5 +61,8 @@ final class LanguagePassChineseTests: XCTestCase {
         XCTAssertFalse(LanguagePass.readsAsChinese(pieces(["I", "lake", "for", "hole", "I"])))
         XCTAssertFalse(LanguagePass.readsAsChinese(pieces(["Tonto", "is", "for"])))
         XCTAssertFalse(LanguagePass.readsAsChinese(pieces(["Who", "is", "return", "吗"])))
+        // English joined to Chinese with no space still counts as English.
+        XCTAssertFalse(LanguagePass.readsAsChinese(pieces(["Who", "is吗"])))
+        XCTAssertTrue(LanguagePass.readsAsChinese(pieces(["it's", "好吗"])))
     }
 }

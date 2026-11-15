@@ -246,12 +246,19 @@ actor LanguagePass {
     static func readsAsChinese(_ pieces: [Piece]) -> Bool {
         var characters = 0
         var words = 0
-        for token in pieces.flatMap({ $0.text.split(separator: " ") }) {
-            let han = token.unicodeScalars.filter { $0.properties.isIdeographic }.count
-            if han > 0 {
-                characters += han
-            } else if token.contains(where: \.isLetter) {
-                words += 1
+        // A run of other letters is a word, even where it touches Chinese with no space between.
+        for piece in pieces {
+            var inWord = false
+            for scalar in piece.text.unicodeScalars {
+                if scalar.properties.isIdeographic {
+                    characters += 1
+                    inWord = false
+                } else if scalar.properties.isAlphabetic {
+                    if !inWord { words += 1 }
+                    inWord = true
+                } else {
+                    inWord = false
+                }
             }
         }
         return characters > 0 && characters >= words
