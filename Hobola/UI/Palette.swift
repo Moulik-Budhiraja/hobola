@@ -114,7 +114,6 @@ final class Palette {
                 selectedChip = nil
                 flip = nil
                 if text.isEmpty { keepsSaid = false }
-                if flipSaid() { return }
                 return typed()
             }
             let previous = highlightedPerson?.id
@@ -372,13 +371,16 @@ final class Palette {
 
     /// "said" typed straight after a person's chip makes it "… said", and
     /// "i said" with no chip makes "I said".
-    private func flipSaid() -> Bool {
-        guard !keepsSaid else { return false }
+    ///
+    /// It happens on the Space key, before the space is typed: a change to the
+    /// text made while the field is writing a keystroke doesn't reach the field.
+    func flipSaid() -> Bool {
+        guard step == .root, !keepsSaid else { return false }
         let field = text.lowercased()
-        if field == "said ", let last = chips.indices.last, chips[last].kind == .with {
+        if field == "said", let last = chips.indices.last, chips[last].kind == .with {
             chips[last].kind = .said
             flip = .kind
-        } else if field == "i said ", let me = model?.activeSpeakers.first(where: \.isMe),
+        } else if field == "i said", let me = model?.activeSpeakers.first(where: \.isMe),
             !chips.contains(where: { $0.person == me.id })
         {
             chips.append(PaletteChip(person: me.id, name: me.displayName, isMe: true, kind: .said))
@@ -386,13 +388,8 @@ final class Palette {
         } else {
             return false
         }
-        // The field ignores a change made while it is still writing this
-        // keystroke, so the word goes once the write is done.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.text.lowercased() == field else { return }
-            self.setText("")
-            self.typed()
-        }
+        setText("")
+        typed()
         return true
     }
 
@@ -1252,6 +1249,8 @@ private struct PalettePanel: View {
                 }
                 // With nothing typed, Space plays the row and Backspace leaves the step.
                 .onKeyPress(.space) {
+                    // Space after "said" makes the chip before it "… said".
+                    if palette.flipSaid() { return .handled }
                     guard palette.text.isEmpty else { return .ignored }
                     palette.playOrFlip()
                     return .handled
