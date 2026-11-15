@@ -454,16 +454,17 @@ The person half of phase 3. When chips, the 6 am day and no-results rows are sti
 
 - **Tab** on a person or voice makes a "with" chip and takes the words that found them off the end of the text ("pricing arc" leaves "pricing"). The field's right end shows "Filter ⇥" while Tab would do that.
 - **@, with:, from:** start picking a person, as in Discord: the list becomes People only, and Return or Tab makes the chip. "from:" makes "Archie said". A name with a space in it stays a pick while someone has it.
-- "said" typed straight after a chip flips it, and "i said" makes "I said". Backspace straight after undoes it, and "said" then stays a word until the field is emptied.
+- "said" and a space typed straight after a chip flips it, and "i said" makes "I said". Backspace straight after undoes it, and "said" then stays a word until the field is emptied.
 - A chip can be clicked to select it, and shows × on hover. Backspace on an empty field selects the last chip, then removes it. Esc clears the text, then the chips.
-- With chips: notes they were all in, other people (to add another chip), and what was said in those notes, their own lines first. "… said" keeps only their lines. Settings, commands and spaces are left out.
+- With chips: notes they were all in, other people (to add another chip), and what was said in those notes, their own lines first. "… said" lists only their lines, no notes. Settings, commands and spaces are left out.
+- In a query of more than one word, people matching the last word are offered under People too, for Tab, though the other words aren't in their name.
 - With chips and no words: the people, then their notes newest first; with "… said", their lines of 40 characters or more, newest first.
 - Workspace notes from other Macs know people only by name, so a chip matches them by full name.
 - Chips come back with the text when ⌘K is reopened within 30 seconds.
 
 With it, two fixes to what phase 2 built:
 
-- Every keystroke and chip scrolls the list to its top. It used to scroll only when the selected row changed, so a list scrolled with the trackpad stayed scrolled when the first row was the same.
+- Every keystroke and chip scrolls the list to its top. The top it scrolled to was a view with no height, which SwiftUI never scrolled to, so after arrowing down a new letter left the list scrolled with its selected first row out of sight.
 - The preview marks what was found: in a note's title, people and text, and in the lines around a said line. The words FTS5 matched are marked whole, so a stem ("priced" for "pricing") or a learned spelling is marked too, and typed words mark the start of words they begin. When the match is further down a note, the preview starts a line above it, or shows the thread's earlier note that has it; a note not written yet shows its matching lines.
 
 ## Tests

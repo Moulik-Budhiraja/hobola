@@ -268,8 +268,9 @@ actor SearchEngine {
             "highlight(entries, 1, \(marked))",
             "highlight(entries, 3, \(marked))",
         ]
-        var rows = (try? notes.rows(matching: all, expressions: noteExpressions, limit: 12)) ?? []
-        if rows.isEmpty, terms.count > 1 {
+        // "… said" finds only what was said.
+        var rows = filter.said.isEmpty ? (try? notes.rows(matching: all, expressions: noteExpressions, limit: 12)) ?? [] : []
+        if rows.isEmpty, terms.count > 1, filter.said.isEmpty {
             rows = (try? notes.rows(matching: any, expressions: noteExpressions, limit: 8)) ?? []
         }
         results.notes = rows.prefix(12).map { row in

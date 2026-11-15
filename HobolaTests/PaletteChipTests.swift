@@ -52,6 +52,20 @@ final class PaletteCompletionTests: XCTestCase {
     }
 }
 
+final class PaletteChipListTests: XCTestCase {
+    func testTextTheSlowTierWontAnswerDropsTheRowsItGaveOlderText() {
+        var list = PaletteList()
+        let line = PaletteList.Entry(id: "line", section: "Said")
+        let archie = PaletteList.Entry(id: "archie", section: "People")
+        list.type("se", instant: [], topHit: nil)
+        list.land([line], for: "se")
+        // Picking a person after "@" asks nothing, so nothing would ever replace the old lines.
+        list.type("@arc", instant: [archie], topHit: nil, asks: false)
+        XCTAssertEqual(list.entries.map(\.id), ["archie"])
+        XCTAssertEqual(list.pressReturn()?.id, "archie")
+    }
+}
+
 final class SearchMarksTests: XCTestCase {
     private func marked(_ text: String, _ marks: SearchMarks) -> [String] {
         marks.ranges(in: text).map { String(text[$0]) }
@@ -126,6 +140,8 @@ final class SearchFilterTests: XCTestCase {
         let engine = await engine()
         let found = await engine.search("pricing", filter: SearchFilter(with: with(jeffrey), said: with(jeffrey)))
         XCTAssertEqual(found.said.flatMap(\.lines).map(\.id).sorted(), [0, 2])
+        // Only what was said: no notes.
+        XCTAssertTrue(found.notes.isEmpty)
     }
 
     func testSaidWithNoWordsListsTheirLongerLinesNewestFirst() async {

@@ -251,13 +251,19 @@ struct PaletteList {
     var selected: Entry? { selectedIndex.map { entries[$0] } }
 
     /// A keystroke: the instant rows for the new text, the best of them
-    /// first. The selection goes back to the top and a waiting Return is dropped.
-    mutating func type(_ text: String, instant: [Entry], topHit: Entry?) {
+    /// first. The selection goes back to the top and a waiting Return is
+    /// dropped. `asks` is false when the slow tier won't answer this text,
+    /// so the rows it gave older text go at once instead of on its answer.
+    mutating func type(_ text: String, instant: [Entry], topHit: Entry?, asks: Bool = true) {
         self.text = text
         self.instant = instant
         self.topHit = text.isEmpty ? nil : topHit
         selection = .top
         isWaitingForReturn = false
+        if !asks {
+            slow = []
+            slowQuery = text
+        }
     }
 
     /// The same text over data that changed. The selection stays where it is.

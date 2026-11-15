@@ -19,8 +19,6 @@ struct PaletteRootList: View {
         let _ = palette.settingsChanged
         ScrollViewReader { proxy in
             ScrollView {
-                // Above the list's padding, so scrolling to the top shows the padding too.
-                Color.clear.frame(height: 0).id(Self.top)
                 VStack(alignment: .leading, spacing: 1) {
                     if rows.isEmpty, !palette.list.text.isEmpty,
                         palette.list.slowQuery == palette.list.text || palette.completion != nil
@@ -53,6 +51,9 @@ struct PaletteRootList: View {
                     }
                 }
                 .padding(8)
+                // The whole list with its padding is the top to scroll to. A view with no
+                // height there, as before, was never scrolled to.
+                .id(Self.top)
             }
             .scrollIndicators(.never)
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: inset) }

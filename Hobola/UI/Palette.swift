@@ -233,7 +233,7 @@ final class Palette {
         audition?.cancel()
         let found = instant(text)
         instantItems = Dictionary(found.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        list.type(found.key, instant: found.rows.map(\.entry), topHit: found.top?.entry)
+        list.type(found.key, instant: found.rows.map(\.entry), topHit: found.top?.entry, asks: found.asks)
         if found.asks { ask(found.key, query: query, filter: filter) }
     }
 
@@ -258,18 +258,28 @@ final class Palette {
         guard !chips.isEmpty else {
             if typed.isEmpty { return ("", nil, Self.emptyRows(model, now: Self.now), false) }
             let (top, rows) = index.match(typed)
-            return (typed, top, rows, true)
+            return (typed, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
         }
         let key = "\u{1}\(chipsKey)\u{1}\(typed)"
-        let saysWho = chips.contains { $0.kind == .said }
         guard !typed.isEmpty else {
             // The people themselves, then the notes they were all in, newest first.
             let people = chips.compactMap { model.speaker(for: $0.person) }.map(Self.personItem)
             return (key, nil, people + index.recent(in: "Notes", limit: 60, where: includes), saysWho)
         }
         let (top, rows) = index.match(typed, where: includes, limits: ["People": 5, "Notes": 30])
-        return (key, top, rows, true)
+        return (key, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
     }
+
+    /// Only the word being typed counts for a chip: "pricing arc" offers
+    /// Archie under People, for Tab, though "pricing" isn't in his name.
+    private func chipsForLastWord(_ typed: String, besides rows: [PaletteItem], taken: Set<UUID>) -> [PaletteItem] {
+        let words = typed.split(separator: " ")
+        guard words.count > 1, let last = words.last, last.count >= 2 else { return [] }
+        let listed = Set(rows.map(\.id))
+        return index.people(matching: String(last), excluding: taken, limit: 3).filter { !listed.contains($0.id) }
+    }
+
+    private var saysWho: Bool { chips.contains { $0.kind == .said } }
 
     private var chipsKey: String {
         chips.map { "\($0.person.uuidString)\($0.kind == .said ? "s" : "w")" }.joined(separator: ",")
@@ -278,10 +288,11 @@ final class Palette {
     /// With people in chips, only notes they were all in, and other people to add.
     private func includes(_ item: PaletteItem) -> Bool {
         switch item.kind {
+        // "… said" finds only what was said.
         case .now(let thread), .note(let thread):
-            return chips.allSatisfy { thread.contains($0.person) }
+            return !saysWho && chips.allSatisfy { thread.contains($0.person) }
         case .shared(let note):
-            return chips.allSatisfy { note.people.contains(SearchSource.token(name: $0.name)) }
+            return !saysWho && chips.allSatisfy { note.people.contains(SearchSource.token(name: $0.name)) }
         case .person(let person), .voice(let person):
             return !chips.contains { $0.person == person.id }
         default:
@@ -375,8 +386,13 @@ final class Palette {
         } else {
             return false
         }
-        setText("")
-        typed()
+        // The field ignores a change made while it is still writing this
+        // keystroke, so the word goes once the write is done.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.text.lowercased() == field else { return }
+            self.setText("")
+            self.typed()
+        }
         return true
     }
 
