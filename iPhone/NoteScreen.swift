@@ -192,10 +192,10 @@ private struct PeopleRow: View {
                 .buttonStyle(.plain)
             }
         }
-        .onAppear {
-            // Pictures come from the phone's contacts, asked for the first
-            // time a note has someone besides the owner.
-            if shown.contains(where: { !$0.isOwner }) { ContactsBook.shared.requestAccess() }
+        // Pictures come from the phone's contacts, asked for the first time
+        // a note has someone besides the owner, also once a newer copy adds them.
+        .onChange(of: shown.contains { !$0.isOwner }, initial: true) { _, hasOthers in
+            if hasOthers { ContactsBook.shared.requestAccess() }
         }
     }
 }
