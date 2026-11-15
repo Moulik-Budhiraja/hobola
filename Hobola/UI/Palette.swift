@@ -257,7 +257,7 @@ final class Palette {
         guard !chips.isEmpty else {
             if typed.isEmpty { return ("", nil, Self.emptyRows(model, now: Self.now), false) }
             let (top, rows) = index.match(typed)
-            return (typed, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
+            return (typed, top, filterRows(typed) + rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
         }
         let key = "\u{1}\(chipsKey)\u{1}\(typed)"
         guard !typed.isEmpty else {
@@ -266,7 +266,40 @@ final class Palette {
             return (key, nil, people + index.recent(in: "Notes", limit: 60, where: includes), saysWho)
         }
         let (top, rows) = index.match(typed, where: includes, limits: ["People": 5, "Notes": 30])
-        return (key, top, rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
+        return (key, top, filterRows(typed) + rows + chipsForLastWord(typed, besides: rows, taken: taken), true)
+    }
+
+    /// "with:" and "from:" while their word is typed, and "Archie said"
+    /// while "said" is, so the filters can be found without knowing them.
+    private func filterRows(_ typed: String) -> [PaletteItem] {
+        let last = chips.last.flatMap { $0.kind == .with ? $0 : nil }
+        return PaletteCompletion.filters(typed, canSay: last != nil).map { filter in
+            let title: String
+            switch filter {
+            case .with: title = "with: someone"
+            case .from: title = "from: someone"
+            case .said:
+                var said = last!
+                said.kind = .said
+                title = said.title
+            }
+            return PaletteItem(kind: .filter(filter, title: title), section: "Filters")
+        }
+    }
+
+    /// A filter row chosen: "with:" or "from:" goes in the field to pick
+    /// someone, and "said" makes the last chip "… said".
+    func choose(_ filter: PaletteFilter) {
+        switch filter {
+        case .said:
+            guard let last = chips.indices.last else { return }
+            chips[last].kind = .said
+            flip = .kind
+            setText("")
+        case .with, .from:
+            setText(PaletteCompletion.choose(filter, in: text.trimmingCharacters(in: .whitespaces)))
+        }
+        typed()
     }
 
     /// Only the word being typed counts for a chip: "pricing arc" offers
@@ -348,6 +381,10 @@ final class Palette {
     @discardableResult
     func makeChip() -> Bool {
         guard step == .root, let item = selectedItem else { return false }
+        if case .filter(let filter, _) = item.kind {
+            choose(filter)
+            return true
+        }
         guard case .person(let person) = item.kind else {
             guard case .voice(let voice) = item.kind else { return false }
             return makeChip(voice)
@@ -1330,7 +1367,7 @@ private struct PalettePanel: View {
 
     private var placeholder: String {
         switch palette.step {
-        case .root, nil: "Search"
+        case .root, nil: palette.chips.isEmpty ? "Search, or @ someone" : "Search"
         case .actions, .forget: "Action"
         case .naming, .rename: "Name"
         case .merge, .speaker: "Person"

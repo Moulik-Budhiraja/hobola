@@ -149,6 +149,8 @@ struct PaletteItemRow: View {
             glyph(command.symbol)
         case .space(_, _, let symbol):
             glyph(symbol)
+        case .filter:
+            glyph("line.3.horizontal.decrease")
         }
     }
 
@@ -199,6 +201,8 @@ struct PaletteItemRow: View {
             if let shortcut = command.shortcut { Text(shortcut) }
         case .space:
             EmptyView()
+        case .filter(let filter, _):
+            Text(filter == .with ? "Their notes" : "Their lines")
         }
     }
 }
@@ -233,6 +237,12 @@ struct PalettePreview: View {
             SettingPreview(model: model, palette: palette, setting: setting)
         case .command:
             padded { StatusPreview(model: model, library: library) }
+        case .filter(let filter, let title):
+            padded {
+                PreviewTitle(title: title, detail: nil)
+                Text(filter == .with ? "Notes they were in, their lines first" : "Only what they said")
+                    .foregroundStyle(.secondary)
+            }
         case .space(let route, let name, _):
             padded {
                 PreviewTitle(title: name, detail: nil)

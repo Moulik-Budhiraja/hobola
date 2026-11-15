@@ -105,6 +105,28 @@ enum PaletteCompletion {
         return (before, best.kind, name)
     }
 
+    /// The filters to offer for the field: "with:" and "from:" while the
+    /// word being typed starts one of them, and "… said" while the field
+    /// starts "said" straight after a "with" chip. Two letters at least, so
+    /// a word being searched for rarely brings them up.
+    static func filters(_ text: String, canSay: Bool) -> [PaletteFilter] {
+        let words = text.lowercased().split(separator: " ")
+        guard let last = words.last, last.count >= 2 else { return [] }
+        var filters: [PaletteFilter] = []
+        if canSay, words.count == 1, "said".hasPrefix(last) { filters.append(.said) }
+        if "with".hasPrefix(last) { filters.append(.with) }
+        if "from".hasPrefix(last) { filters.append(.from) }
+        return filters
+    }
+
+    /// The field once "with:" or "from:" is chosen: the word being typed
+    /// becomes it, so the people to pick from come up.
+    static func choose(_ filter: PaletteFilter, in text: String) -> String {
+        var words = text.split(separator: " ").map(String.init)
+        if !words.isEmpty { words.removeLast() }
+        return (words + [filter == .from ? "from:" : "with:"]).joined(separator: " ")
+    }
+
     /// The text with the words that found a person taken off its end, for
     /// when Tab makes that person a chip: "pricing arc" leaves "pricing".
     static func dropName(_ text: String, matching name: String) -> String {
@@ -113,6 +135,16 @@ enum PaletteCompletion {
         while let last = words.last, PaletteMatch.score(PaletteMatch.words(last), in: target) != nil { words.removeLast() }
         return words.joined(separator: " ")
     }
+}
+
+/// A way to narrow ⌘K to a person, offered as a row while its word is typed.
+enum PaletteFilter: Equatable {
+    /// Picks someone for "with": notes they were in.
+    case with
+    /// Picks someone for "… said": only their lines.
+    case from
+    /// Makes the last chip "… said".
+    case said
 }
 
 /// The words a search found, marked wherever a result is shown.
@@ -225,7 +257,7 @@ struct PaletteList {
     }
 
     /// The fixed order of sections once something is typed.
-    static let sections = ["People", "Notes", "Said", "Heard as", "Settings", "Commands", "Spaces"]
+    static let sections = ["Filters", "People", "Notes", "Said", "Heard as", "Settings", "Commands", "Spaces"]
 
     private(set) var text = ""
     /// The best instant row across kinds, shown first with no heading.

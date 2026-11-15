@@ -42,6 +42,31 @@ final class PaletteCompletionTests: XCTestCase {
         XCTAssertEqual(PaletteCompletion.dropName("pricing", matching: "Archie Shou"), "pricing")
     }
 
+    func testTheFiltersComeUpWhileTheirWordIsTyped() {
+        XCTAssertEqual(PaletteCompletion.filters("from", canSay: false), [.from])
+        XCTAssertEqual(PaletteCompletion.filters("pricing wi", canSay: false), [.with])
+        XCTAssertEqual(PaletteCompletion.filters("Fr", canSay: false), [.from])
+        // One letter, or a word that only starts the same, brings up nothing.
+        XCTAssertEqual(PaletteCompletion.filters("f", canSay: false), [])
+        XCTAssertEqual(PaletteCompletion.filters("fromage", canSay: false), [])
+        XCTAssertEqual(PaletteCompletion.filters("", canSay: true), [])
+    }
+
+    func testSaidComesUpOnlyStraightAfterAWithChip() {
+        XCTAssertEqual(PaletteCompletion.filters("sa", canSay: true), [.said])
+        XCTAssertEqual(PaletteCompletion.filters("sa", canSay: false), [])
+        XCTAssertEqual(PaletteCompletion.filters("pricing sa", canSay: true), [])
+    }
+
+    func testChoosingAFilterTurnsTheWordBeingTypedIntoIt() {
+        XCTAssertEqual(PaletteCompletion.choose(.from, in: "fr"), "from:")
+        XCTAssertEqual(PaletteCompletion.choose(.with, in: "pricing wi"), "pricing with:")
+        let picking = PaletteCompletion.parse(PaletteCompletion.choose(.from, in: "pricing fro"))
+        XCTAssertEqual(picking?.before, "pricing")
+        XCTAssertEqual(picking?.kind, .said)
+        XCTAssertEqual(picking?.name, "")
+    }
+
     func testChipTitles() {
         let id = UUID()
         XCTAssertEqual(PaletteChip(person: id, name: "Archie Shou", isMe: false, kind: .with).title, "with Archie")

@@ -196,6 +196,8 @@ struct PaletteItem: Identifiable {
         case setting(PaletteSetting)
         case command(PaletteCommand)
         case space(Route, name: String, symbol: String)
+        /// A way to narrow the search, and what its row is called.
+        case filter(PaletteFilter, title: String)
     }
 
     let kind: Kind
@@ -217,6 +219,7 @@ struct PaletteItem: Identifiable {
         case .setting(let setting): "setting-\(setting.id)"
         case .command(let command): "command-\(command.rawValue)"
         case .space(let route, _, _): "space-\(route.hashValue)"
+        case .filter(let filter, _): "filter-\(filter)"
         }
     }
 
@@ -247,6 +250,7 @@ struct PaletteItem: Identifiable {
         case .setting(let setting): setting.title
         case .command(let command): command.title(model)
         case .space(_, let name, _): name
+        case .filter(_, let title): title
         }
     }
 }
@@ -486,7 +490,7 @@ extension Palette {
             return [.playClip, .copyLine, .changeSpeaker]
         case .setting:
             return [.openInSettings]
-        case .command, .space:
+        case .command, .space, .filter:
             return []
         }
     }
@@ -515,6 +519,7 @@ extension Palette {
         guard let model else { return nil }
         switch item.kind {
         case .voice: return "Name"
+        case .filter: return "Filter"
         case .setting(let setting): return setting.isOn(model).map { $0 ? "Turn Off" : "Turn On" }
         default: return nil
         }
@@ -570,6 +575,8 @@ extension Palette {
         case .space(let route, _, _):
             leave()
             window.select(route)
+        case .filter(let filter, _):
+            choose(filter)
         }
     }
 
