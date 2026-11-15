@@ -280,13 +280,12 @@ final class Sharing {
         if stamped { save() }
     }
 
-    /// Takes down the copy of "Not sorted yet" once all of it is in topics.
-    /// Nothing else removes it: no Forget or move empties it.
+    /// Takes down the copy of "Not sorted yet" once none of it is left
+    /// unsorted: all of it went into topics or was filed as noise.
     private func unpublishSorted(_ model: AppModel) async {
-        guard published[Library.unsortedId] != nil else { return }
-        let library = await model.currentLibrary()
-        // An empty library hasn't loaded yet, rather than sorted everything.
-        guard !library.threads.isEmpty, library.thread(Library.unsortedId) == nil else { return }
+        // Before launch has read the lines, the library is empty because nothing was read.
+        guard published[Library.unsortedId] != nil, model.hasLoaded else { return }
+        guard await model.currentLibrary().thread(Library.unsortedId) == nil else { return }
         await unpublish([Library.unsortedId])
     }
 
