@@ -21,7 +21,7 @@ actor CodexRunner {
 
     /// Model and reasoning effort, overridable with the `codexModel` and
     /// `codexReasoningEffort` user defaults.
-    var model: String { UserDefaults.standard.string(forKey: "codexModel") ?? "gpt-6-sol" }
+    var model: String { UserDefaults.standard.string(forKey: "codexModel") ?? "gpt-6.1-sol" }
     var reasoningEffort: String { UserDefaults.standard.string(forKey: "codexReasoningEffort") ?? "high" }
 
     static let disabledFeatures = [
@@ -33,8 +33,13 @@ actor CodexRunner {
 
     private var environment: (codex: String, path: String)?
 
-    /// `effort` overrides the reasoning effort for runs that need less thought.
-    func run(prompt: String, in folder: URL, timeout: TimeInterval, effort: String? = nil) async -> Result {
+    /// `effort` overrides the reasoning effort for runs that need less thought,
+    /// and `model` the model. With `outputSchema`, a JSON Schema file, the
+    /// final message is JSON of that shape.
+    func run(
+        prompt: String, in folder: URL, timeout: TimeInterval, effort: String? = nil, model: String? = nil,
+        outputSchema: URL? = nil
+    ) async -> Result {
         guard let environment = await resolveEnvironment() else {
             return Result(exitCode: nil, timedOut: false, report: "Couldn't find the codex command. Install Codex and log in.")
         }
@@ -46,11 +51,12 @@ actor CodexRunner {
             "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
             "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
             "-c", "model_reasoning_effort=\"\(effort ?? reasoningEffort)\"",
-            "-m", model,
+            "-m", model ?? self.model,
             "-C", folder.path,
             "--color", "never",
             "-o", folder.appendingPathComponent("report.txt").path,
         ]
+        if let outputSchema { arguments += ["--output-schema", outputSchema.path] }
         for feature in Self.disabledFeatures { arguments += ["--disable", feature] }
 
         let process = Process()

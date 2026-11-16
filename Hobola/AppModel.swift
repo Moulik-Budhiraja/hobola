@@ -574,6 +574,8 @@ final class AppModel {
     /// the notes and words made from them, the copies the agents were
     /// given to read, and the published copy of any note left with nothing.
     private func finishRemoving(_ removal: Removal) async {
+        // A passage being read now may have these lines in it.
+        await lineReviewer.forgot()
         do {
             try await store.removeSegments(removal.ids, on: removal.days)
             try await segmenter.topics.forget(removal.ids)
@@ -637,7 +639,10 @@ final class AppModel {
             try? fm.removeItem(at: NoteWriter.runsURL)
             try? fm.removeItem(at: Segmenter.runsURL)
         }
-        for (root, file) in [(Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile)] {
+        for (root, file) in [
+            (Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile),
+            (LineReviewer.runsURL, LineReviewer.linesFile),
+        ] {
             for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8),
                     names.contains(where: { text.localizedCaseInsensitiveContains($0) })
@@ -749,6 +754,7 @@ final class AppModel {
         startSegmenting()
         startSpeakerPasses()
         startLanguagePasses()
+        startLineReviews()
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -1433,6 +1439,160 @@ final class AppModel {
         if changed.contains(where: { $0.heardAs != nil && topicAssignments[$0.id]?.topic != nil }) {
             await noteWriter.forgot()
         }
+        if !rewrittenTopics.isEmpty {
+            try? await noteWriter.notes.remove(rewrittenTopics)
+            await reloadNotes()
+        }
+    }
+
+    // MARK: - Misheard words
+
+    private let lineReviewer = LineReviewer()
+    private var lineReviewTask: Task<Void, Never>?
+    /// After a failed run, such as when Codex is out of usage, the next waits a while.
+    @ObservationIgnored private var lineReviewFailedAt: Date?
+    private static let lineReviewRetryDelay: TimeInterval = 10 * 60
+    /// Passages read at the same time while catching up.
+    private static let lineReviewParallel = 3
+
+    /// Every minute, has `LineReview` fix the lines that have settled,
+    /// newest first, so a backlog such as every line saved before this
+    /// existed is caught up from the most recent talk back.
+    private func startLineReviews() {
+        guard lineReviewTask == nil else { return }
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return }
+        #endif
+        lineReviewTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.runLineReviews()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private func runLineReviews(rounds: Int = 4) async {
+        if let failed = lineReviewFailedAt, Date().timeIntervalSince(failed) < Self.lineReviewRetryDelay { return }
+        for _ in 0..<rounds {
+            let now = Date()
+            // Lines the language pass hasn't judged or is still going to
+            // transcribe again wait for it. Before macOS 26 it never can.
+            var pending: Set<UUID> = []
+            if #available(macOS 26.0, *) {
+                pending = Set(segments.lazy.filter { $0.language == nil && self.suspectLines[$0.id] == nil }.map(\.id))
+                pending.formUnion(LanguagePass.due(segments, suspects: suspectLines, settled: now).map(\.id))
+            }
+            let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
+            guard !ready.isEmpty else { return }
+            let batch = Array(ready.suffix(Self.lineReviewParallel).reversed())
+            let speakers = SpeakerDirectory.load()
+            HangWatch.mark("line review: \(batch.count) of \(ready.count) passages")
+
+            let reviewer = lineReviewer
+            let outcomes = await withTaskGroup(of: (Int, LineReviewer.Outcome).self) { group in
+                for (index, chunk) in batch.enumerated() {
+                    group.addTask { (index, await reviewer.review(chunk, speakers: speakers)) }
+                }
+                var out: [(Int, LineReviewer.Outcome)] = []
+                for await outcome in group { out.append(outcome) }
+                return out
+            }
+            var edits: [LineReview.Edit] = []
+            var read: Set<UUID> = []
+            var failure: String?
+            for (index, outcome) in outcomes {
+                switch outcome {
+                case .reviewed(let found):
+                    edits += found
+                    read.formUnion(batch[index].lines.map(\.id))
+                case .failed(let reason):
+                    failure = reason
+                }
+            }
+            await applyLineReview(read: read, edits: edits)
+            if let failure {
+                print("Line review failed: \(failure)")
+                lineReviewFailedAt = Date()
+                return
+            }
+        }
+    }
+
+    /// Makes the edits on the lines as they are now, and marks the lines read.
+    /// The lines shown change at once. Each day's file is then changed the
+    /// same way from the lines as saved, so a speaker given by hand while it
+    /// saves isn't written over. A day that fails to save goes back to how
+    /// it was, to be read again.
+    private func applyLineReview(read: Set<UUID>, edits: [LineReview.Edit]) async {
+        guard !read.isEmpty else { return }
+        // Speaker passes rewrite the same lines, so the two take turns.
+        while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+        isSpeakerPassRunning = true
+        defer { isSpeakerPassRunning = false }
+
+        let byLine = Dictionary(grouping: edits, by: \.segmentId)
+        var all = segments
+        var days: [Date: Set<UUID>] = [:]
+        var before: [UUID: TranscriptSegment] = [:]
+        var after: [UUID: TranscriptSegment] = [:]
+        var edited: Set<UUID> = []
+        for index in all.indices where read.contains(all[index].id) {
+            let segment = all[index]
+            let (updated, didEdit) = LineReview.applying(byLine[segment.id] ?? [], to: segment)
+            all[index] = updated
+            before[segment.id] = segment
+            after[segment.id] = updated
+            days[Calendar.current.startOfDay(for: segment.start), default: []].insert(segment.id)
+            if didEdit { edited.insert(segment.id) }
+        }
+        segments = all
+
+        var failed: Set<UUID> = []
+        for (day, ids) in days {
+            do {
+                try await store.applyReview(ids, edits: edits.filter { ids.contains($0.segmentId) }, on: day)
+            } catch {
+                print("Failed to save reviewed lines: \(error)")
+                failed.formUnion(ids)
+            }
+        }
+        if !failed.isEmpty {
+            var all = segments
+            for index in all.indices where failed.contains(all[index].id) {
+                // Untouched since: as it was. Changed since: just not read.
+                if all[index] == after[all[index].id], let original = before[all[index].id] {
+                    all[index] = original
+                } else {
+                    all[index].reviewed = nil
+                }
+            }
+            segments = all
+            edited.subtract(failed)
+        }
+        HangWatch.mark("line review: read \(read.count - failed.count) lines, fixed \(edited.count)")
+        guard !edited.isEmpty else { return }
+
+        // Where the lines are filed, read fresh: the segmenter may have filed
+        // them since this model last loaded its topics.
+        let assignments = await TopicStore().data.assignments
+        var stopsNotes = false
+        var rewrittenTopics: Set<Int> = []
+        for id in edited {
+            guard let topic = assignments[id.uuidString]?.topic else { continue }
+            let isRecent = after[id].map { Date().timeIntervalSince($0.end) < Self.languageRewriteWindow } ?? false
+            if await noteWriter.notes.note(for: topic) == nil {
+                stopsNotes = true
+            } else if isRecent {
+                rewrittenTopics.insert(topic)
+                stopsNotes = true
+            }
+        }
+        // A note being written now read these lines as they were before: its
+        // own, or recent ones it was given as context. Fixes to older notes'
+        // lines, as when catching up, leave it alone, or every batch would be
+        // thrown away until the catching up is done.
+        if stopsNotes { await noteWriter.forgot() }
         if !rewrittenTopics.isEmpty {
             try? await noteWriter.notes.remove(rewrittenTopics)
             await reloadNotes()

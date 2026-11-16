@@ -26,6 +26,9 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     var callId: String? = nil
     /// Which side of the call: the owner's microphone or the call's audio.
     var track: CallTrack? = nil
+    /// Set once `LineReview` has read the line in context and fixed what it
+    /// could, whether or not it changed anything.
+    var reviewed: Bool? = nil
 }
 
 /// One transcribed word. Times are seconds from the utterance start.
@@ -150,6 +153,25 @@ actor TranscriptStore {
         for line in text.split(separator: "\n") {
             if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), let new = byId[segment.id] {
                 output.append(try encoder.encode(new))
+            } else {
+                output.append(Data(line.utf8))
+            }
+            output.append(0x0A)
+        }
+        try output.write(to: url, options: .atomic)
+    }
+
+    /// Marks these lines read by `LineReview` and makes its edits, on the
+    /// lines as saved now rather than copies from before the save.
+    func applyReview(_ ids: Set<UUID>, edits: [LineReview.Edit], on day: Date) throws {
+        guard !ids.isEmpty else { return }
+        let byLine = Dictionary(grouping: edits, by: \.segmentId)
+        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var output = Data()
+        for line in text.split(separator: "\n") {
+            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), ids.contains(segment.id) {
+                output.append(try encoder.encode(LineReview.applying(byLine[segment.id] ?? [], to: segment).segment))
             } else {
                 output.append(Data(line.utf8))
             }
