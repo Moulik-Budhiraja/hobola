@@ -69,6 +69,35 @@ enum Entry {
                         }
                     }
                 }
+            case "line-review":
+                // Hobola line-review <yyyy-MM-dd> <HH:mm>  what LineReview changes
+                // in the passage starting then. Saves nothing but its run folder.
+                let arguments = Array(arguments.dropFirst())
+                runBlocking {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+                    guard arguments.count == 2, let from = formatter.date(from: arguments.joined(separator: " ")) else {
+                        print("Usage: Hobola line-review <yyyy-MM-dd> <HH:mm>")
+                        return
+                    }
+                    // Earlier lines count as read, so the passage starts at `from` with them before it.
+                    let segments = await TranscriptStore().loadSegments(for: from).map { segment in
+                        var segment = segment
+                        segment.reviewed = segment.start < from ? true : nil
+                        return segment
+                    }
+                    guard let chunk = LineReview.chunks(segments, pending: [], now: .distantFuture).first else {
+                        print("No lines then.")
+                        return
+                    }
+                    print("Fixing \(chunk.lines.count) lines with \(chunk.before.count) before and \(chunk.after.count) after.")
+                    switch await LineReviewer().review(chunk, speakers: SpeakerDirectory.load()) {
+                    case .reviewed(let edits):
+                        for edit in edits { print("\(edit.old)\n  → \(edit.new)") }
+                        print("\(edits.count) changes. Run folder: \(LineReviewer.runsURL.path)")
+                    case .failed(let reason): print("Failed: \(reason)")
+                    }
+                }
         #endif
         case "write-notes-now":
             runBlocking { for outcome in await NoteWriter().writeDueNotes() { print(outcome) } }

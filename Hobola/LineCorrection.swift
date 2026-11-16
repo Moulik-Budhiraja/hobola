@@ -49,7 +49,7 @@ extension TranscriptSegment {
             id: id, start: start, end: end,
             text: newTurns.flatMap { $0.isEmpty ? nil : $0.map(\.text).joined(separator: " ") } ?? corrected,
             confidence: confidence, audioFile: audioFile, turns: newTurns, recordingId: recordingId, words: newWords,
-            language: language ?? "en", heardAs: heardAs ?? text, callId: callId, track: track)
+            language: language ?? "en", heardAs: heardAs ?? text, callId: callId, track: track, reviewed: reviewed)
     }
 
     /// The turn a word belongs to, as `LanguagePass.turns` decides it.

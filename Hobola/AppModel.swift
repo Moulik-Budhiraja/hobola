@@ -741,6 +741,7 @@ final class AppModel {
         startSegmenting()
         startSpeakerPasses()
         startLanguagePasses()
+        startLineReviews()
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -1397,6 +1398,142 @@ final class AppModel {
         }
         // A note being written now read the lines as they were before.
         if changed.contains(where: { $0.heardAs != nil && topicAssignments[$0.id]?.topic != nil }) {
+            await noteWriter.forgot()
+        }
+        if !rewrittenTopics.isEmpty {
+            try? await noteWriter.notes.remove(rewrittenTopics)
+            await reloadNotes()
+        }
+    }
+
+    // MARK: - Misheard words
+
+    private let lineReviewer = LineReviewer()
+    private var lineReviewTask: Task<Void, Never>?
+    /// After a failed run, such as when Codex is out of usage, the next waits a while.
+    @ObservationIgnored private var lineReviewFailedAt: Date?
+    private static let lineReviewRetryDelay: TimeInterval = 10 * 60
+    /// Passages read at the same time while catching up.
+    private static let lineReviewParallel = 3
+
+    /// Every minute, has `LineReview` fix the lines that have settled,
+    /// newest first, so a backlog such as every line saved before this
+    /// existed is caught up from the most recent talk back.
+    private func startLineReviews() {
+        guard lineReviewTask == nil else { return }
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return }
+        #endif
+        lineReviewTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.runLineReviews()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private func runLineReviews(rounds: Int = 4) async {
+        if let failed = lineReviewFailedAt, Date().timeIntervalSince(failed) < Self.lineReviewRetryDelay { return }
+        for _ in 0..<rounds {
+            let now = Date()
+            // Lines the language pass hasn't judged or is still going to transcribe again wait for it.
+            var pending = Set(segments.lazy.filter { $0.language == nil && self.suspectLines[$0.id] == nil }.map(\.id))
+            pending.formUnion(LanguagePass.due(segments, suspects: suspectLines, settled: now).map(\.id))
+            let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
+            guard !ready.isEmpty else { return }
+            let batch = Array(ready.suffix(Self.lineReviewParallel).reversed())
+            let speakers = SpeakerDirectory.load()
+            HangWatch.mark("line review: \(batch.count) of \(ready.count) passages")
+
+            let reviewer = lineReviewer
+            let outcomes = await withTaskGroup(of: (Int, LineReviewer.Outcome).self) { group in
+                for (index, chunk) in batch.enumerated() {
+                    group.addTask { (index, await reviewer.review(chunk, speakers: speakers)) }
+                }
+                var out: [(Int, LineReviewer.Outcome)] = []
+                for await outcome in group { out.append(outcome) }
+                return out
+            }
+            var edits: [LineReview.Edit] = []
+            var read: Set<UUID> = []
+            var failure: String?
+            for (index, outcome) in outcomes {
+                switch outcome {
+                case .reviewed(let found):
+                    edits += found
+                    read.formUnion(batch[index].lines.map(\.id))
+                case .failed(let reason):
+                    failure = reason
+                }
+            }
+            await applyLineReview(read: read, edits: edits)
+            if let failure {
+                print("Line review failed: \(failure)")
+                lineReviewFailedAt = Date()
+                return
+            }
+        }
+    }
+
+    /// Makes the edits on the lines as they are now, and marks the lines read.
+    private func applyLineReview(read: Set<UUID>, edits: [LineReview.Edit]) async {
+        guard !read.isEmpty else { return }
+        // Speaker passes rewrite the same lines, so the two take turns.
+        while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
+        isSpeakerPassRunning = true
+        defer { isSpeakerPassRunning = false }
+
+        let byLine = Dictionary(grouping: edits, by: \.segmentId)
+        var changed: [TranscriptSegment] = []
+        var edited: Set<UUID> = []
+        for segment in segments where read.contains(segment.id) {
+            var updated = segment
+            for edit in (byLine[segment.id] ?? []).sorted(by: { $0.turn < $1.turn }) {
+                // A line changed since the model read it, such as by hand, stays as it is.
+                guard updated.lineText(edit.turn) == edit.old,
+                    let corrected = updated.correcting(turn: edit.turn, to: edit.new)
+                else { continue }
+                updated = corrected
+                edited.insert(segment.id)
+            }
+            updated.reviewed = true
+            changed.append(updated)
+        }
+
+        var saved: [UUID: TranscriptSegment] = [:]
+        for (day, daySegments) in Dictionary(grouping: changed, by: { Calendar.current.startOfDay(for: $0.start) }) {
+            do {
+                try await store.replace(daySegments, on: day)
+                for segment in daySegments { saved[segment.id] = segment }
+            } catch {
+                print("Failed to save reviewed lines: \(error)")
+            }
+        }
+        guard !saved.isEmpty else { return }
+
+        // The saving waited, so the lines are applied to them as they are now, in one change.
+        var all = segments
+        var rewrittenTopics: Set<Int> = []
+        for index in all.indices {
+            guard let segment = saved[all[index].id] else { continue }
+            // Unchanged, so whatever changed it meanwhile, such as a speaker given by hand, stays.
+            if !edited.contains(segment.id) {
+                all[index].reviewed = true
+                continue
+            }
+            all[index] = segment
+            if Date().timeIntervalSince(segment.end) < Self.languageRewriteWindow,
+                let topic = topicAssignments[segment.id]?.topic, notes[topic] != nil
+            {
+                rewrittenTopics.insert(topic)
+            }
+        }
+        segments = all
+        HangWatch.mark("line review: read \(saved.count) lines, fixed \(edited.count)")
+
+        // A note being written now read the lines as they were before.
+        if edited.contains(where: { topicAssignments[$0]?.topic != nil }) {
             await noteWriter.forgot()
         }
         if !rewrittenTopics.isEmpty {

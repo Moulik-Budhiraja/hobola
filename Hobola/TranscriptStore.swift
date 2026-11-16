@@ -26,6 +26,9 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     var callId: String? = nil
     /// Which side of the call: the owner's microphone or the call's audio.
     var track: CallTrack? = nil
+    /// Set once `LineReview` has read the line in context and fixed what it
+    /// could, whether or not it changed anything.
+    var reviewed: Bool? = nil
 }
 
 /// One transcribed word. Times are seconds from the utterance start.

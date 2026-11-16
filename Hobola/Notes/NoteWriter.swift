@@ -12,6 +12,8 @@ actor NoteWriter {
     /// Recent topics whose transcripts each run can read with `./notes transcript`.
     static let recentTranscripts = 10
     static let keptRuns = 100
+    /// How long a note waits for `LineReview` to fix its lines, from the last one.
+    static let reviewWait: TimeInterval = 3 * 3600
 
     enum Outcome: CustomStringConvertible {
         case saved(topic: Int, folder: URL)
@@ -55,6 +57,9 @@ actor NoteWriter {
         guard !due.isEmpty else { return [] }
 
         let segments = await loadSegments()
+        let waiting = Self.awaitingReview(due, topics: topics, segments: segments, now: now)
+        due.removeAll { waiting.contains($0.id) }
+        guard !due.isEmpty else { return [] }
         var outcomes: [Outcome] = []
         let forgetsBefore = forgets
         for topic in due.prefix(limit) {
@@ -177,6 +182,22 @@ actor NoteWriter {
             })
         }
         return .saved(topic: topic.id, folder: folder)
+    }
+
+    /// The topics whose notes wait for `LineReview` to fix their lines, so
+    /// they are written once, from the fixed lines. A topic waits until its
+    /// lines are read, or `reviewWait` after its last line when they aren't,
+    /// such as while Codex can't run. Notes go oldest first, so the topics
+    /// after one that waits wait too.
+    static func awaitingReview(_ due: [Topic], topics: TopicStore.Stored, segments: [TranscriptSegment], now: Date)
+        -> Set<Int>
+    {
+        var unread: Set<Int> = []
+        for segment in segments where segment.reviewed != true && now.timeIntervalSince(segment.end) < reviewWait {
+            if let topic = topics.assignments[segment.id.uuidString]?.topic { unread.insert(topic) }
+        }
+        guard let first = due.firstIndex(where: { unread.contains($0.id) }) else { return [] }
+        return Set(due[first...].map(\.id))
     }
 
     /// A topic's utterances in time order, with whether each is an aside. Noise is left out.
