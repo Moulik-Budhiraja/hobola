@@ -21,7 +21,7 @@ actor CodexRunner {
 
     /// Model and reasoning effort, overridable with the `codexModel` and
     /// `codexReasoningEffort` user defaults.
-    var model: String { UserDefaults.standard.string(forKey: "codexModel") ?? "gpt-6-sol" }
+    var model: String { UserDefaults.standard.string(forKey: "codexModel") ?? "gpt-6.1-sol" }
     var reasoningEffort: String { UserDefaults.standard.string(forKey: "codexReasoningEffort") ?? "high" }
 
     static let disabledFeatures = [
