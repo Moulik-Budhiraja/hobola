@@ -1542,18 +1542,23 @@ final class AppModel {
         // Where the lines are filed, read fresh: the segmenter may have filed
         // them since this model last loaded its topics.
         let assignments = await TopicStore().data.assignments
-        var unwritten = false
+        var stopsNotes = false
         var rewrittenTopics: Set<Int> = []
         for id in edited {
             guard let topic = assignments[id.uuidString]?.topic else { continue }
+            let isRecent = after[id].map { Date().timeIntervalSince($0.end) < Self.languageRewriteWindow } ?? false
             if await noteWriter.notes.note(for: topic) == nil {
-                unwritten = true
-            } else if let line = after[id], Date().timeIntervalSince(line.end) < Self.languageRewriteWindow {
+                stopsNotes = true
+            } else if isRecent {
                 rewrittenTopics.insert(topic)
+                stopsNotes = true
             }
         }
-        // A note being written now read the lines as they were before.
-        if unwritten { await noteWriter.forgot() }
+        // A note being written now read these lines as they were before: its
+        // own, or recent ones it was given as context. Fixes to older notes'
+        // lines, as when catching up, leave it alone, or every batch would be
+        // thrown away until the catching up is done.
+        if stopsNotes { await noteWriter.forgot() }
         if !rewrittenTopics.isEmpty {
             try? await noteWriter.notes.remove(rewrittenTopics)
             await reloadNotes()
