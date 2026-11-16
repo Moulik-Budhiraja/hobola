@@ -31,9 +31,10 @@ final class AgentRelay {
                     // A server from before connected apps.
                     try? await Task.sleep(for: .seconds(600))
                 } catch {
-                    // Offline or asleep: try again soon, then less often.
+                    // Offline or asleep: try again soon, then every 10 seconds, so the
+                    // server, which counts a Mac gone after 15 quiet seconds, sees it back quickly.
                     failures += 1
-                    try? await Task.sleep(for: .seconds(min(pow(2, Double(failures)), 60)))
+                    try? await Task.sleep(for: .seconds(min(pow(2, Double(failures)), 10)))
                 }
             }
         }

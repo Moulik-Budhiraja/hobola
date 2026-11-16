@@ -50,10 +50,12 @@ const state: State = ((globalThis as { hobolaRelay?: State }).hobolaRelay ??= {
 
 export const pollSeconds = 25;
 export const callSeconds = 60;
-const onlineGraceMs = 40_000;
+// The Mac polls again as soon as a poll ends, and within 10 seconds after
+// a network error, so a Mac quiet for longer than this has gone.
+const onlineGraceMs = 15_000;
 
 export const lateMessage =
-  "Your Mac didn't answer in time. The change may still happen; check before trying again.";
+  "Your Mac didn't answer in time. If this was a change, it may still happen: check before trying again.";
 
 /** Whether a Mac is polling now, or was moments ago. */
 export function isOnline(deviceId: string): boolean {

@@ -155,6 +155,15 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertFalse(capped.contains("L3 "))
     }
 
+    func testASpeakersRecentLinesIncludeShortOnesNewestFirst() throws {
+        let jeffrey = profile(2, "Jeffrey")
+        let (library, _) = library([jeffrey, profile(1, "Moulik", isMe: true)])
+        let lines = AgentTools.recentLines(of: jeffrey.id, in: library, limit: 2)
+        XCTAssertEqual(lines.map(\.line.text), ["Back to the deck.", "I'll send it tonight."])
+        XCTAssertEqual(lines.map(\.note), ["T9", "T4"])
+        XCTAssertEqual(lines.map(\.label), [1, 3])
+    }
+
     // MARK: The command's arguments
 
     func testCommandArgumentsReadAsKeyValuesOrJSON() throws {

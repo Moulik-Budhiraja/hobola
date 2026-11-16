@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -9,7 +10,14 @@ import Foundation
 /// Request: `{"tool": "merge_speakers", "arguments": {...}}`, or `{"list": true}`
 /// for the catalog. Reply: `{"text": "...", "isError": false}`.
 enum AgentSocket {
-    static let url = TranscriptStore.dataURL.appendingPathComponent("agent.sock")
+    /// In the data folder, or in the temporary folder when that path is too
+    /// long for a socket, as a deep test data folder's can be.
+    static let url: URL = {
+        let url = TranscriptStore.dataURL.appendingPathComponent("agent.sock")
+        guard url.path.utf8.count >= MemoryLayout.size(ofValue: sockaddr_un().sun_path) else { return url }
+        let key = SHA256.hash(data: Data(url.path.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        return URL(fileURLWithPath: "/tmp/hobola-\(getuid())-\(key).sock")
+    }()
     static let maxRequest = 1 << 20
 
     // MARK: - In the app

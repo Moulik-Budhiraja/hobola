@@ -15,10 +15,22 @@ enum AgentTools {
     }
 
     struct Call {
+        /// Whether the call changed anything, so a no-op isn't logged as a change.
+        final class Outcome {
+            var changed = true
+        }
+
         let arguments: [String: Any]
         /// The connected app, such as "Claude", or "hobola" for the command.
         let app: String
         let model: AppModel
+        let outcome = Outcome()
+
+        /// Says nothing changed, and returns what to tell the agent.
+        func unchanged(_ text: String) -> String {
+            outcome.changed = false
+            return text
+        }
 
         func string(_ key: String) throws -> String {
             guard let value = optionalString(key), !value.isEmpty else { throw Failure("`\(key)` is required.") }
@@ -102,8 +114,9 @@ enum AgentTools {
         }
         guard model.hasLoaded else { return ("Hobola is still starting on this Mac. Try again in a moment.", true) }
         do {
-            let text = try await tool.run(Call(arguments: arguments, app: app, model: model))
-            if !tool.readOnly { model.agentActivity.add(app: app, tool: name, text: text) }
+            let call = Call(arguments: arguments, app: app, model: model)
+            let text = try await tool.run(call)
+            if !tool.readOnly, call.outcome.changed { model.agentActivity.add(app: app, tool: name, text: text) }
             return (text, false)
         } catch {
             return ("\(error)", true)
@@ -386,13 +399,12 @@ enum AgentTools {
         let profile = try speaker(call.string("speaker"), model)
         let count = max(try call.int("lines") ?? 12, 1)
         var out = describe(profile, library.people[profile.id], model) + "\n"
-        let places = linePlaces(library)
-        let lines = model.recentLines(for: profile.id, limit: count)
+        let lines = recentLines(of: profile.id, in: library, limit: count)
         guard !lines.isEmpty else { return out + "\nNo lines of theirs are in a note." }
         out += "\nRecent lines:\n"
-        for line in lines {
-            let place = places[line.id].map { "\($0.note) L\($0.label)" } ?? "not in a note"
-            out += "\(place) · \(NotesCLI.span(line.start, line.end)): \(line.text)\n"
+        for (note, label, line) in lines {
+            let time = line.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+            out += "\(note) L\(label) · \(time): \(line.text)\n"
         }
         return out
     }
@@ -406,7 +418,7 @@ enum AgentTools {
         let changed = await call.model.performEdit(
             .rename(profile.id, to: name, contactId: nil), name: wasNamed ? "Rename" : "Name",
             line: wasNamed ? "Renamed to \(name)" : "Named \(name)", app: call.app)
-        return changed ? "\(handle(profile)) is now \(name)." : "\(handle(profile)) is already called \(name)."
+        return changed ? "\(handle(profile)) is now \(name)." : call.unchanged("\(handle(profile)) is already called \(name).")
     }
 
     private static func setMe(_ call: Call) async throws -> String {
@@ -415,7 +427,7 @@ enum AgentTools {
         let changed = await call.model.performEdit(
             .setMe(profile.id, isMe), name: isMe ? "Mark as Me" : "Not Me", line: isMe ? "Marked as you" : nil, app: call.app)
         let who = "\(handle(profile)) \(profile.displayName)"
-        guard changed else { return "Nothing changed: \(who) \(isMe ? "is already" : "isn't") marked as me." }
+        guard changed else { return call.unchanged("Nothing changed: \(who) \(isMe ? "is already" : "isn't") marked as me.") }
         return isMe ? "\(who) is marked as me." : "\(who) is no longer marked as me."
     }
 
@@ -437,7 +449,7 @@ enum AgentTools {
             .setDiscarded(profile.id, discard), name: discard ? "Discard" : "Restore",
             line: discard ? "Discarded \(profile.displayName)" : nil, app: call.app)
         let who = "\(handle(profile)) \(profile.displayName)"
-        guard changed else { return "Nothing changed: \(who) is already \(discard ? "discarded" : "kept")." }
+        guard changed else { return call.unchanged("Nothing changed: \(who) is already \(discard ? "discarded" : "kept").") }
         return discard ? "Discarded \(who)." : "Brought back \(who)."
     }
 
@@ -501,7 +513,7 @@ enum AgentTools {
         guard !thread.isUnsorted else { throw Failure("Speech not sorted yet has no title to change.") }
         let title = try call.string("title")
         guard await model.renameNoteNow(thread.id, to: title) else {
-            if thread.title == title { return "\(id(thread)) is already called \"\(title)\"." }
+            if thread.title == title { return call.unchanged("\(id(thread)) is already called \"\(title)\".") }
             throw Failure("Couldn't rename \(id(thread)).")
         }
         return "\(id(thread)) is now \"\(title)\"."
@@ -544,7 +556,7 @@ enum AgentTools {
 
     private static func recheckSpeakers(_ call: Call) async throws -> String {
         let model = call.model
-        guard model.speakerRecheckProgress == nil else { return "Speakers are already being rechecked." }
+        guard model.speakerRecheckProgress == nil else { return call.unchanged("Speakers are already being rechecked.") }
         model.recheckSpeakers()
         guard model.speakerRecheckProgress != nil else {
             throw Failure("Speakers can't be rechecked right now: the speech models may be loading or recordings are being processed.")
@@ -555,6 +567,7 @@ enum AgentTools {
     private static func pauseListening(_ call: Call) async throws -> String {
         let model = call.model
         guard call.bool("paused", default: true) else {
+            guard model.isUserPaused else { return call.unchanged("Listening wasn't paused.") }
             model.resume()
             return "Listening again."
         }
@@ -700,9 +713,13 @@ enum AgentTools {
     private static func describe(_ profile: SpeakerProfile, _ stats: Library.PersonStats?, _ model: AppModel) -> String {
         var parts = ["\(handle(profile)) \(profile.name ?? "(no name)")\(profile.isMe ? " (me)" : "")"]
         if profile.discarded { parts.append("discarded") }
-        parts.append("\(Format.duration(stats?.seconds ?? profile.speechSeconds)) of speech")
+        if let stats, stats.notes > 0 {
+            parts.append("\(Format.duration(stats.seconds)) of speech in notes")
+        } else {
+            parts.append("no lines in notes")
+        }
         parts.append("last heard \(profile.lastSeen.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))")
-        if let notes = stats?.notes { parts.append("in \(notes) note\(notes == 1 ? "" : "s")") }
+        if let notes = stats?.notes, notes > 0 { parts.append("in \(notes) note\(notes == 1 ? "" : "s")") }
         if let memberId = profile.memberId {
             let member = model.sharing.me?.members.first { $0.id == memberId }
             parts.append("linked to \(member.map { "\($0.displayName) <\($0.email)>" } ?? "an account")")
@@ -710,13 +727,17 @@ enum AgentTools {
         return parts.joined(separator: " · ")
     }
 
-    /// Where each line is: its note and line number.
-    private static func linePlaces(_ library: Library) -> [String: (note: String, label: Int)] {
-        var places: [String: (note: String, label: Int)] = [:]
+    /// A voice's most recent lines in notes, newest first, with each one's note and line number.
+    nonisolated static func recentLines(
+        of speakerId: UUID, in library: Library, limit: Int
+    ) -> [(note: String, label: Int, line: Library.Line)] {
+        var found: [(note: String, label: Int, line: Library.Line)] = []
         for thread in library.threads {
-            for (index, line) in thread.lines.enumerated() { places[line.id] = (id(thread), index + 1) }
+            for (index, line) in thread.lines.enumerated() where line.speaker?.id == speakerId {
+                found.append((id(thread), index + 1, line))
+            }
         }
-        return places
+        return Array(found.sorted { $0.line.start > $1.line.start }.prefix(limit))
     }
 }
 
