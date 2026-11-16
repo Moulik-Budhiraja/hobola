@@ -70,6 +70,20 @@ final class AgentToolsTests: XCTestCase {
         }
     }
 
+    func testUnnumberedHandlesThatTwoVoicesShareNeedTheFullID() throws {
+        var a = profile(nil, nil)
+        var b = profile(nil, nil)
+        a = SpeakerProfile(
+            id: UUID(uuidString: "3F2A0000-0000-0000-0000-000000000001")!, number: nil, name: nil, isMe: false, centroid: [],
+            speechSeconds: 1, firstSeen: start, lastSeen: start, mergedInto: nil, voiceSeconds: 1)
+        b = SpeakerProfile(
+            id: UUID(uuidString: "3F2A0000-0000-0000-0000-000000000002")!, number: nil, name: nil, isMe: false, centroid: [],
+            speechSeconds: 1, firstSeen: start, lastSeen: start, mergedInto: nil, voiceSeconds: 1)
+        let speakers = [a.id: a, b.id: b]
+        XCTAssertThrowsError(try AgentTools.speaker("U-3f2a", in: speakers))
+        XCTAssertEqual(try AgentTools.speaker(b.id.uuidString.lowercased(), in: speakers).id, b.id)
+    }
+
     func testAMergedVoiceLeadsToWhereItWent() throws {
         let kept = profile(2, "Jeffrey")
         let merged = profile(7, nil, mergedInto: kept.id)

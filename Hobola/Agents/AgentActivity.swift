@@ -33,10 +33,13 @@ final class AgentActivity {
         entries.insert(Entry(id: UUID(), at: Date(), app: app, tool: tool, text: text), at: 0)
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
         let entries = entries
-        Task.detached(priority: .utility) {
+        // One queue, in order, so an older copy never lands after a newer one.
+        Self.writes.async {
             try? FileManager.default.createDirectory(
                 at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? JSONEncoder().encode(entries).write(to: Self.fileURL, options: .atomic)
         }
     }
+
+    nonisolated private static let writes = DispatchQueue(label: "hobola.agent-activity", qos: .utility)
 }

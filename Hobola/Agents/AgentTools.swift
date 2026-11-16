@@ -18,6 +18,10 @@ enum AgentTools {
         /// Whether the call changed anything, so a no-op isn't logged as a change.
         final class Outcome {
             var changed = true
+            /// What the activity log keeps instead of the reply, when the
+            /// reply holds what was said or a deleted note's title, which the
+            /// log mustn't keep after the owner forgets or deletes it.
+            var logged: String?
         }
 
         let arguments: [String: Any]
@@ -126,7 +130,9 @@ enum AgentTools {
         do {
             let call = Call(arguments: arguments, app: app, model: model)
             let text = try await tool.run(call)
-            if !tool.readOnly, call.outcome.changed { model.agentActivity.add(app: app, tool: name, text: text) }
+            if !tool.readOnly, call.outcome.changed {
+                model.agentActivity.add(app: app, tool: name, text: call.outcome.logged ?? text)
+            }
             return (text, false)
         } catch {
             return ("\(error)", true)
@@ -514,6 +520,7 @@ enum AgentTools {
         let (label, line) = try line(call, in: thread)
         let text = try call.string("text")
         model.correctLine(line.segmentId, turnIndex: line.turnIndex, to: text)
+        call.outcome.logged = "Fixed L\(label) of \(id(thread))."
         return "L\(label) of \(id(thread)) now reads: \(text)"
     }
 
@@ -534,6 +541,7 @@ enum AgentTools {
         let thread = try thread(call.string("note"), model, await model.currentLibrary())
         guard !thread.isUnsorted else { throw Failure("Speech not sorted yet can't be deleted as a note. Use forget_recent for the last hour.") }
         guard await model.deleteNoteNow(thread.id) else { throw Failure("Couldn't delete \(id(thread)).") }
+        call.outcome.logged = "Deleted \(id(thread))."
         return "Deleted \(id(thread)) \"\(thread.title)\" and everything it was written from."
     }
 
@@ -689,9 +697,13 @@ enum AgentTools {
             return try resolved(profile)
         }
         if query.hasPrefix("u-"), query.count >= 6 {
+            // Handles show four characters of the UUID, which two voices can share.
             let prefix = String(query.dropFirst(2))
-            if let profile = speakers.values.first(where: { $0.id.uuidString.lowercased().hasPrefix(prefix) }) {
-                return try resolved(profile)
+            let matches = speakers.values.filter { $0.id.uuidString.lowercased().hasPrefix(prefix) }
+            if matches.count == 1 { return try resolved(matches[0]) }
+            if matches.count > 1 {
+                throw Failure(
+                    "\(text) could be \(matches.count) voices. Use one of their full IDs: \(matches.map { $0.id.uuidString.lowercased() }.sorted().joined(separator: ", ")).")
             }
         }
         // Two voices can share a name, such as one person split in two, so a name must be unique.

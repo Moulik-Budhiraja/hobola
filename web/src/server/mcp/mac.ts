@@ -62,7 +62,7 @@ function chosenMac(macs: Mac[]) {
 const macArgument = {
   type: "string",
   description:
-    "Which Mac to use, by name, when the person has several (see list_macs). Leave out for their usual Mac.",
+    "Which Mac to use, by name or ID from list_macs, when the person has several. Leave out for their usual Mac.",
 };
 
 /** The chosen Mac's tools, as MCP lists them, each with an optional `mac` argument. */
@@ -106,14 +106,22 @@ export async function callMacTool(
   let target: Mac | undefined;
   if (typeof wanted === "string" && wanted.trim()) {
     const text = wanted.trim().toLowerCase();
-    target =
-      macs.find((m) => m.name.toLowerCase() === text) ??
-      macs.find((m) => m.name.toLowerCase().startsWith(text));
-    if (!target) {
+    // Names aren't unique, so a name must match one Mac; IDs always do.
+    const byId = macs.filter((m) => m.id.toLowerCase() === text);
+    const exact = macs.filter((m) => m.name.toLowerCase() === text);
+    const prefix = macs.filter((m) => m.name.toLowerCase().startsWith(text));
+    const matches = byId.length ? byId : exact.length ? exact : prefix;
+    if (matches.length === 0) {
       return error(
-        `No Mac called ${wanted}. Your Macs: ${macs.map((m) => m.name).join(", ")}.`,
+        `No Mac called ${wanted}. Your Macs: ${macs.map(described).join(", ")}.`,
       );
     }
+    if (matches.length > 1) {
+      return error(
+        `${wanted} could be ${matches.map(described).join(" or ")}. Pass the Mac's ID as mac.`,
+      );
+    }
+    target = matches[0]!;
     if (!has(target)) {
       return error(
         `${target.name} doesn't have ${name}. Its Hobola may need an update.`,
@@ -131,7 +139,7 @@ export async function callMacTool(
     return error(
       offlineMessage +
         (other
-          ? ` ${other.name} is online: pass mac: "${other.name}" to use it.`
+          ? ` ${other.name} is online: pass mac: "${other.id}" to use it.`
           : ""),
     );
   }
@@ -140,6 +148,9 @@ export async function callMacTool(
     result: await callMac(target.id, { tool: name, arguments: rest, app }),
   };
 }
+
+/** `Studio (ID 1a2b…)`, for telling Macs with the same name apart. */
+const described = (mac: Mac) => `${mac.name} (ID ${mac.id})`;
 
 const error = (text: string): MacCall => ({
   found: true,
@@ -161,7 +172,7 @@ export async function listMacs(userId: string) {
     const seen = lastSeen(mac.id) ?? mac.lastUsedAt?.getTime();
     if (!isOnline(mac.id) && seen)
       facts.push(`last seen ${when(new Date(seen))}`);
-    return `- ${mac.name} · ${facts.join(" · ")}`;
+    return `- ${mac.name} · ID ${mac.id} · ${facts.join(" · ")}`;
   });
   return lines.join("\n");
 }

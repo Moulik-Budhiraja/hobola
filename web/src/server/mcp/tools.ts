@@ -815,7 +815,7 @@ const listMacsTool = tool({
   name: "list_macs",
   title: "List Macs",
   description:
-    "The person's Macs signed in to Hobola, which are online now, and which one the Mac tools (speakers, topics, transcripts on the Mac) go to. Pass a Mac's name as `mac` to a Mac tool to use another one.",
+    "The person's Macs signed in to Hobola, which are online now, and which one the Mac tools (speakers, topics, transcripts on the Mac) go to. Pass a Mac's ID (or a name only one Mac has) as `mac` to a Mac tool to use another one.",
   input: z.object({}),
   annotations: read,
   run: (_args, ctx) => listMacs(ctx.user.id),

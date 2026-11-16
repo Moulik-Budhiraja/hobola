@@ -14,7 +14,7 @@ const pkce = () => {
   return { verifier, challenge };
 };
 
-await withServer(async ({ base, seeded }) => {
+await withServer(async ({ base, seeded, database }) => {
   const { ana, ben, dan } = seeded.users;
   const cookie = (session: string) => ({
     cookie: `authjs.session-token=${session}`,
@@ -755,7 +755,7 @@ await withServer(async ({ base, seeded }) => {
   const macs = await tool(anaToken, "list_macs");
   check(
     "list_macs shows it offline",
-    macs.text.includes("Ana's Mac · offline"),
+    /Ana's Mac · ID \S+ · offline/.test(macs.text),
     macs.text,
   );
 
@@ -856,6 +856,34 @@ await withServer(async ({ base, seeded }) => {
     "A phone can't poll",
     (await mac("next", ana.phoneToken)).status === 403,
   );
+
+  // Two Macs with the same name: the name alone mustn't pick one.
+  const firstId = /Ana's Mac · ID (\S+)/.exec(
+    (await tool(anaToken, "list_macs")).text,
+  )?.[1];
+  await database.execute({
+    sql: "INSERT INTO hobola_device (id, userId, name, kind, tokenHash, createdAt) VALUES ('second-mac', ?, ?, 'mac', 'second-mac-hash', ?)",
+    args: [ana.id, "Ana's Mac", Math.floor(Date.now() / 1000)],
+  });
+  const ambiguous = await tool(anaToken, "list_speakers", {
+    mac: "Ana's Mac",
+  });
+  check(
+    "A name two Macs share asks for the ID",
+    ambiguous.isError &&
+      ambiguous.text.includes("could be") &&
+      ambiguous.text.includes("second-mac") &&
+      !!firstId &&
+      ambiguous.text.includes(firstId),
+    ambiguous.text,
+  );
+  const byId = await tool(anaToken, "list_speakers", { mac: "second-mac" });
+  check(
+    "An ID picks that Mac",
+    byId.isError && byId.text.includes("doesn't have list_speakers"),
+    byId.text,
+  );
+  await database.execute("DELETE FROM hobola_device WHERE id = 'second-mac'");
 
   console.log("Connected apps on the website");
   const apps = await query<{ id: string; name: string }[]>(
