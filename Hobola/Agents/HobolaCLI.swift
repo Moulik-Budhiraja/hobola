@@ -1,10 +1,11 @@
 import Foundation
 
-/// The read-only `hobola` command coding agents use to look up the owner's
+/// The `hobola` command coding agents use to look up the owner's
 /// notes and transcripts: their own conversations on this Mac, and the copy
 /// of the workspace's notes the app keeps, which includes notes others shared
-/// and the owner's notes from other Macs. `~/.local/bin/hobola` links to the
-/// Hobola binary, which runs this instead of the app when it's started under that name.
+/// and the owner's notes from other Macs. Reading works from disk without the
+/// app; `tools` and `run` ask the running app to change things. `~/.local/bin/hobola`
+/// links to the Hobola binary, which runs this instead of the app when it's started under that name.
 enum HobolaCLI {
     static let usage = """
         Usage: hobola <command> [options]
@@ -17,6 +18,12 @@ enum HobolaCLI {
           transcript <note> [--lines L10-L40]
                                        A note's transcript.
           people                       Everyone with a name.
+
+          tools                        What the running app can do: read and change
+                                       speakers, transcript lines and notes.
+          run <tool> [key=value ...]   Runs one of those, such as
+                                       hobola run merge_speakers source=S7 into=S2
+          run <tool> '<json>'          The same, with the arguments as JSON.
 
         <note> is an ID like T42 for a conversation on this Mac, or W-1a2b3c4d
         for a note from the workspace. <when> is today, yesterday, 3d, 2w or 2026-10-01.
@@ -32,6 +39,9 @@ enum HobolaCLI {
         if ["help", "--help", "-h"].contains(command) || options.has("help") {
             print(usage)
             return 0
+        }
+        if command == "tools" || command == "run" {
+            return runInApp(command, Array(arguments.dropFirst()))
         }
         do {
             let library = try Library.load()
@@ -60,6 +70,72 @@ enum HobolaCLI {
             FileHandle.standardError.write(Data("error: \(error)\n".utf8))
             return 1
         }
+    }
+
+    /// `tools` and `run`, which go to the running app through `AgentSocket`.
+    private static func runInApp(_ command: String, _ arguments: [String]) -> Int32 {
+        do {
+            if command == "tools" {
+                let reply = try AgentSocket.exchange(Data(#"{"list":true}"#.utf8))
+                let tools = (try? JSONSerialization.jsonObject(with: reply) as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+                print(tools.map(describe).joined(separator: "\n\n"))
+                return 0
+            }
+            guard let tool = arguments.first else { throw RunState.Failure("Usage: hobola run <tool> [key=value ...]. hobola tools lists them.") }
+            let request: [String: Any] = ["tool": tool, "arguments": try toolArguments(Array(arguments.dropFirst()))]
+            let reply = try AgentSocket.exchange(try JSONSerialization.data(withJSONObject: request))
+            guard let object = try? JSONSerialization.jsonObject(with: reply) as? [String: Any] else {
+                throw RunState.Failure("Hobola sent back something unreadable.")
+            }
+            let text = object["text"] as? String ?? ""
+            if object["isError"] as? Bool == true {
+                FileHandle.standardError.write(Data("error: \(text)\n".utf8))
+                return 1
+            }
+            print(text)
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+            return 1
+        }
+    }
+
+    /// `key=value` pairs, or one JSON object. Values that read as JSON
+    /// (numbers, true, false) are taken as such, the rest as text.
+    static func toolArguments(_ words: [String]) throws -> [String: Any] {
+        if words.count == 1, words[0].hasPrefix("{") {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(words[0].utf8)) as? [String: Any] else {
+                throw RunState.Failure("Couldn't read the arguments as a JSON object.")
+            }
+            return object
+        }
+        var out: [String: Any] = [:]
+        for word in words {
+            guard let equals = word.firstIndex(of: "=") else {
+                throw RunState.Failure("Arguments are key=value, like speaker=S2. \"\(word)\" has no =.")
+            }
+            let key = String(word[..<equals]).trimmingCharacters(in: CharacterSet(charactersIn: "- "))
+            let value = String(word[word.index(after: equals)...])
+            if ["true", "false"].contains(value) {
+                out[key] = value == "true"
+            } else if let number = Int(value) {
+                out[key] = number
+            } else {
+                out[key] = value
+            }
+        }
+        return out
+    }
+
+    private static func describe(_ tool: [String: Any]) -> String {
+        let name = tool["name"] as? String ?? ""
+        let description = tool["description"] as? String ?? ""
+        let schema = tool["inputSchema"] as? [String: Any]
+        let properties = schema?["properties"] as? [String: [String: Any]] ?? [:]
+        let required = Set(schema?["required"] as? [String] ?? [])
+        let keys = properties.keys.sorted { (required.contains($0) ? 0 : 1, $0) < (required.contains($1) ? 0 : 1, $1) }
+        let arguments = keys.map { required.contains($0) ? "\($0)=…" : "[\($0)=…]" }.joined(separator: " ")
+        return "\(name) \(arguments)\n  \(description)"
     }
 
     private static func limit(_ options: TopicsCLI.Options, default value: Int) throws -> Int {

@@ -1,14 +1,20 @@
+import { headers } from "next/headers";
+
 import { AccountView } from "~/app/_components/Devices";
 import { signOut } from "~/server/auth";
+import { mcpResource } from "~/server/oauth";
 import { api, HydrateClient } from "~/trpc/server";
 
 export const metadata = { title: "Account" };
 
-export default function SettingsPage() {
+export default async function SettingsPage() {
   void api.devices.list.prefetch();
+  void api.connectors.list.prefetch();
+  const connectorUrl = mcpResource(await headers());
   return (
     <HydrateClient>
       <AccountView
+        connectorUrl={connectorUrl}
         signOut={
           <form
             action={async () => {

@@ -11,6 +11,18 @@ const config = {
     // has already loaded can be shown again without asking the server.
     staleTimes: { dynamic: 300, static: 300 },
   },
+  // The page that approves an AI app can't be framed by another site.
+  async headers() {
+    return [
+      {
+        source: "/oauth/authorize",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+    ];
+  },
 };
 
 export default config;

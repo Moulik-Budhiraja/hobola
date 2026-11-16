@@ -51,9 +51,14 @@ final class Sharing {
     private(set) var lastError: String?
     /// iPhone recordings this Mac transcribes when it's the home Mac.
     let inbox = RecordingInbox()
+    /// Carries out what connected apps ask of this Mac.
+    let relay = AgentRelay()
 
     @ObservationIgnored weak var model: AppModel? {
-        didSet { inbox.model = model }
+        didSet {
+            inbox.model = model
+            relay.model = model
+        }
     }
     @ObservationIgnored private var pendingState: String?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -137,6 +142,8 @@ final class Sharing {
     // MARK: - Background sync
 
     func start() {
+        relay.model = model
+        relay.start(self)
         guard loop == nil else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {

@@ -36,7 +36,7 @@ struct SettingsView: View {
                 case .speakers: SpeakerSettings(model: model)
                 case .words: VocabularySettings()
                 case .account: AccountSettings(sharing: model.sharing)
-                case .agents: AgentSettings()
+                case .agents: AgentSettings(model: model)
                 case .advanced: AdvancedSettings(model: model)
                 }
             }
@@ -356,20 +356,47 @@ private struct VocabularySettings: View {
     }
 }
 
-/// The `hobola` command and skill that let coding agents read notes.
+/// The `hobola` command and skill for coding agents on this Mac, the
+/// connector address for apps like Claude, and what agents changed lately.
 private struct AgentSettings: View {
+    let model: AppModel
     @State private var isInstalled = AgentAccess.isInstalled
     @State private var error: String?
+    @State private var copied = false
+
+    private static let connectorURL = NotesServer.url("/mcp").absoluteString
 
     var body: some View {
-        SettingsGroup {
-            SettingsToggle(
-                title: "Let Claude Code and Codex read notes",
-                isOn: Binding(
-                    get: { isInstalled },
-                    set: { change($0 ? AgentAccess.install : AgentAccess.uninstall) }))
-            if let error {
-                SettingsRow(title: "Problem") { SettingsNote(text: error) }
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsGroup {
+                SettingsToggle(
+                    title: "Let Claude Code and Codex use Hobola",
+                    isOn: Binding(
+                        get: { isInstalled },
+                        set: { change($0 ? AgentAccess.install : AgentAccess.uninstall) }))
+                if let error {
+                    SettingsRow(title: "Problem") { SettingsNote(text: error) }
+                }
+                SettingsRow(title: "Connector") {
+                    SettingsNote(text: Self.connectorURL)
+                        .textSelection(.enabled)
+                    PillButton(copied ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Self.connectorURL, forType: .string)
+                        copied = true
+                    }
+                }
+            }
+            let recent = model.agentActivity.entries.prefix(8)
+            if !recent.isEmpty {
+                SettingsGroup(title: "Recent changes") {
+                    ForEach(Array(recent)) { entry in
+                        SettingsRow(title: entry.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? entry.tool) {
+                            SettingsNote(text: "\(entry.app), \(entry.at.formatted(.relative(presentation: .named)))")
+                        }
+                        .help(entry.text)
+                    }
+                }
             }
         }
         .onAppear { isInstalled = AgentAccess.isInstalled }
