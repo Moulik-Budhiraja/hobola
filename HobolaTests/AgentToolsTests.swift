@@ -61,6 +61,15 @@ final class AgentToolsTests: XCTestCase {
         }
     }
 
+    func testTwoVoicesWithTheSameFullNameNeedTheHandle() {
+        let a = profile(2, "Jeffrey")
+        let b = profile(9, "Jeffrey")
+        XCTAssertThrowsError(try AgentTools.speaker("Jeffrey", in: [a.id: a, b.id: b])) { error in
+            XCTAssertTrue("\(error)".contains("S2"))
+            XCTAssertTrue("\(error)".contains("S9"))
+        }
+    }
+
     func testAMergedVoiceLeadsToWhereItWent() throws {
         let kept = profile(2, "Jeffrey")
         let merged = profile(7, nil, mergedInto: kept.id)
@@ -162,6 +171,15 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertEqual(lines.map(\.line.text), ["Back to the deck.", "I'll send it tonight."])
         XCTAssertEqual(lines.map(\.note), ["T9", "T4"])
         XCTAssertEqual(lines.map(\.label), [1, 3])
+    }
+
+    func testExtremeNumbersAreRefusedInsteadOfCrashing() throws {
+        for value in ["-9223372036854775808", "9223372036854775807", Double.infinity, -1e300] as [Any] {
+            XCTAssertThrowsError(try AgentTools.int(value, key: "line"))
+        }
+        XCTAssertEqual(try AgentTools.int("L12", key: "line"), 12)
+        XCTAssertEqual(try AgentTools.int(NSNumber(value: 3), key: "line"), 3)
+        XCTAssertNil(try AgentTools.int(nil, key: "line"))
     }
 
     // MARK: The command's arguments

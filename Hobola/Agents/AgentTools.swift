@@ -54,18 +54,28 @@ enum AgentTools {
             }
         }
 
-        func int(_ key: String) throws -> Int? {
-            switch arguments[key] {
-            case nil, is NSNull: return nil
-            case let number as NSNumber: return number.intValue
-            case let text as String:
-                guard let number = Int(text.trimmingCharacters(in: CharacterSet(charactersIn: "LlCc "))) else {
-                    throw Failure("`\(key)` takes a number.")
-                }
-                return number
-            default: throw Failure("`\(key)` takes a number.")
+        func int(_ key: String) throws -> Int? { try AgentTools.int(arguments[key], key: key) }
+    }
+
+    /// A whole number, kept to a sane range so no tool does arithmetic on extremes.
+    nonisolated static func int(_ value: Any?, key: String) throws -> Int? {
+        let number: Int
+        switch value {
+        case nil, is NSNull: return nil
+        case let value as NSNumber:
+            let double = value.doubleValue
+            guard double.isFinite, abs(double) <= 1_000_000_000 else { throw Failure("`\(key)` is out of range.") }
+            number = Int(double)
+        case let text as String:
+            guard let value = Int(text.trimmingCharacters(in: CharacterSet(charactersIn: "LlCc "))) else {
+                throw Failure("`\(key)` takes a number.")
             }
+            number = value
+        default: throw Failure("`\(key)` takes a number.")
         }
+        // A range check: abs(Int.min) would trap.
+        guard (-1_000_000_000...1_000_000_000).contains(number) else { throw Failure("`\(key)` is out of range.") }
+        return number
     }
 
     struct Tool {
@@ -532,7 +542,7 @@ enum AgentTools {
         let library = await model.currentLibrary()
         let source = try thread(call.string("note"), model, library)
         guard !source.isUnsorted else { throw Failure("Speech not sorted yet can't be moved until it's sorted into a note.") }
-        guard let number = try call.int("conversation"), source.conversations.indices.contains(number - 1) else {
+        guard let number = try call.int("conversation"), number >= 1, number <= source.conversations.count else {
             throw Failure("\(id(source)) has conversations C1 to C\(source.conversations.count).")
         }
         let conversation = source.conversations[number - 1]
@@ -644,7 +654,7 @@ enum AgentTools {
 
     private static func line(_ call: Call, in thread: Library.Thread) throws -> (Int, Library.Line) {
         let lines = thread.lines
-        guard let label = try call.int("line"), lines.indices.contains(label - 1) else {
+        guard let label = try call.int("line"), label >= 1, label <= lines.count else {
             throw Failure("\(id(thread)) has lines L1 to L\(lines.count). get_transcript_lines shows them.")
         }
         return (label, lines[label - 1])
@@ -684,13 +694,17 @@ enum AgentTools {
                 return try resolved(profile)
             }
         }
-        if let exact = live.first(where: { $0.name?.lowercased() == query }) { return exact }
-        let partial = live.filter { profile in
-            profile.name?.lowercased().split(separator: " ").contains { $0.hasPrefix(query) } == true
-        }
-        if partial.count == 1 { return partial[0] }
-        if partial.count > 1 {
-            throw Failure("\"\(text)\" could be \(partial.map { "\(handle($0)) \($0.displayName)" }.joined(separator: " or ")). Use the handle.")
+        // Two voices can share a name, such as one person split in two, so a name must be unique.
+        let exact = live.filter { $0.name?.lowercased() == query }
+        let matches =
+            exact.isEmpty
+            ? live.filter { profile in
+                profile.name?.lowercased().split(separator: " ").contains { $0.hasPrefix(query) } == true
+            } : exact
+        if matches.count == 1 { return matches[0] }
+        if matches.count > 1 {
+            let named = matches.sorted { ($0.number ?? .max) < ($1.number ?? .max) }
+            throw Failure("\"\(text)\" could be \(named.map { "\(handle($0)) \($0.displayName)" }.joined(separator: " or ")). Use the handle.")
         }
         throw Failure("No voice is \"\(text)\". list_speakers shows them, with handles like S2.")
     }
