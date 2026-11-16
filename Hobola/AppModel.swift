@@ -191,6 +191,8 @@ final class AppModel {
     @ObservationIgnored var opens = OpensLog()
     /// The notes server: signing in, spaces and published notes.
     let sharing = Sharing()
+    /// What agents changed on this Mac.
+    let agentActivity = AgentActivity()
     /// Tells the owner's iPhone and Apple Watch nearby that this Mac is listening.
     @ObservationIgnored private let beacon = MacBeacon()
 
@@ -670,6 +672,7 @@ final class AppModel {
         await finishInterruptedCalls()
         await reloadNotes()
         hasLoaded = true
+        AgentSocket.start(self)
         // Briefs on people are gone. Remove what an older version wrote.
         for name in ["briefs.json", "Runs/briefs"] {
             try? FileManager.default.removeItem(at: TranscriptStore.dataURL.appendingPathComponent(name))
@@ -694,6 +697,11 @@ final class AppModel {
                     forget(last: seconds)
                 }
                 if ProcessInfo.processInfo.environment["HOBOLA_FEED"] == "1" { feedTestSpeech() }
+                // Pointed at a test server, connected apps can reach the test data.
+                if ProcessInfo.processInfo.environment["HOBOLA_SERVER"] != nil, DebugRun.usesTestData {
+                    sharing.relay.model = self
+                    sharing.relay.start(sharing)
+                }
                 return
             }
         #endif
@@ -833,25 +841,39 @@ final class AppModel {
     /// Gives a note the owner's title. It's kept on the topic, so the
     /// segmenter and note writer leave it alone when they write again.
     func renameNote(_ id: Int, to title: String) {
+        Task { await renameNoteNow(id, to: title) }
+    }
+
+    /// `renameNote`, finished when the new title is saved. False when there
+    /// was nothing to rename or saving failed.
+    @discardableResult
+    func renameNoteNow(_ id: Int, to title: String) async -> Bool {
         let title = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return }
-        Task {
-            do {
-                try await segmenter.topics.rename(id, to: title)
-                try await noteWriter.notes.rename(id, to: title)
-            } catch {
-                print("Failed to rename the note: \(error)")
-            }
-            await reloadNotes()
-            syncSoon()
+        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return false }
+        var saved = true
+        do {
+            try await segmenter.topics.rename(id, to: title)
+            try await noteWriter.notes.rename(id, to: title)
+        } catch {
+            print("Failed to rename the note: \(error)")
+            saved = false
         }
+        await reloadNotes()
+        syncSoon()
+        return saved
     }
 
     /// Deletes a note with everything it was written from: its lines and
     /// their audio, a call's recordings, and the published copy. The topic
     /// goes too, so nothing writes the note again. It can't be undone.
     func deleteNote(_ id: Int) {
-        guard id != Library.unsortedId, let thread = library.thread(id) else { return }
+        Task { await deleteNoteNow(id) }
+    }
+
+    /// `deleteNote`, finished when everything is gone. False when there's no such note.
+    @discardableResult
+    func deleteNoteNow(_ id: Int) async -> Bool {
+        guard id != Library.unsortedId, let thread = library.thread(id) else { return false }
         // Its lines as its page shows them, which for the open topic
         // includes speech that hasn't been sorted yet.
         var ids = Set(thread.lines.map(\.segmentId))
@@ -861,27 +883,26 @@ final class AppModel {
         var removal = takeOut(gone)
         removal.filed.insert(id)
         if notes[id] != nil { removal.written.insert(id) }
-        Task {
-            // A note being written now read these lines.
-            await noteWriter.forgot()
-            // A call that has ended and has no lines left loses its recordings.
-            // One with lines left in another note loses the two recordings of
-            // the whole call, which hold this note's part too, and keeps the
-            // other note's line clips.
-            for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
-                if segments.contains(where: { $0.callId == call.id }) {
-                    Self.removeWholeTracks(of: call)
-                } else {
-                    try? await callStore.remove(call)
-                }
+        // A note being written now read these lines.
+        await noteWriter.forgot()
+        // A call that has ended and has no lines left loses its recordings.
+        // One with lines left in another note loses the two recordings of
+        // the whole call, which hold this note's part too, and keeps the
+        // other note's line clips.
+        for call in await callStore.calls where callIds.contains(call.id) && call.endedAt != nil {
+            if segments.contains(where: { $0.callId == call.id }) {
+                Self.removeWholeTracks(of: call)
+            } else {
+                try? await callStore.remove(call)
             }
-            do {
-                try await segmenter.topics.remove(id)
-            } catch {
-                print("Failed to delete the note's topic: \(error)")
-            }
-            await finishRemoving(removal)
         }
+        do {
+            try await segmenter.topics.remove(id)
+        } catch {
+            print("Failed to delete the note's topic: \(error)")
+        }
+        await finishRemoving(removal)
+        return true
     }
 
     /// Moves a conversation's lines to another note, or to a new one when
@@ -1146,6 +1167,8 @@ final class AppModel {
     struct UndoEntry {
         let name: String
         let change: SpeakerRegistry.Change
+        /// The connected app that made it, such as "Claude", when an agent did.
+        var app: String? = nil
     }
 
     /// What just happened, shown for ten seconds with its undo.
@@ -1174,15 +1197,22 @@ final class AppModel {
 
     /// Makes a change to a speaker that ⌘Z takes back.
     private func edit(_ edit: SpeakerRegistry.Edit, name: String, line: String?) {
-        guard let registry else { return }
-        Task {
-            let change = await registry.perform(edit)
-            guard !change.isEmpty else { return }
-            undoStack.append(UndoEntry(name: name, change: change))
-            redoStack = []
-            holdOff.touch()
-            show(line)
-        }
+        Task { await performEdit(edit, name: name, line: line) }
+    }
+
+    /// Makes a change to a speaker that ⌘Z takes back, finished when it's
+    /// made. `app` is the agent's app when one asked for it. False when it
+    /// changed nothing.
+    @discardableResult
+    func performEdit(_ edit: SpeakerRegistry.Edit, name: String, line: String?, app: String? = nil) async -> Bool {
+        guard let registry else { return false }
+        let change = await registry.perform(edit)
+        guard !change.isEmpty else { return false }
+        undoStack.append(UndoEntry(name: name, change: change, app: app))
+        redoStack = []
+        holdOff.touch()
+        show(line.map { text in app.map { "\($0): \(text)" } ?? text })
+        return true
     }
 
     func undo() {
@@ -1215,7 +1245,11 @@ final class AppModel {
 
     /// Links a voice to a notes server account, or unlinks it with nil.
     func linkMember(_ id: UUID, to memberId: String?) {
-        Task { await registry?.linkMember(id, to: memberId) }
+        Task { await linkMemberNow(id, to: memberId) }
+    }
+
+    func linkMemberNow(_ id: UUID, to memberId: String?) async {
+        await registry?.linkMember(id, to: memberId)
     }
 
     // MARK: - Conversation speaker pass
@@ -1610,45 +1644,51 @@ final class AppModel {
     /// Gives one transcript line to another speaker, or to a new speaker when
     /// `speakerId` is nil. The line's audio also teaches the registry that voice.
     func assign(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) {
-        Task {
-            guard let registry,
-                let segment = segments.first(where: { $0.id == segmentId })
-            else { return }
-            var turns = segment.turns ?? [
-                SpeakerTurn(
-                    speakerId: nil, start: 0, end: segment.end.timeIntervalSince(segment.start),
-                    text: segment.text)
-            ]
-            guard turns.indices.contains(turnIndex) else { return }
-            let turn = turns[turnIndex]
-            let seconds = turn.end - turn.start
-            let sourceId = speaker(for: turn.speakerId)?.id
+        Task { await assignNow(segmentId: segmentId, turnIndex: turnIndex, to: speakerId) }
+    }
 
-            var embedding: [Float]?
-            if let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
-                embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
-            }
+    /// `assign`, finished when the line is saved. Returns the speaker the
+    /// line is given to, or nil when the line is gone.
+    @discardableResult
+    func assignNow(segmentId: UUID, turnIndex: Int, to speakerId: UUID?) async -> UUID? {
+        guard let registry,
+            let segment = segments.first(where: { $0.id == segmentId })
+        else { return nil }
+        var turns = segment.turns ?? [
+            SpeakerTurn(
+                speakerId: nil, start: 0, end: segment.end.timeIntervalSince(segment.start),
+                text: segment.text)
+        ]
+        guard turns.indices.contains(turnIndex) else { return nil }
+        let turn = turns[turnIndex]
+        let seconds = turn.end - turn.start
+        let sourceId = speaker(for: turn.speakerId)?.id
 
-            let destinationId: UUID
-            if let speakerId {
-                destinationId = speakerId
-                await registry.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
-            } else {
-                destinationId = await registry.createSpeaker(
-                    embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
-            }
-
-            turns[turnIndex] = SpeakerTurn(
-                speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text, isManual: true)
-            do {
-                try await store.updateTurns([segmentId: turns], on: segment.start)
-            } catch {
-                print("Failed to save speaker change: \(error)")
-            }
-            if let index = segments.firstIndex(where: { $0.id == segmentId }) {
-                segments[index].turns = turns
-            }
+        var embedding: [Float]?
+        if let samples = try? AudioConverter().resampleAudioFile(store.audioURL(for: segment)) {
+            embedding = await registry.embedding(for: Self.clip(of: turn, in: samples))
         }
+
+        let destinationId: UUID
+        if let speakerId {
+            destinationId = speakerId
+            await registry.reassign(embedding: embedding, seconds: seconds, from: sourceId, to: speakerId)
+        } else {
+            destinationId = await registry.createSpeaker(
+                embedding: embedding, seconds: seconds, from: sourceId, at: segment.start)
+        }
+
+        turns[turnIndex] = SpeakerTurn(
+            speakerId: destinationId, start: turn.start, end: turn.end, text: turn.text, isManual: true)
+        do {
+            try await store.updateTurns([segmentId: turns], on: segment.start)
+        } catch {
+            print("Failed to save speaker change: \(error)")
+        }
+        if let index = segments.firstIndex(where: { $0.id == segmentId }) {
+            segments[index].turns = turns
+        }
+        return destinationId
     }
 
     func setPaused(_ paused: Bool, reason: PauseReason) {

@@ -40,14 +40,19 @@ struct NotesServer {
     }
 
     /// The response as it came, for keeping on disk.
-    func data<Body: Encodable>(_ method: String, _ path: String, body: Body?) async throws -> Data {
+    func data<Body: Encodable>(_ method: String, _ path: String, body: Body?, timeout: TimeInterval = 30) async throws -> Data {
+        try await data(method, path, json: try body.map { try JSONEncoder().encode($0) }, timeout: timeout)
+    }
+
+    /// Sends a body that's already JSON.
+    func data(_ method: String, _ path: String, json: Data?, timeout: TimeInterval = 30) async throws -> Data {
         var request = URLRequest(url: Self.url(path))
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 30
-        if let body {
+        request.timeoutInterval = timeout
+        if let json {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = json
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

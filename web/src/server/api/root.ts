@@ -1,3 +1,4 @@
+import { connectorsRouter } from "~/server/api/routers/connectors";
 import { devicesRouter } from "~/server/api/routers/devices";
 import { foldersRouter } from "~/server/api/routers/folders";
 import { notesRouter } from "~/server/api/routers/notes";
@@ -9,6 +10,7 @@ export const appRouter = createTRPCRouter({
   folders: foldersRouter,
   notes: notesRouter,
   devices: devicesRouter,
+  connectors: connectorsRouter,
 });
 
 export type AppRouter = typeof appRouter;

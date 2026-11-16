@@ -1,11 +1,11 @@
 ---
 name: hobola
-description: Look up the user's in-person conversations recorded by Hobola. Use when the user mentions something said or decided in person ("what did Jeffrey and I decide about the deck", "the thing we talked about at lunch", "what did I tell Sam I'd send"), asks about past conversations with a person, or when the task depends on context that was discussed out loud and never written down. Read-only.
+description: Look up the user's in-person conversations recorded by Hobola. Use when the user mentions something said or decided in person ("what did Jeffrey and I decide about the deck", "the thing we talked about at lunch", "what did I tell Sam I'd send"), asks about past conversations with a person, or when the task depends on context that was discussed out loud and never written down. Also use it when the user asks to manage Hobola: name, merge or discard speakers, fix who said a line or what it says, rename, move or delete notes.
 ---
 
 # Hobola notes
 
-Hobola runs on the user's Mac and records the conversations they have in person during the day. It splits the day into topics and writes a note for each one. When the user is signed in to their workspace, the Mac also keeps a copy of every workspace note they can see: notes colleagues shared in their spaces, and the user's own notes from their other Macs and iPhone. The `hobola` command reads all of these, from disk, so it works offline. It can't change anything.
+Hobola runs on the user's Mac and records the conversations they have in person during the day. It splits the day into topics and writes a note for each one. When the user is signed in to their workspace, the Mac also keeps a copy of every workspace note they can see: notes colleagues shared in their spaces, and the user's own notes from their other Macs and iPhone. The `hobola` command reads all of these, from disk, so it works offline. Its `tools` and `run` commands ask the running app to make changes, the same ones the user makes in the app.
 
 The command is installed at `~/.local/bin/hobola`. If `hobola` isn't found, run it by that path. It reads `~/Library/Application Support/Hobola`, so a sandboxed agent may need permission to read that folder.
 
@@ -32,6 +32,18 @@ hobola people
 `people` lists every speaker the user has named on this Mac, with when they were last heard and how many notes they're in. The user is marked `(me)`.
 
 `--with` takes a name as `people` prints it, a first name if only one person has it, or `me`. It also takes the name of someone who is only in workspace notes. It matches conversations the person spoke in. `--since` and `--until` take `today`, `yesterday`, a count like `3d` or `2w`, or a date like `2026-10-01`.
+
+## Making changes
+
+```
+hobola tools                                 # every change it can make, with its arguments
+hobola run <tool> key=value ...              # hobola run merge_speakers source=S7 into=S2
+hobola run <tool> '{"key": "value"}'
+```
+
+These go to the Hobola app, which must be running. Its tools use their own IDs: notes are `T42` (from `hobola run list_topics`), transcript lines are `L12` and conversations `C2` (from `hobola run get_transcript_lines note=T42`, which numbers one line per speaker turn, unlike `hobola transcript`), and voices are handles like `S2` or `U-3f2a`, a name, or `me` (from `hobola run list_speakers`).
+
+Only change things the user asked you to change. Before merging two voices or naming one, check with `get_speaker` that the lines sound like the same person, and say what you found. `merge_speakers`, `rename_speaker`, `set_me` and `discard_speaker` can be taken back with `undo_agent_change`. `delete_note` and `forget_recent` can't be undone, so confirm with the user first unless they asked for exactly that.
 
 ## How to look things up
 

@@ -313,6 +313,15 @@ export const shareLinks = createTable(
 
 export type DeviceKind = "mac" | "phone";
 
+/** One tool in a Mac's catalog, as MCP lists it. */
+export type AgentTool = {
+  name: string;
+  title?: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+};
+
 /**
  * A Mac or iPhone signed in to the server. Only a hash of its token is kept.
  * One of a person's Macs is their home Mac, which transcribes what their
@@ -336,6 +345,12 @@ export const devices = createTable(
       .$defaultFn(() => new Date()),
     lastUsedAt: d.integer({ mode: "timestamp" }),
     revokedAt: d.integer({ mode: "timestamp" }),
+    /**
+     * The tools a Mac offers AI apps, which the server lists for them and
+     * relays their calls to. Null until the Mac sends them.
+     */
+    agentTools: d.text({ mode: "json" }).$type<AgentTool[]>(),
+    agentToolsAt: d.integer({ mode: "timestamp" }),
   }),
   (t) => [
     uniqueIndex("device_token_idx").on(t.tokenHash),
@@ -376,4 +391,87 @@ export const recordings = createTable(
     processedAt: d.integer({ mode: "timestamp" }),
   }),
   (t) => [index("recording_user_idx").on(t.userId, t.processedAt)],
+);
+
+// MARK: - Connected apps
+
+/**
+ * An AI app that registered itself to sign people in through OAuth, such as
+ * Claude or ChatGPT. Anyone can register one; it can do nothing until a
+ * person approves it.
+ */
+export const oauthClients = createTable("oauth_client", (d) => ({
+  id: d.text().notNull().primaryKey(),
+  name: d.text().notNull(),
+  redirectUris: d.text({ mode: "json" }).$type<string[]>().notNull(),
+  createdAt: d
+    .integer({ mode: "timestamp" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}));
+
+/** A code an approved app trades for tokens once, within minutes. Only its hash is kept. */
+export const oauthCodes = createTable("oauth_code", (d) => ({
+  codeHash: d.text().notNull().primaryKey(),
+  clientId: d
+    .text()
+    .notNull()
+    .references(() => oauthClients.id, { onDelete: "cascade" }),
+  userId: d
+    .text()
+    .notNull()
+    .references(() => users.id),
+  redirectUri: d.text().notNull(),
+  codeChallenge: d.text().notNull(),
+  expiresAt: d.integer({ mode: "timestamp" }).notNull(),
+}));
+
+/**
+ * An AI app someone connected, which acts as them through /mcp. Its tokens
+ * work only there, never for the Mac's routes or the website's API.
+ */
+export const connectors = createTable(
+  "connector",
+  (d) => ({
+    id: d.text().notNull().primaryKey().$defaultFn(id),
+    userId: d
+      .text()
+      .notNull()
+      .references(() => users.id),
+    clientId: d
+      .text()
+      .notNull()
+      .references(() => oauthClients.id),
+    /** What the app calls itself, such as "Claude". */
+    name: d.text().notNull(),
+    createdAt: d
+      .integer({ mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastUsedAt: d.integer({ mode: "timestamp" }),
+    revokedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [index("connector_user_idx").on(t.userId)],
+);
+
+export type ConnectorTokenKind = "access" | "refresh";
+
+/**
+ * A connected app's access and refresh tokens, hashed. A refresh token is
+ * kept after it's swapped for a new one, so using it again can be caught.
+ */
+export const connectorTokens = createTable(
+  "connector_token",
+  (d) => ({
+    hash: d.text().notNull().primaryKey(),
+    connectorId: d
+      .text()
+      .notNull()
+      .references(() => connectors.id, { onDelete: "cascade" }),
+    kind: d.text().$type<ConnectorTokenKind>().notNull(),
+    expiresAt: d.integer({ mode: "timestamp" }).notNull(),
+    /** When a refresh token was swapped for a new one. */
+    usedAt: d.integer({ mode: "timestamp" }),
+  }),
+  (t) => [index("connector_token_connector_idx").on(t.connectorId)],
 );

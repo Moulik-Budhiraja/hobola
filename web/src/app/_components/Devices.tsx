@@ -1,10 +1,11 @@
 "use client";
 
-import { Laptop, Smartphone, UserRound } from "lucide-react";
+import { Bot, Copy, Laptop, Smartphone, UserRound } from "lucide-react";
 
 import { api } from "~/trpc/react";
 
 import { initial } from "./format";
+import { useCopyText } from "./links";
 import { Page } from "./Page";
 import { useToast } from "./Toast";
 import { Icon, nameHue, PageHeader } from "./ui";
@@ -12,7 +13,14 @@ import { useViewer } from "./Viewer";
 import { When } from "./When";
 
 /** The account, and the Macs and iPhones signed in to it, grouped like the Mac's Settings. */
-export function AccountView({ signOut }: { signOut: React.ReactNode }) {
+export function AccountView({
+  signOut,
+  connectorUrl,
+}: {
+  signOut: React.ReactNode;
+  /** Where AI apps connect, to paste into one as a custom connector. */
+  connectorUrl: string;
+}) {
   const viewer = useViewer();
   return (
     <Page>
@@ -42,6 +50,9 @@ export function AccountView({ signOut }: { signOut: React.ReactNode }) {
         </Group>
         <Group title="iPhones">
           <Devices kind="phone" />
+        </Group>
+        <Group title="Connected apps">
+          <ConnectedApps url={connectorUrl} />
         </Group>
       </div>
     </Page>
@@ -154,4 +165,83 @@ function Devices({ kind }: { kind: "mac" | "phone" }) {
       </button>
     </div>
   ));
+}
+
+/** AI apps such as Claude that act as this person through /mcp. */
+function ConnectedApps({ url }: { url: string }) {
+  const utils = api.useUtils();
+  const toast = useToast();
+  const copy = useCopyText();
+  const connectors = api.connectors.list.useQuery();
+  const revoke = api.connectors.revoke.useMutation({
+    onMutate: async ({ id }) => {
+      await utils.connectors.list.cancel();
+      const previous = utils.connectors.list.getData();
+      utils.connectors.list.setData(undefined, (old) =>
+        old?.filter((c) => c.id !== id),
+      );
+      return { previous };
+    },
+    onError: (_error, _input, context) => {
+      utils.connectors.list.setData(undefined, context?.previous);
+      toast("Couldn't disconnect it");
+    },
+    onSettled: () => utils.connectors.list.invalidate(),
+  });
+  return (
+    <>
+      <div className="flex min-h-11 items-center gap-3 px-3 py-2">
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
+          {url}
+        </span>
+        <button
+          type="button"
+          className="text-accent-text hover:bg-fill flex h-7 items-center gap-1.5 rounded-md px-2"
+          onClick={() => copy(url, "Connector URL copied")}
+        >
+          <Icon icon={Copy} size={14} />
+          Copy
+        </button>
+      </div>
+      {connectors.data?.map((connector) => (
+        <div
+          key={connector.id}
+          className="flex min-h-14 items-center gap-3 px-3 py-2"
+        >
+          <span className="text-text-2 flex size-8 shrink-0 items-center justify-center">
+            <Icon icon={Bot} size={18} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-semibold">
+              {connector.name}
+            </span>
+            <span className="text-text-2 block truncate text-[12px]">
+              {connector.lastUsedAt ? (
+                <>
+                  Last used{" "}
+                  <When date={connector.lastUsedAt} style="dayAndTime" />
+                </>
+              ) : (
+                <>
+                  Connected{" "}
+                  <When date={connector.createdAt} style="dayAndTime" />
+                </>
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="text-text-2 hover:text-danger hover:bg-fill h-7 rounded-md px-2"
+            onClick={() => {
+              if (confirm(`Disconnect ${connector.name}?`)) {
+                revoke.mutate({ id: connector.id });
+              }
+            }}
+          >
+            Disconnect
+          </button>
+        </div>
+      ))}
+    </>
+  );
 }
