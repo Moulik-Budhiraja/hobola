@@ -1488,7 +1488,8 @@ final class AppModel {
     /// Makes the edits on the lines as they are now, and marks the lines read.
     /// The lines shown change at once. Each day's file is then changed the
     /// same way from the lines as saved, so a speaker given by hand while it
-    /// saves isn't written over.
+    /// saves isn't written over. A day that fails to save goes back to how
+    /// it was, to be read again.
     private func applyLineReview(read: Set<UUID>, edits: [LineReview.Edit]) async {
         guard !read.isEmpty else { return }
         // Speaker passes rewrite the same lines, so the two take turns.
@@ -1499,36 +1500,60 @@ final class AppModel {
         let byLine = Dictionary(grouping: edits, by: \.segmentId)
         var all = segments
         var days: [Date: Set<UUID>] = [:]
+        var before: [UUID: TranscriptSegment] = [:]
+        var after: [UUID: TranscriptSegment] = [:]
         var edited: Set<UUID> = []
-        var rewrittenTopics: Set<Int> = []
         for index in all.indices where read.contains(all[index].id) {
             let segment = all[index]
             let (updated, didEdit) = LineReview.applying(byLine[segment.id] ?? [], to: segment)
             all[index] = updated
+            before[segment.id] = segment
+            after[segment.id] = updated
             days[Calendar.current.startOfDay(for: segment.start), default: []].insert(segment.id)
-            guard didEdit else { continue }
-            edited.insert(segment.id)
-            if Date().timeIntervalSince(segment.end) < Self.languageRewriteWindow,
-                let topic = topicAssignments[segment.id]?.topic, notes[topic] != nil
-            {
-                rewrittenTopics.insert(topic)
-            }
+            if didEdit { edited.insert(segment.id) }
         }
         segments = all
-        HangWatch.mark("line review: read \(days.values.reduce(0) { $0 + $1.count }) lines, fixed \(edited.count)")
 
+        var failed: Set<UUID> = []
         for (day, ids) in days {
             do {
                 try await store.applyReview(ids, edits: edits.filter { ids.contains($0.segmentId) }, on: day)
             } catch {
                 print("Failed to save reviewed lines: \(error)")
+                failed.formUnion(ids)
             }
         }
-
-        // A note being written now read the lines as they were before.
-        if edited.contains(where: { topicAssignments[$0]?.topic != nil }) {
-            await noteWriter.forgot()
+        if !failed.isEmpty {
+            var all = segments
+            for index in all.indices where failed.contains(all[index].id) {
+                // Untouched since: as it was. Changed since: just not read.
+                if all[index] == after[all[index].id], let original = before[all[index].id] {
+                    all[index] = original
+                } else {
+                    all[index].reviewed = nil
+                }
+            }
+            segments = all
+            edited.subtract(failed)
         }
+        HangWatch.mark("line review: read \(read.count - failed.count) lines, fixed \(edited.count)")
+        guard !edited.isEmpty else { return }
+
+        // Where the lines are filed, read fresh: the segmenter may have filed
+        // them since this model last loaded its topics.
+        let assignments = await TopicStore().data.assignments
+        var unwritten = false
+        var rewrittenTopics: Set<Int> = []
+        for id in edited {
+            guard let topic = assignments[id.uuidString]?.topic else { continue }
+            if await noteWriter.notes.note(for: topic) == nil {
+                unwritten = true
+            } else if let line = after[id], Date().timeIntervalSince(line.end) < Self.languageRewriteWindow {
+                rewrittenTopics.insert(topic)
+            }
+        }
+        // A note being written now read the lines as they were before.
+        if unwritten { await noteWriter.forgot() }
         if !rewrittenTopics.isEmpty {
             try? await noteWriter.notes.remove(rewrittenTopics)
             await reloadNotes()
