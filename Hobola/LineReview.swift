@@ -51,6 +51,21 @@ enum LineReview {
         let new: String
     }
 
+    /// A line with the edits made that still fit it, marked read, and whether any were made.
+    static func applying(_ edits: [Edit], to segment: TranscriptSegment) -> (segment: TranscriptSegment, edited: Bool) {
+        var updated = segment
+        var edited = false
+        for edit in edits.sorted(by: { $0.turn < $1.turn }) where edit.segmentId == segment.id {
+            // A line changed since the model read it, such as by hand, stays as it is.
+            guard updated.lineText(edit.turn) == edit.old, let corrected = updated.correcting(turn: edit.turn, to: edit.new)
+            else { continue }
+            updated = corrected
+            edited = true
+        }
+        updated.reviewed = true
+        return (updated, edited)
+    }
+
     // MARK: Picking lines
 
     /// The passages to fix, oldest first, from lines in time order. A line is
@@ -259,14 +274,33 @@ actor LineReviewer {
     }
 
     static let runsURL = TranscriptStore.dataURL.appendingPathComponent("Runs/review", isDirectory: true)
+    /// The IDs of every line a run's passage has, so Forget finds the runs that read them.
+    static let linesFile = "lines.txt"
     private static let keptRuns = 300
     private static let timeout: TimeInterval = 15 * 60
 
     private let codex = CodexRunner()
+    /// Goes up with every Forget, so a run that read lines since forgotten
+    /// deletes its folder and makes no edits.
+    private var forgets = 0
+
+    func forgot() {
+        forgets += 1
+    }
 
     func review(_ chunk: LineReview.Chunk, speakers: SpeakerDirectory) async -> Outcome {
+        let forgetsBefore = forgets
+        let (outcome, folder) = await run(chunk, speakers: speakers)
+        guard forgets == forgetsBefore else {
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+            return .failed("Forget ran while the passage was being read.")
+        }
+        return outcome
+    }
+
+    private func run(_ chunk: LineReview.Chunk, speakers: SpeakerDirectory) async -> (Outcome, URL?) {
         let (passage, lines) = LineReview.passage(chunk, speakers: speakers)
-        guard !lines.isEmpty else { return .reviewed([]) }
+        guard !lines.isEmpty else { return (.reviewed([]), nil) }
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "")
         let folder = Self.runsURL.appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(6))", isDirectory: true)
@@ -275,8 +309,11 @@ actor LineReviewer {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try LineReview.schema.write(to: schema, atomically: true, encoding: .utf8)
             try passage.write(to: folder.appendingPathComponent("passage.txt"), atomically: true, encoding: .utf8)
+            let ids = (chunk.before + chunk.lines + chunk.after).map(\.id.uuidString).joined(separator: "\n")
+            try ids.write(to: folder.appendingPathComponent(Self.linesFile), atomically: true, encoding: .utf8)
         } catch {
-            return .failed("Couldn't make the run folder: \(error)")
+            try? FileManager.default.removeItem(at: folder)
+            return (.failed("Couldn't make the run folder: \(error)"), nil)
         }
         defer { pruneOldRuns() }
 
@@ -285,13 +322,13 @@ actor LineReviewer {
             prompt: prompt, in: folder, timeout: Self.timeout, model: LineReview.model, outputSchema: schema)
         guard let (edits, rejected) = LineReview.edits(from: result.report, lines: lines) else {
             let log = (try? String(contentsOf: folder.appendingPathComponent("codex.log"), encoding: .utf8)) ?? ""
-            return .failed("\(result.summary) No answer. \(log.suffix(400))")
+            return (.failed("\(result.summary) No answer. \(log.suffix(400))"), folder)
         }
         let summary =
             edits.map { "kept: \"\($0.old)\" → \"\($0.new)\"" } + rejected.map { "turned away: \($0)" }
         try? summary.joined(separator: "\n").write(
             to: folder.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
-        return .reviewed(edits)
+        return (.reviewed(edits), folder)
     }
 
     private func pruneOldRuns() {

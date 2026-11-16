@@ -572,6 +572,8 @@ final class AppModel {
     /// the notes and words made from them, the copies the agents were
     /// given to read, and the published copy of any note left with nothing.
     private func finishRemoving(_ removal: Removal) async {
+        // A passage being read now may have these lines in it.
+        await lineReviewer.forgot()
         do {
             try await store.removeSegments(removal.ids, on: removal.days)
             try await segmenter.topics.forget(removal.ids)
@@ -635,7 +637,10 @@ final class AppModel {
             try? fm.removeItem(at: NoteWriter.runsURL)
             try? fm.removeItem(at: Segmenter.runsURL)
         }
-        for (root, file) in [(Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile)] {
+        for (root, file) in [
+            (Segmenter.runsURL, TopicsCLI.stateFile), (NoteWriter.runsURL, NotesCLI.contextFile),
+            (LineReviewer.runsURL, LineReviewer.linesFile),
+        ] {
             for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 guard let text = try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8),
                     names.contains(where: { text.localizedCaseInsensitiveContains($0) })
@@ -1437,9 +1442,13 @@ final class AppModel {
         if let failed = lineReviewFailedAt, Date().timeIntervalSince(failed) < Self.lineReviewRetryDelay { return }
         for _ in 0..<rounds {
             let now = Date()
-            // Lines the language pass hasn't judged or is still going to transcribe again wait for it.
-            var pending = Set(segments.lazy.filter { $0.language == nil && self.suspectLines[$0.id] == nil }.map(\.id))
-            pending.formUnion(LanguagePass.due(segments, suspects: suspectLines, settled: now).map(\.id))
+            // Lines the language pass hasn't judged or is still going to
+            // transcribe again wait for it. Before macOS 26 it never can.
+            var pending: Set<UUID> = []
+            if #available(macOS 26.0, *) {
+                pending = Set(segments.lazy.filter { $0.language == nil && self.suspectLines[$0.id] == nil }.map(\.id))
+                pending.formUnion(LanguagePass.due(segments, suspects: suspectLines, settled: now).map(\.id))
+            }
             let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
             guard !ready.isEmpty else { return }
             let batch = Array(ready.suffix(Self.lineReviewParallel).reversed())
@@ -1477,6 +1486,9 @@ final class AppModel {
     }
 
     /// Makes the edits on the lines as they are now, and marks the lines read.
+    /// The lines shown change at once. Each day's file is then changed the
+    /// same way from the lines as saved, so a speaker given by hand while it
+    /// saves isn't written over.
     private func applyLineReview(read: Set<UUID>, edits: [LineReview.Edit]) async {
         guard !read.isEmpty else { return }
         // Speaker passes rewrite the same lines, so the two take turns.
@@ -1485,44 +1497,17 @@ final class AppModel {
         defer { isSpeakerPassRunning = false }
 
         let byLine = Dictionary(grouping: edits, by: \.segmentId)
-        var changed: [TranscriptSegment] = []
-        var edited: Set<UUID> = []
-        for segment in segments where read.contains(segment.id) {
-            var updated = segment
-            for edit in (byLine[segment.id] ?? []).sorted(by: { $0.turn < $1.turn }) {
-                // A line changed since the model read it, such as by hand, stays as it is.
-                guard updated.lineText(edit.turn) == edit.old,
-                    let corrected = updated.correcting(turn: edit.turn, to: edit.new)
-                else { continue }
-                updated = corrected
-                edited.insert(segment.id)
-            }
-            updated.reviewed = true
-            changed.append(updated)
-        }
-
-        var saved: [UUID: TranscriptSegment] = [:]
-        for (day, daySegments) in Dictionary(grouping: changed, by: { Calendar.current.startOfDay(for: $0.start) }) {
-            do {
-                try await store.replace(daySegments, on: day)
-                for segment in daySegments { saved[segment.id] = segment }
-            } catch {
-                print("Failed to save reviewed lines: \(error)")
-            }
-        }
-        guard !saved.isEmpty else { return }
-
-        // The saving waited, so the lines are applied to them as they are now, in one change.
         var all = segments
+        var days: [Date: Set<UUID>] = [:]
+        var edited: Set<UUID> = []
         var rewrittenTopics: Set<Int> = []
-        for index in all.indices {
-            guard let segment = saved[all[index].id] else { continue }
-            // Unchanged, so whatever changed it meanwhile, such as a speaker given by hand, stays.
-            if !edited.contains(segment.id) {
-                all[index].reviewed = true
-                continue
-            }
-            all[index] = segment
+        for index in all.indices where read.contains(all[index].id) {
+            let segment = all[index]
+            let (updated, didEdit) = LineReview.applying(byLine[segment.id] ?? [], to: segment)
+            all[index] = updated
+            days[Calendar.current.startOfDay(for: segment.start), default: []].insert(segment.id)
+            guard didEdit else { continue }
+            edited.insert(segment.id)
             if Date().timeIntervalSince(segment.end) < Self.languageRewriteWindow,
                 let topic = topicAssignments[segment.id]?.topic, notes[topic] != nil
             {
@@ -1530,7 +1515,15 @@ final class AppModel {
             }
         }
         segments = all
-        HangWatch.mark("line review: read \(saved.count) lines, fixed \(edited.count)")
+        HangWatch.mark("line review: read \(days.values.reduce(0) { $0 + $1.count }) lines, fixed \(edited.count)")
+
+        for (day, ids) in days {
+            do {
+                try await store.applyReview(ids, edits: edits.filter { ids.contains($0.segmentId) }, on: day)
+            } catch {
+                print("Failed to save reviewed lines: \(error)")
+            }
+        }
 
         // A note being written now read the lines as they were before.
         if edited.contains(where: { topicAssignments[$0]?.topic != nil }) {

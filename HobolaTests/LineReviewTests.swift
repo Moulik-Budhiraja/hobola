@@ -116,6 +116,31 @@ final class LineReviewTests: XCTestCase {
         XCTAssertTrue(text.contains(" ?: Shui."))
     }
 
+    /// An edit is made only while the line says what the model read, and the speaker stays.
+    func testEditsFitTheLineAsItIsNow() {
+        let speaker = UUID()
+        var segment = line(at: 0)
+        segment.turns = [
+            SpeakerTurn(speakerId: speaker, start: 0, end: 1, text: "Rho."),
+            SpeakerTurn(speakerId: nil, start: 1, end: 2, text: "Uh huh."),
+        ]
+        let edits = [
+            LineReview.Edit(segmentId: segment.id, turn: 0, old: "Rho.", new: "Ròu."),
+            LineReview.Edit(segmentId: segment.id, turn: 1, old: "Uh what?", new: "Shéi?"),
+        ]
+        let (updated, edited) = LineReview.applying(edits, to: segment)
+        XCTAssertTrue(edited)
+        XCTAssertEqual(updated.reviewed, true)
+        XCTAssertEqual(updated.turns?.map(\.text), ["Ròu.", "Uh huh."])
+        XCTAssertEqual(updated.turns?.first?.speakerId, speaker)
+        XCTAssertEqual(updated.heardAs, segment.text)
+
+        let (unchanged, none) = LineReview.applying([], to: segment)
+        XCTAssertFalse(none)
+        XCTAssertEqual(unchanged.reviewed, true)
+        XCTAssertEqual(unchanged.turns, segment.turns)
+    }
+
     // MARK: Notes
 
     func testNotesWaitForTheirLinesToBeRead() {

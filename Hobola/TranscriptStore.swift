@@ -161,6 +161,25 @@ actor TranscriptStore {
         try output.write(to: url, options: .atomic)
     }
 
+    /// Marks these lines read by `LineReview` and makes its edits, on the
+    /// lines as saved now rather than copies from before the save.
+    func applyReview(_ ids: Set<UUID>, edits: [LineReview.Edit], on day: Date) throws {
+        guard !ids.isEmpty else { return }
+        let byLine = Dictionary(grouping: edits, by: \.segmentId)
+        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var output = Data()
+        for line in text.split(separator: "\n") {
+            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8)), ids.contains(segment.id) {
+                output.append(try encoder.encode(LineReview.applying(byLine[segment.id] ?? [], to: segment).segment))
+            } else {
+                output.append(Data(line.utf8))
+            }
+            output.append(0x0A)
+        }
+        try output.write(to: url, options: .atomic)
+    }
+
     /// Rewrites one day's transcript with new speaker turns, and word timings
     /// recovered for segments saved without them.
     func updateSpeakers(_ turns: [UUID: [SpeakerTurn]], words: [UUID: [TimedWord]], on day: Date) throws {
