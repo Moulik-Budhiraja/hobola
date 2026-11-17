@@ -17,13 +17,14 @@ extension Library {
         var duration: TimeInterval { max(end.timeIntervalSince(start), 60) }
         var isLive: Bool { threads.contains(where: \.isLive) }
 
-        /// Everyone identified in any of its notes, most talk first, with the owner last.
+        /// Everyone identified in this stretch of any of its notes, most talk
+        /// first, with the owner last. Someone who only talked about one of
+        /// the subjects another day isn't counted.
         var people: [SpeakerProfile?] {
             var seconds: [UUID: (speaker: SpeakerProfile, seconds: TimeInterval)] = [:]
             for thread in threads {
-                for talk in thread.talk {
-                    guard let speaker = talk.speaker, speaker.number != nil else { continue }
-                    seconds[speaker.id, default: (speaker, 0)].seconds += talk.seconds
+                for (id, talk) in Library.latestTalk(in: thread) {
+                    seconds[id, default: (talk.speaker, 0)].seconds += talk.seconds
                 }
             }
             let ranked = seconds.values
@@ -55,8 +56,9 @@ extension Library {
     }
 
     /// Whether `newer` carried straight on from `older`: no long silence
-    /// between them, and someone other than the owner in both. A note with
-    /// nobody else identified goes with whatever it's next to.
+    /// between their latest conversations, and someone other than the owner
+    /// in both of those. A note with nobody else identified goes with
+    /// whatever it's next to.
     static func follows(_ newer: Thread, _ older: Thread) -> Bool {
         guard !newer.isUnsorted, !older.isUnsorted, let later = newer.conversations.last,
             let earlier = older.conversations.last,
@@ -64,14 +66,23 @@ extension Library {
         else { return false }
         let theirs = others(in: newer)
         let ours = others(in: older)
-        return theirs.isEmpty || ours.isEmpty || theirs.contains(where: ours.contains)
+        return theirs.isEmpty || ours.isEmpty || !theirs.isDisjoint(with: ours)
     }
 
-    private static func others(in thread: Thread) -> [UUID] {
-        thread.talk.compactMap { talk in
-            guard let speaker = talk.speaker, speaker.number != nil, !speaker.isMe else { return nil }
-            return speaker.id
+    /// How long each identified person talked in a note's latest
+    /// conversation, the one that puts it where it is in a list. A note
+    /// talked about on several days has other people in its earlier ones.
+    fileprivate static func latestTalk(in thread: Thread) -> [UUID: (speaker: SpeakerProfile, seconds: TimeInterval)] {
+        var seconds: [UUID: (speaker: SpeakerProfile, seconds: TimeInterval)] = [:]
+        for line in thread.conversations.last?.lines ?? [] where !line.isAside {
+            guard let speaker = line.speaker, speaker.number != nil else { continue }
+            seconds[speaker.id, default: (speaker, 0)].seconds += line.end.timeIntervalSince(line.start)
         }
+        return seconds
+    }
+
+    private static func others(in thread: Thread) -> Set<UUID> {
+        Set(latestTalk(in: thread).values.filter { !$0.speaker.isMe }.map(\.speaker.id))
     }
 }
 

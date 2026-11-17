@@ -80,12 +80,29 @@ extension Sharing {
 
     private func suggest(_ model: AppModel) async {
         guard let me else { return }
+        let now = Date()
+        // Long past the point of being looked at again, whatever came of them.
+        // Done first, so they go even when there's nothing to ask about.
+        let kept = suggestions.filter { now.timeIntervalSince($0.value.checkedAt) < FolderSuggester.kept }
+        if kept.count != suggestions.count {
+            suggestions = kept
+            FolderSuggestion.save(suggestions)
+        }
         var folders = FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values))
         guard !folders.isEmpty else { return }
         let choices = FolderSuggester.fingerprint(folders)
 
-        let library = await model.currentLibrary()
-        let now = Date()
+        // `currentLibrary()` only includes changes made before it was called,
+        // so a Forget made while it waited sends it round again: the agent
+        // must never read a note that still has forgotten lines. Nothing
+        // below waits before the prompt goes out, and the count is checked
+        // again when the answer comes back.
+        var library: Library
+        var forgets: Int
+        repeat {
+            forgets = model.forgetCount
+            library = await model.currentLibrary()
+        } while model.forgetCount != forgets
         let due = library.threads.filter { thread in
             guard !thread.isUnsorted, !thread.isLive, thread.parts.last?.note != nil,
                 let entry = published[thread.id], entry.spaceId == nil,
@@ -118,7 +135,6 @@ extension Sharing {
                 people: thread.people.compactMap { $0.map(names.name) }, body: body)
         }
 
-        let forgets = model.forgetCount
         let prompt = FolderSuggester.prompt(folders: folders, notes: candidates)
         let report = await Task.detached(priority: .utility) { await FolderSuggester.run(prompt) }.value
         // Forget ran meanwhile, and the agent may have read what's gone.
@@ -138,8 +154,6 @@ extension Sharing {
                 state: folder == nil ? .none : .suggested, spaceId: folder?.spaceId, folderId: folder?.folderId,
                 checkedAt: now, choices: choices)
         }
-        // Long past the point of being looked at again, whatever came of them.
-        suggestions = suggestions.filter { now.timeIntervalSince($0.value.checkedAt) < FolderSuggester.kept }
         FolderSuggestion.save(suggestions)
         // More than one run's worth were waiting.
         if due.count == FolderSuggester.batch {

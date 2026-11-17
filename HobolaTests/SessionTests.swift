@@ -64,6 +64,22 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(ids(threads), [[2, 1]])
     }
 
+    func testSomeoneFromAnEarlierDayDoesNotJoinTheNotes() {
+        let (me, archie, sam) = (person(1, isMe: true), person(2), person(3))
+        // Talked about with Archie the day before, and again now with Sam.
+        let before = note(2, -1440, -1430, [me, archie]).conversations
+        let again = note(2, 26, 31, [me, sam])
+        let returned = Library.Thread(
+            id: 2, parts: [], conversations: before + again.conversations,
+            talk: [me, archie, sam].map { Library.Talk(speaker: $0, seconds: 60) })
+        let threads = [returned, note(1, 20, 26, [me, archie])]
+        XCTAssertEqual(ids(threads), [[2], [1]])
+        // And he isn't shown among the people of a session it does join.
+        let session = Library.sessions([returned, note(1, 20, 26, [me, sam])])[0]
+        XCTAssertEqual(session.threads.map(\.id), [2, 1])
+        XCTAssertEqual(session.people.map { $0?.number }, [3, 1])
+    }
+
     func testUnsortedSpeechStandsAlone() {
         let (me, archie) = (person(1, isMe: true), person(2))
         let threads = [note(Library.unsortedId, 26, 31, [me, archie]), note(1, 20, 26, [me, archie])]

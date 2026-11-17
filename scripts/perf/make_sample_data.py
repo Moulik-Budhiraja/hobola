@@ -26,6 +26,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 REFERENCE = datetime(2001, 1, 1, tzinfo=timezone.utc)
+# Marks a folder as this script's, so running it again may replace it.
+MARKER = ".hobola-sample"
 
 ME, PRIYA, JONAS, MEI = (str(uuid.UUID(int=n)).upper() for n in (1, 2, 3, 4))
 PEOPLE = [(ME, 1, "Alex Morgan", True), (PRIYA, 2, "Priya Nair", False), (JONAS, 3, "Jonas Weber", False),
@@ -78,9 +80,15 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = sys.argv[1]
+    marker = os.path.join(root, MARKER)
     if os.path.exists(root):
+        # Only a folder this script wrote is written over, never someone's notes.
+        if not os.path.isfile(marker):
+            sys.exit(f"{root} is already there and isn't a sample folder. Give a new path.")
         shutil.rmtree(root)
     os.makedirs(os.path.join(root, "Workspace", "notes"))
+    with open(marker, "w") as file:
+        file.write("Made-up notes written by scripts/perf/make_sample_data.py.\n")
 
     now = datetime.now().astimezone()
     days, topics, assignments, notes, published, suggestions, copies = {}, [], {}, [], {}, {}, []
