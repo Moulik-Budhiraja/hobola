@@ -367,6 +367,8 @@ struct SuggestionPill: View {
             }
             .buttonStyle(.plain)
             .help("Move to \(place.path)")
+            // Read aloud, the folder's name alone would sound like where the note already is.
+            .accessibilityLabel("Move to \(place.path)")
             if dismisses {
                 Button {
                     model.sharing.dismissSuggestion(for: thread)
@@ -379,6 +381,7 @@ struct SuggestionPill: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
+                .accessibilityLabel("Dismiss suggestion")
             }
         }
         .background(isHovering ? Theme.fill : .clear, in: Capsule())
@@ -435,5 +438,6 @@ struct DismissSuggestionButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .help("Dismiss")
+        .accessibilityLabel("Dismiss suggestion")
     }
 }
