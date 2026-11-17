@@ -257,6 +257,8 @@ private struct SpeakerSettings: View {
 private struct AccountSettings: View {
     let sharing: Sharing
 
+    @AppStorage(Sharing.suggestsFoldersKey) private var suggestsFolders = true
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsGroup {
@@ -267,6 +269,7 @@ private struct AccountSettings: View {
                     SettingsRow(title: "Website") {
                         PillButton("Open") { NSWorkspace.shared.open(NotesServer.url("/")) }
                     }
+                    SettingsToggle(title: "Suggest folders for new notes", isOn: $suggestsFolders)
                 } else if sharing.isSignedIn {
                     SettingsRow(title: "Signed in") {
                         ProgressView().controlSize(.small)

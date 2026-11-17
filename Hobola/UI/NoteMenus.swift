@@ -345,3 +345,99 @@ extension Sharing {
         return (space.name, AnyView(Image(systemName: "person.2").font(.system(size: 10))))
     }
 }
+
+/// A folder the agent suggested for a note, as a dashed pill: a place the
+/// note isn't in yet. Clicking it moves the note there. On a note's page it
+/// also holds the way to dismiss it; a row shows that beside it.
+struct SuggestionPill: View {
+    let model: AppModel
+    let thread: Library.Thread
+    let place: Sharing.SuggestedPlace
+    var dismisses = false
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                let thread = thread
+                Task { await model.sharing.acceptSuggestion(for: thread) }
+            } label: {
+                Title(title: place.title, isActive: isHovering, hasDismiss: dismisses)
+            }
+            .buttonStyle(.plain)
+            .help("Move to \(place.path)")
+            // Read aloud, the folder's name alone would sound like where the note already is.
+            .accessibilityLabel("Move to \(place.path)")
+            if dismisses {
+                Button {
+                    model.sharing.dismissSuggestion(for: thread)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss suggestion")
+            }
+        }
+        .background(isHovering ? Theme.fill : .clear, in: Capsule())
+        .overlay(Self.outline)
+        .contentShape(Capsule())
+        .onHover { isHovering = $0 }
+    }
+
+    private static var outline: some View {
+        Capsule().strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+    }
+
+    /// The folder's name, sized as the pill is. Rows use it by itself to
+    /// leave room for the pill.
+    struct Title: View {
+        let title: String
+        var isActive = false
+        var hasDismiss = false
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 11))
+                Text(title)
+                    .font(Theme.body)
+                    .lineLimit(1)
+                    .frame(maxWidth: 180)
+            }
+            .foregroundStyle(isActive ? .primary : .secondary)
+            .padding(.leading, 10)
+            .padding(.trailing, hasDismiss ? 2 : 10)
+            .frame(height: 26)
+            .fixedSize()
+            .contentShape(Rectangle())
+        }
+    }
+}
+
+/// Beside a row's suggestion: turns it down.
+struct DismissSuggestionButton: View {
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isHovering ? .primary : .secondary)
+                .frame(width: 26, height: 26)
+                .background(isHovering ? Theme.fill : .clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help("Dismiss")
+        .accessibilityLabel("Dismiss suggestion")
+    }
+}

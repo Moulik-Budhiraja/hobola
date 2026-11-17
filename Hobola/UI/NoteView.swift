@@ -128,6 +128,9 @@ private struct ShareMenu: View {
     var body: some View {
         HStack(spacing: 8) {
             if model.sharing.isSignedIn && !thread.isUnsorted {
+                if let place = model.sharing.suggestedPlace(for: thread) {
+                    SuggestionPill(model: model, thread: thread, place: place, dismisses: true)
+                }
                 LocationMenu(model: model, thread: thread)
             }
             ThemedMenu(width: 260, debugName: "share") { close in
