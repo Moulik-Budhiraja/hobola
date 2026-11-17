@@ -119,6 +119,16 @@ final class FolderSuggesterTests: XCTestCase {
         XCTAssertEqual(folders[0].examples.first?.excerpt, "### Heading / - Archie said something")
     }
 
+    func testANoteCanBeLeftOutOfAFoldersExamples() {
+        let notes = (1...4).map { shared("h\($0)", space: "space", folder: "hobola", daysAgo: Double($0)) }
+        let folders = FolderSuggester.folders(spaces: [space], notes: notes) { note in
+            note.id == "h1" ? nil : FolderSuggester.Example(title: "Mine", date: note.startedAt, people: [], excerpt: "")
+        }
+        // Still counted as in the folder, but not shown.
+        XCTAssertEqual(folders[0].noteCount, 4)
+        XCTAssertEqual(folders[0].examples.map(\.title), ["Mine", "Mine", "Mine"])
+    }
+
     func testNoFoldersWithoutNotes() {
         XCTAssertTrue(FolderSuggester.folders(spaces: [space], notes: []).isEmpty)
     }

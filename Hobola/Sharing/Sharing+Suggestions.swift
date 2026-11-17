@@ -88,9 +88,8 @@ extension Sharing {
             suggestions = kept
             FolderSuggestion.save(suggestions)
         }
-        var folders = FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values))
-        guard !folders.isEmpty else { return }
-        let choices = FolderSuggester.fingerprint(folders)
+        // Nothing to offer: no need to build the library.
+        guard !FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values)).isEmpty else { return }
 
         // `currentLibrary()` only includes changes made before it was called,
         // so a Forget made while it waited sends it round again: the agent
@@ -103,6 +102,27 @@ extension Sharing {
             forgets = model.forgetCount
             library = await model.currentLibrary()
         } while model.forgetCount != forgets
+
+        // The owner's own notes are read from that library, in folders too.
+        // The server's copy of one still has what Forget removed until the
+        // next sync sends it again. Other people's notes only exist as copies.
+        let own = Dictionary(published.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
+        func written(_ thread: Library.Thread) -> (people: [String], body: String) {
+            let names = model.names(for: thread)
+            let body = model.resolvingHandles(thread.parts.last?.note?.body ?? "", names: names) { _, title in title }
+            return (thread.people.compactMap { $0.map(names.name) }, body)
+        }
+        guard let me = self.me else { return }
+        var folders = FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values)) { copy in
+            guard let threadId = own[copy.id] else { return FolderSuggester.example(copy) }
+            guard let thread = library.thread(threadId), thread.parts.last?.note != nil else { return nil }
+            let note = written(thread)
+            return FolderSuggester.Example(
+                title: thread.title, date: thread.start, people: note.people,
+                excerpt: FolderSuggester.excerpt(note.body, limit: FolderSuggester.excerptLength))
+        }
+        guard !folders.isEmpty else { return }
+        let choices = FolderSuggester.fingerprint(folders)
         let due = library.threads.filter { thread in
             guard !thread.isUnsorted, !thread.isLive, thread.parts.last?.note != nil,
                 let entry = published[thread.id], entry.spaceId == nil,
@@ -128,11 +148,10 @@ extension Sharing {
         }
 
         let candidates = due.enumerated().map { index, thread in
-            let names = model.names(for: thread)
-            let body = model.resolvingHandles(thread.parts.last?.note?.body ?? "", names: names) { _, title in title }
+            let note = written(thread)
             return FolderSuggester.Candidate(
                 label: "N\(index + 1)", threadId: thread.id, title: thread.title, date: thread.start,
-                people: thread.people.compactMap { $0.map(names.name) }, body: body)
+                people: note.people, body: note.body)
         }
 
         let prompt = FolderSuggester.prompt(folders: folders, notes: candidates)

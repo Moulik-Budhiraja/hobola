@@ -59,6 +59,8 @@ enum FolderSuggester {
     static let kept: TimeInterval = 90 * 24 * 3600
     /// The newest notes of each folder shown to the agent, and the most folders.
     static let examples = 6
+    /// How much of each of those notes it reads.
+    static let excerptLength = 280
     static let maximumFolders = 40
     static let runTimeout: TimeInterval = 5 * 60
     static let retryDelay: TimeInterval = 30 * 60
@@ -101,7 +103,11 @@ enum FolderSuggester {
     }
 
     /// The folders with enough notes, the ones with most notes first.
-    static func folders(spaces: [ServerSpace], notes: [SharedNote]) -> [Folder] {
+    /// `example` says how a note already in a folder is shown to the agent,
+    /// or nil to leave it out.
+    static func folders(
+        spaces: [ServerSpace], notes: [SharedNote], example: (SharedNote) -> Example? = FolderSuggester.example
+    ) -> [Folder] {
         var all: [Folder] = []
         for space in spaces {
             let inSpace = notes.filter { $0.spaceId == space.id }
@@ -114,7 +120,7 @@ enum FolderSuggester {
                 all.append(
                     Folder(
                         label: "", spaceId: space.id, folderId: place.id, path: place.path, noteCount: inside.count,
-                        examples: inside.prefix(examples).map(example)))
+                        examples: Array(inside.lazy.compactMap(example).prefix(examples))))
             }
         }
         let kept = all.sorted { ($0.noteCount, $1.key) > ($1.noteCount, $0.key) }.prefix(maximumFolders)
@@ -130,11 +136,12 @@ enum FolderSuggester {
         folders.map(\.key).sorted().joined(separator: ",")
     }
 
-    private static func example(_ note: SharedNote) -> Example {
+    /// A note as the server's copy of it has it.
+    static func example(_ note: SharedNote) -> Example {
         let numbered = note.people.filter { $0.handle.hasPrefix("S") }
         return Example(
             title: note.title, date: note.startedAt, people: numbered.map(\.name),
-            excerpt: excerpt(named(note.body, in: note), limit: 280))
+            excerpt: excerpt(named(note.body, in: note), limit: excerptLength))
     }
 
     /// A published note's Markdown with its `@S2` handles written out as names.
