@@ -84,8 +84,8 @@ private struct TabPill: View {
 }
 
 /// Notes grouped by the day they were last talked about, newest first.
-/// Within a day, notes from one stretch of talking sit together under who
-/// was there (see `Library.Session`).
+/// Within a day, calls that ran straight on from one another sit together
+/// under who was there (see `Library.Session`).
 struct NoteList: View {
     let threads: [Library.Thread]
 

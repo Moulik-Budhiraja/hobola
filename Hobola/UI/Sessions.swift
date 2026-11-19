@@ -2,10 +2,11 @@ import Foundation
 import Observation
 
 extension Library {
-    /// Notes that came out of one stretch of talking: a long conversation or
-    /// call that covered several subjects, which the segmenter split into a
+    /// Calls that ran straight on from one another with the same people,
+    /// such as a call that dropped and was picked up again, which made a
     /// note each. Lists show them together under who was there. Each note is
-    /// still filed, shared and moved by itself.
+    /// still filed, shared and moved by itself. Notes from talking in person
+    /// are never grouped, however closely they follow one another.
     struct Session: Identifiable, Hashable {
         /// Newest first, as lists show notes.
         let threads: [Thread]
@@ -37,7 +38,7 @@ extension Library {
         var summary: String { "\(threads.count) notes · \(Format.duration(duration))" }
     }
 
-    /// Notes this soon after one another are one stretch of talking. The
+    /// Calls this soon after one another are one stretch of talking. The
     /// same silence that splits a note's transcript into conversations.
     static let sessionGap = conversationGap
 
@@ -55,12 +56,12 @@ extension Library {
         return groups.map(Session.init)
     }
 
-    /// Whether `newer` carried straight on from `older`: no long silence
-    /// between their latest conversations, and someone other than the owner
-    /// in both of those. A note with nobody else identified goes with
-    /// whatever it's next to.
+    /// Whether `newer` carried straight on from `older`: both are calls, with
+    /// no long silence between their latest conversations, and someone
+    /// other than the owner in both of those. A call with nobody else
+    /// identified goes with the call it's next to.
     static func follows(_ newer: Thread, _ older: Thread) -> Bool {
-        guard !newer.isUnsorted, !older.isUnsorted, let later = newer.conversations.last,
+        guard newer.isCall, older.isCall, let later = newer.conversations.last,
             let earlier = older.conversations.last,
             later.start.timeIntervalSince(earlier.end) <= sessionGap
         else { return false }

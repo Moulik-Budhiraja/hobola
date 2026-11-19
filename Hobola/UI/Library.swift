@@ -59,6 +59,8 @@ struct Library {
         var isLive = false
 
         var isUnsorted: Bool { id == Library.unsortedId }
+        /// Whether its newest part is a call's note.
+        var isCall: Bool { parts.last?.topic.callId != nil }
         var lines: [Line] { conversations.flatMap(\.lines) }
         var start: Date { conversations.first?.start ?? .distantPast }
         var lastTalked: Date { conversations.last?.end ?? .distantPast }
