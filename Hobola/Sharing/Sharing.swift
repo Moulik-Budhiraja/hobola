@@ -171,11 +171,17 @@ final class Sharing {
     }
 
     /// Reloads spaces, folders and members, and the notes that changed, after
-    /// a change here or on the web.
-    func reloadSpaces() async {
-        guard let server, let fresh = try? await WorkspaceCopy.fetchMe(server) else { return }
-        me = fresh
+    /// a change here or on the web. Returns why the spaces couldn't be fetched.
+    @discardableResult
+    func reloadSpaces() async -> String? {
+        guard let server else { return "Hobola isn't signed in to the notes server on this Mac." }
+        do {
+            me = try await WorkspaceCopy.fetchMe(server)
+        } catch {
+            return error.localizedDescription
+        }
         await refreshCopies()
+        return nil
     }
 
     /// Brings the copy of the server's notes up to date.

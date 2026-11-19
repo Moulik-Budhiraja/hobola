@@ -586,8 +586,10 @@ enum AgentTools {
             throw Failure(
                 "Hobola isn't signed in to the notes server on this Mac, so its notes are only in My notes. The owner signs in from Hobola's settings.")
         }
-        await sharing.reloadSpaces()
-        guard let me = sharing.me else { throw Failure("Couldn't reach the notes server for its spaces. Try again in a moment.") }
+        if let failure = await sharing.reloadSpaces() {
+            throw Failure("Couldn't get the spaces from the notes server: \(failure)")
+        }
+        guard let me = sharing.me else { throw Failure("Couldn't get the spaces from the notes server. Try again in a moment.") }
         return me.spaces
     }
 
@@ -637,21 +639,24 @@ enum AgentTools {
         func failed(_ failure: String?) throws {
             if let failure { throw Failure("Couldn't move \(name): \(failure)") }
         }
+        // The move is sent even when this Mac thinks the note is there
+        // already, since it may have been moved on the web since the last
+        // sync. A note never sent to the server can only be in My notes.
         switch place {
         case .myNotes:
-            guard entry?.spaceId != nil else { return call.unchanged("\(name) is already in My notes.") }
+            guard entry != nil else { return call.unchanged("\(name) is already in My notes.") }
             try failed(await sharing.move(thread, to: nil, folderId: nil))
+            call.outcome.logged = "Moved \(id(thread)) to My notes."
             return "Moved \(name) to My notes. Only the owner sees it now, except through share links."
         case let .folder(spaceId, folderId):
             let path = spaces.first { $0.id == spaceId }?.path(to: folderId) ?? spaceId
-            guard entry?.spaceId != spaceId || entry?.folderId != folderId else {
-                return call.unchanged("\(name) is already in \(path).")
-            }
             try failed(await sharing.move(thread, to: spaceId, folderId: folderId))
+            call.outcome.logged = "Moved \(id(thread)) to \(path)."
             return "Moved \(name) to \(path). Everyone who can see there can read it."
         case let .newFolder(spaceId, parentId, folder):
             let path = (spaces.first { $0.id == spaceId }?.path(to: parentId) ?? spaceId) + " / " + folder
             try failed(await sharing.moveToNewFolder(thread, spaceId: spaceId, parentId: parentId, name: folder))
+            call.outcome.logged = "Made the folder \(path) and moved \(id(thread)) into it."
             return "Made the folder \(path) and moved \(name) into it. Everyone who can see there can read it."
         }
     }
@@ -684,9 +689,12 @@ enum AgentTools {
                 throw Failure(spaces.isEmpty ? noSpaces : "Which space should the new folder go in? Pass `space` too.")
             }
             let parentId = parent?.folder.id
-            if let existing = home.children(of: parentId).first(where: { $0.name.lowercased() == newFolder.lowercased() }) {
-                return .folder(spaceId: home.id, folderId: existing.id)
+            let existing = home.children(of: parentId).filter { $0.name.lowercased() == newFolder.lowercased() }
+            if existing.count > 1 {
+                let listed = existing.map { "\(home.path(to: $0.id)) (id \($0.id))" }
+                throw Failure("Several folders there are called \(newFolder): \(listed.joined(separator: "; ")). Pass one's ID as `folder`.")
             }
+            if let existing = existing.first { return .folder(spaceId: home.id, folderId: existing.id) }
             return .newFolder(spaceId: home.id, parentId: parentId, name: newFolder)
         }
         if let parent { return .folder(spaceId: parent.space.id, folderId: parent.folder.id) }

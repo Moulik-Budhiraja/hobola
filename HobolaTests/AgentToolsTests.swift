@@ -254,6 +254,14 @@ final class AgentToolsTests: XCTestCase {
             try AgentTools.destination(space: nil, folder: nil, newFolder: "Investors", in: [spaces[1]]),
             .newFolder(spaceId: "home", parentId: nil, name: "Investors"))
         XCTAssertThrowsError(try AgentTools.destination(space: nil, folder: nil, newFolder: "Investors", in: []))
+        // Two folders with the name already: the agent has to choose one.
+        let twice = ServerSpace(
+            id: "s", name: "S", role: "owner", noteCount: 0,
+            folders: [
+                ServerFolder(id: "a", name: "Hiring", parentId: nil, restricted: nil, noteCount: 0),
+                ServerFolder(id: "b", name: "Hiring", parentId: nil, restricted: nil, noteCount: 0),
+            ])
+        XCTAssertThrowsError(try AgentTools.destination(space: "S", folder: nil, newFolder: "Hiring", in: [twice]))
     }
 
     func testSpacesAreListedWithTheirFolderTrees() {
