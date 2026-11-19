@@ -4,8 +4,9 @@
     python3 -I make_sample_data.py <folder>
 
 Nothing in it comes from anyone's real notes. Today has one long conversation
-split into seven notes, which the list shows as one session, some notes by
-themselves, and a second session the day before. The account is signed in to
+split into seven notes, which stay separate rows since only calls are grouped,
+and the day before has a call that dropped twice, which the list shows as one
+session. The account is signed in to
 a space with folders, and some private notes have a folder suggested, so the
 list and the note page show the dashed pill. One note is already filed.
 
@@ -37,6 +38,7 @@ SPACE = "0a000000-0000-4000-8000-000000000001"
 READING, DESIGN, HIRING, FINANCE = (f"0f000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3, 4))
 
 # (days ago, start "HH:MM", minutes, people, title, sections, where)
+# The first three are calls: one call that dropped and was picked up twice.
 # where: None for private, ("suggest", folder), ("filed", folder) or ("dismissed", folder).
 NOTES = [
     (1, "10:05", 14, [JONAS, MEI], "Illustration style for the cover", ["Cover direction", "Next steps"], None),
@@ -99,6 +101,7 @@ def main():
         hour, minute = (int(part) for part in clock.split(":"))
         start = (now - timedelta(days=ago)).replace(hour=hour, minute=minute, second=0, microsecond=0)
         speakers = [ME] + others
+        call = str(uuid.UUID(int=2000 + topic)).upper() if index < 3 else None
         # A line every 20 seconds, each person in turn.
         count = minutes * 3
         for line in range(count):
@@ -110,12 +113,14 @@ def main():
                 "id": segment, "start": iso(at, True), "end": iso(at + timedelta(seconds=15), True), "text": text,
                 "confidence": 0.95, "audioFile": f"audio/{at.strftime('%H%M%S')}-{segment[:8]}.m4a",
                 "turns": [{"speakerId": speaker, "start": 0, "end": 15, "text": text}],
+                **({"callId": call, "track": "mic" if speaker == ME else "remote"} if call else {}),
             })
             assignments[segment] = {"kind": "topic", "topic": topic}
         end = start + timedelta(seconds=(count - 1) * 20)
         topics.append({
             "id": topic, "title": title, "description": f"About {title.lower()}.", "isClosed": True,
             "firstLineAt": iso(start), "lastLineAt": iso(end), "createdAt": iso(end), "updatedAt": iso(end),
+            **({"callId": call} if call else {}),
         })
         body = "\n\n".join(
             f"### {section}\n" + "\n".join(f"- {bullet}" for bullet in BULLETS.get(section, ["Agreed in outline",

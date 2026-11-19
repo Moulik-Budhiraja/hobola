@@ -12,15 +12,22 @@ final class SessionTests: XCTestCase {
             firstSeen: day, lastSeen: day, mergedInto: nil, voiceSeconds: 0)
     }
 
-    /// A note talked about from `start` to `end` minutes into the day.
-    private func note(_ id: Int, _ start: Double, _ end: Double, _ people: [SpeakerProfile]) -> Library.Thread {
+    /// A note talked about from `start` to `end` minutes into the day, on a
+    /// call unless `inPerson`.
+    private func note(
+        _ id: Int, _ start: Double, _ end: Double, _ people: [SpeakerProfile], inPerson: Bool = false
+    ) -> Library.Thread {
         let lines = people.enumerated().map { index, speaker in
             Library.Line(
                 segmentId: UUID(), turnIndex: index, start: day.addingTimeInterval(start * 60),
                 end: day.addingTimeInterval(end * 60), speaker: speaker, text: "words", isAside: false)
         }
+        let topic = Topic(
+            id: id, title: "Note \(id)", description: "", continues: nil, isClosed: true,
+            firstLineAt: day.addingTimeInterval(start * 60), lastLineAt: day.addingTimeInterval(end * 60),
+            createdAt: day, updatedAt: day, callId: inPerson ? nil : "call-\(id)")
         return Library.Thread(
-            id: id, parts: [], conversations: [Library.Conversation(lines: lines)],
+            id: id, parts: [Library.Part(topic: topic, note: nil)], conversations: [Library.Conversation(lines: lines)],
             talk: people.map { Library.Talk(speaker: $0, seconds: 60) })
     }
 
@@ -28,7 +35,7 @@ final class SessionTests: XCTestCase {
         Library.sessions(threads).map { $0.threads.map(\.id) }
     }
 
-    func testNotesThatFollowStraightOnAreOneSession() {
+    func testCallsThatFollowStraightOnAreOneSession() {
         let (me, archie) = (person(1, isMe: true), person(2))
         let threads = [
             note(3, 31, 51, [me, archie]), note(2, 26, 31, [archie, me]), note(1, 20, 26, [me, archie]),
@@ -58,7 +65,23 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(ids(joined), [[2, 1]])
     }
 
-    func testANoteWithNobodyElseGoesWithItsNeighbour() {
+    func testInPersonNotesAreNeverGrouped() {
+        let (me, archie) = (person(1, isMe: true), person(2))
+        // One long conversation the segmenter split by subject.
+        let talk = [
+            note(3, 31, 51, [me, archie], inPerson: true), note(2, 26, 31, [archie, me], inPerson: true),
+            note(1, 20, 26, [me, archie], inPerson: true),
+        ]
+        XCTAssertEqual(ids(talk), [[3], [2], [1]])
+        // Nor with a call straight before or after.
+        let mixed = [
+            note(3, 31, 51, [me, archie]), note(2, 26, 31, [archie, me], inPerson: true),
+            note(1, 20, 26, [me, archie]),
+        ]
+        XCTAssertEqual(ids(mixed), [[3], [2], [1]])
+    }
+
+    func testACallWithNobodyElseGoesWithItsNeighbour() {
         let (me, archie) = (person(1, isMe: true), person(2))
         let threads = [note(2, 26, 31, [me]), note(1, 20, 26, [me, archie])]
         XCTAssertEqual(ids(threads), [[2, 1]])
@@ -70,7 +93,7 @@ final class SessionTests: XCTestCase {
         let before = note(2, -1440, -1430, [me, archie]).conversations
         let again = note(2, 26, 31, [me, sam])
         let returned = Library.Thread(
-            id: 2, parts: [], conversations: before + again.conversations,
+            id: 2, parts: again.parts, conversations: before + again.conversations,
             talk: [me, archie, sam].map { Library.Talk(speaker: $0, seconds: 60) })
         let threads = [returned, note(1, 20, 26, [me, archie])]
         XCTAssertEqual(ids(threads), [[2], [1]])
@@ -82,7 +105,7 @@ final class SessionTests: XCTestCase {
 
     func testUnsortedSpeechStandsAlone() {
         let (me, archie) = (person(1, isMe: true), person(2))
-        let threads = [note(Library.unsortedId, 26, 31, [me, archie]), note(1, 20, 26, [me, archie])]
+        let threads = [note(Library.unsortedId, 26, 31, [me, archie], inPerson: true), note(1, 20, 26, [me, archie])]
         XCTAssertEqual(ids(threads), [[Library.unsortedId], [1]])
     }
 }
