@@ -196,6 +196,74 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertNil(try AgentTools.int(nil, key: "line"))
     }
 
+    // MARK: Spaces and folders
+
+    private let spaces = [
+        ServerSpace(
+            id: "proletic", name: "Proletic", role: "owner", noteCount: 2,
+            folders: [
+                ServerFolder(id: "meetings", name: "Team meetings", parentId: nil, restricted: nil, noteCount: 4),
+                ServerFolder(id: "weekly", name: "Weekly", parentId: "meetings", restricted: true, noteCount: 1),
+                ServerFolder(id: "hiring", name: "Hiring", parentId: nil, restricted: nil, noteCount: 0),
+            ]),
+        ServerSpace(
+            id: "home", name: "Home", role: "member", noteCount: 0,
+            folders: [ServerFolder(id: "home-weekly", name: "Weekly", parentId: nil, restricted: nil, noteCount: 1)]),
+    ]
+
+    private func destination(space: String? = nil, folder: String? = nil, newFolder: String? = nil) throws
+        -> AgentTools.Destination
+    {
+        try AgentTools.destination(space: space, folder: folder, newFolder: newFolder, in: spaces)
+    }
+
+    func testFoldersAreFoundByPathUniqueNameOrID() throws {
+        let meetings = AgentTools.Destination.folder(spaceId: "proletic", folderId: "meetings")
+        XCTAssertEqual(try destination(folder: "Proletic / Team meetings"), meetings)
+        XCTAssertEqual(try destination(folder: "team meetings"), meetings)
+        XCTAssertEqual(try destination(space: "proletic", folder: "Team meetings"), meetings)
+        XCTAssertEqual(try destination(folder: "meetings"), meetings)
+        XCTAssertEqual(try destination(folder: "Team meetings/Weekly"), .folder(spaceId: "proletic", folderId: "weekly"))
+        // Two spaces have a Weekly: the space or the path tells them apart.
+        XCTAssertThrowsError(try destination(folder: "Weekly"))
+        XCTAssertEqual(try destination(space: "Home", folder: "Weekly"), .folder(spaceId: "home", folderId: "home-weekly"))
+        XCTAssertThrowsError(try destination(space: "Home", folder: "Team meetings"))
+        XCTAssertThrowsError(try destination(folder: "Design"))
+    }
+
+    func testASpaceAloneIsItsTopAndMyNotesIsOnlyTheOwner() throws {
+        XCTAssertEqual(try destination(space: "Proletic"), .folder(spaceId: "proletic", folderId: nil))
+        XCTAssertEqual(try destination(space: "home"), .folder(spaceId: "home", folderId: nil))
+        XCTAssertEqual(try destination(space: "My notes"), .myNotes)
+        XCTAssertThrowsError(try destination(space: "My notes", folder: "Hiring"))
+        XCTAssertThrowsError(try destination(space: "Acme"))
+        XCTAssertThrowsError(try destination())
+    }
+
+    func testANewFolderIsMadeOnlyWhenThereIsntOneWithThatName() throws {
+        XCTAssertEqual(
+            try destination(space: "Proletic", newFolder: "Investors"),
+            .newFolder(spaceId: "proletic", parentId: nil, name: "Investors"))
+        XCTAssertEqual(
+            try destination(folder: "Team meetings", newFolder: "Standups"),
+            .newFolder(spaceId: "proletic", parentId: "meetings", name: "Standups"))
+        XCTAssertEqual(try destination(space: "Proletic", newFolder: "hiring"), .folder(spaceId: "proletic", folderId: "hiring"))
+        // With several spaces, a new folder needs to be told which.
+        XCTAssertThrowsError(try destination(newFolder: "Investors"))
+        XCTAssertEqual(
+            try AgentTools.destination(space: nil, folder: nil, newFolder: "Investors", in: [spaces[1]]),
+            .newFolder(spaceId: "home", parentId: nil, name: "Investors"))
+        XCTAssertThrowsError(try AgentTools.destination(space: nil, folder: nil, newFolder: "Investors", in: []))
+    }
+
+    func testSpacesAreListedWithTheirFolderTrees() {
+        let text = AgentTools.describe(spaces)
+        XCTAssertTrue(text.contains("## Proletic · id proletic · you own it · 2 notes at the top"), text)
+        XCTAssertTrue(text.contains("\n- Team meetings · id meetings · 4 notes\n  - Weekly · id weekly · 1 note · only some members see it"), text)
+        XCTAssertTrue(text.contains("## Home · id home · you're a member"), text)
+        XCTAssertTrue(AgentTools.describe([]).contains("No spaces yet"))
+    }
+
     // MARK: The command's arguments
 
     func testCommandArgumentsReadAsKeyValuesOrJSON() throws {

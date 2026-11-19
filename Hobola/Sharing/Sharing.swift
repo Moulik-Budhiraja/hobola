@@ -427,7 +427,7 @@ final class Sharing {
 
     /// The newest move asked for each note, and the move of it being sent.
     @ObservationIgnored private var latestMove: [Int: Int] = [:]
-    @ObservationIgnored private var moving: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var moving: [Int: Task<String?, Never>] = [:]
     /// Where each note being moved was last confirmed by the server: what a
     /// failed move puts back. A skipped move never reached the server, so the
     /// place it showed can't be put back.
@@ -440,8 +440,11 @@ final class Sharing {
     /// were asked for. A move that a newer one replaced before it was sent
     /// is skipped, and one that fails after a newer one was asked for leaves
     /// the newer one showing, so an older move never undoes a newer one.
-    func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async {
-        guard let server, let model else { return }
+    ///
+    /// Returns why the move didn't happen, or nil once the server has it.
+    @discardableResult
+    func move(_ thread: Library.Thread, to spaceId: String?, folderId: String?) async -> String? {
+        guard let server, let model else { return "Hobola isn't signed in to the notes server on this Mac." }
         let number = (latestMove[thread.id] ?? 0) + 1
         latestMove[thread.id] = number
         let previous = published[thread.id]
@@ -455,11 +458,12 @@ final class Sharing {
             copies[entry.id] = previousCopy?.moved(to: spaceId, folderId: entry.folderId, in: spaceId.flatMap(space))
         }
         let before = moving[thread.id]
-        let task = Task { [weak self] in
-            await before?.value
-            guard let self else { return }
+        let replaced = "Another move of this note, asked for after this one, went instead."
+        let task = Task { [weak self] () -> String? in
+            _ = await before?.value
+            guard let self else { return "Hobola stopped before the note moved." }
             @MainActor func isLatest() -> Bool { self.latestMove[thread.id] == number }
-            guard isLatest() else { return }
+            guard isLatest() else { return replaced }
             do {
                 guard let built = await self.payload(for: thread.id, spaceId: spaceId, folderId: folderId, model: model)
                 else {
@@ -468,41 +472,52 @@ final class Sharing {
                     throw NotesServer.Failure.server(status: 0, message: "The note changed while it was moving. Try again.")
                 }
                 // Replaced by a newer move while it was built, which goes next.
-                guard isLatest() else { return }
+                guard isLatest() else { return replaced }
                 let sent = try await self.send(built.payload, threadId: thread.id, server: server)
                 self.confirmed[thread.id] = (sent, self.copies[sent.id]?.moved(to: sent.spaceId, folderId: sent.folderId, in: sent.spaceId.flatMap(self.space)))
                 self.lastError = nil
                 await self.refreshCopies()
+                return nil
             } catch is CancellationError {
                 // The note was forgotten while it moved, and is already taken down.
+                return "The note was deleted while it moved."
             } catch {
-                guard isLatest() else { return }
+                guard isLatest() else { return replaced }
                 let back = self.confirmed[thread.id] ?? (previous, previousCopy)
                 self.published[thread.id] = back.entry
                 if let entry = back.entry { self.copies[entry.id] = back.copy }
                 self.lastError = error.localizedDescription
+                return error.localizedDescription
             }
         }
         moving[thread.id] = task
-        await task.value
+        let failure = await task.value
         if moving[thread.id] == task {
             moving[thread.id] = nil
             confirmed[thread.id] = nil
         }
+        return failure
     }
 
-    /// Makes a folder at the top of a space and moves the note into it.
-    func moveToNewFolder(_ thread: Library.Thread, spaceId: String, name: String) async {
-        guard let server else { return }
+    /// Makes a folder in a space, at the top or inside another folder, and
+    /// moves the note into it. Returns why it didn't, as `move` does.
+    @discardableResult
+    func moveToNewFolder(
+        _ thread: Library.Thread, spaceId: String, parentId: String? = nil, name: String
+    ) async -> String? {
+        guard let server else { return "Hobola isn't signed in to the notes server on this Mac." }
         struct Body: Encodable { let spaceId: String; let parentId: String?; let name: String }
         struct Created: Decodable { let id: String }
         do {
             let folder: Created = try await server.send(
-                "POST", "/api/mac/folders", body: Body(spaceId: spaceId, parentId: nil, name: name))
-            await move(thread, to: spaceId, folderId: folder.id)
-            me = try await WorkspaceCopy.fetchMe(server)
+                "POST", "/api/mac/folders", body: Body(spaceId: spaceId, parentId: parentId, name: name))
+            let failure = await move(thread, to: spaceId, folderId: folder.id)
+            // The new folder shows in the menus. Failing that, the next sync brings it.
+            if let fresh = try? await WorkspaceCopy.fetchMe(server) { me = fresh }
+            return failure
         } catch {
             lastError = error.localizedDescription
+            return error.localizedDescription
         }
     }
 

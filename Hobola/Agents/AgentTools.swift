@@ -276,6 +276,38 @@ enum AgentTools {
             required: ["note", "title"],
             run: renameNote),
         Tool(
+            name: "list_spaces",
+            title: "List spaces and folders",
+            description:
+                "The notes server's spaces this Mac's owner is in, each with its folders as a tree, their IDs and how many notes they hold. move_note files notes in them.",
+            readOnly: true,
+            run: listSpaces),
+        Tool(
+            name: "move_note",
+            title: "Move a note to a folder",
+            description:
+                "Files a note from this Mac in a space, or a folder in it, which shares it with everyone who can see there. \"My notes\" takes it out of every space so only the owner sees it. The same as Move in the app.",
+            properties: [
+                "note": note,
+                "space": [
+                    "type": "string",
+                    "description":
+                        "The space's name or ID from list_spaces, or \"My notes\" for only the owner. Can be left out when `folder` names a single folder.",
+                ],
+                "folder": [
+                    "type": "string",
+                    "description":
+                        "A folder by path (\"Proletic / Team meetings\" or \"Team meetings\"), by name when only one folder has it, or by ID. Leave out for the top of the space.",
+                ],
+                "new_folder": [
+                    "type": "string",
+                    "description":
+                        "Makes a folder with this name and files the note in it: inside `folder` if given, else at the top of the space. A folder already there with that name is used instead.",
+                ],
+            ],
+            required: ["note"],
+            run: moveNote),
+        Tool(
             name: "delete_note",
             title: "Delete a note",
             description:
@@ -543,6 +575,160 @@ enum AgentTools {
         guard await model.deleteNoteNow(thread.id) else { throw Failure("Couldn't delete \(id(thread)).") }
         call.outcome.logged = "Deleted \(id(thread))."
         return "Deleted \(id(thread)) \"\(thread.title)\" and everything it was written from."
+    }
+
+    // MARK: - Spaces and folders
+
+    /// The spaces as the server has them now, so a folder just made on the web counts.
+    private static func spaces(_ call: Call) async throws -> [ServerSpace] {
+        let sharing = call.model.sharing
+        guard sharing.isSignedIn, sharing.server != nil else {
+            throw Failure(
+                "Hobola isn't signed in to the notes server on this Mac, so its notes are only in My notes. The owner signs in from Hobola's settings.")
+        }
+        await sharing.reloadSpaces()
+        guard let me = sharing.me else { throw Failure("Couldn't reach the notes server for its spaces. Try again in a moment.") }
+        return me.spaces
+    }
+
+    private static func listSpaces(_ call: Call) async throws -> String {
+        describe(try await spaces(call))
+    }
+
+    nonisolated static func describe(_ spaces: [ServerSpace]) -> String {
+        func count(_ number: Int?, _ suffix: String = "") -> String {
+            guard let number else { return "" }
+            return " · \(number) note\(number == 1 ? "" : "s")\(suffix)"
+        }
+        var out = ["My notes · only you see them, except through share links"]
+        guard !spaces.isEmpty else { return out[0] + "\n\nNo spaces yet. Notes stay in My notes until a space is made on the web." }
+        for space in spaces {
+            out.append("")
+            out.append(
+                "## \(space.name) · id \(space.id) · \(space.role == "owner" ? "you own it" : "you're a member")\(count(space.noteCount, " at the top"))")
+            guard !space.folders.isEmpty else {
+                out.append("No folders")
+                continue
+            }
+            func walk(_ parentId: String?, depth: Int) {
+                for folder in space.children(of: parentId) {
+                    let restricted = folder.restricted == true ? " · only some members see it" : ""
+                    out.append(
+                        "\(String(repeating: "  ", count: depth))- \(folder.name) · id \(folder.id)\(count(folder.noteCount))\(restricted)")
+                    if depth < 32 { walk(folder.id, depth: depth + 1) }
+                }
+            }
+            walk(nil, depth: 0)
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private static func moveNote(_ call: Call) async throws -> String {
+        let model = call.model
+        let thread = try thread(call.string("note"), model, await model.currentLibrary())
+        guard !thread.isUnsorted else { throw Failure("Speech not sorted yet isn't a note to file. Try again once it's sorted.") }
+        let spaces = try await spaces(call)
+        let place = try destination(
+            space: call.optionalString("space"), folder: call.optionalString("folder"),
+            newFolder: call.optionalString("new_folder"), in: spaces)
+        let sharing = model.sharing
+        let entry = sharing.published[thread.id]
+        let name = "\(id(thread)) \"\(thread.title)\""
+        func failed(_ failure: String?) throws {
+            if let failure { throw Failure("Couldn't move \(name): \(failure)") }
+        }
+        switch place {
+        case .myNotes:
+            guard entry?.spaceId != nil else { return call.unchanged("\(name) is already in My notes.") }
+            try failed(await sharing.move(thread, to: nil, folderId: nil))
+            return "Moved \(name) to My notes. Only the owner sees it now, except through share links."
+        case let .folder(spaceId, folderId):
+            let path = spaces.first { $0.id == spaceId }?.path(to: folderId) ?? spaceId
+            guard entry?.spaceId != spaceId || entry?.folderId != folderId else {
+                return call.unchanged("\(name) is already in \(path).")
+            }
+            try failed(await sharing.move(thread, to: spaceId, folderId: folderId))
+            return "Moved \(name) to \(path). Everyone who can see there can read it."
+        case let .newFolder(spaceId, parentId, folder):
+            let path = (spaces.first { $0.id == spaceId }?.path(to: parentId) ?? spaceId) + " / " + folder
+            try failed(await sharing.moveToNewFolder(thread, spaceId: spaceId, parentId: parentId, name: folder))
+            return "Made the folder \(path) and moved \(name) into it. Everyone who can see there can read it."
+        }
+    }
+
+    enum Destination: Equatable {
+        case myNotes
+        /// A space, at the top with a nil folder.
+        case folder(spaceId: String, folderId: String?)
+        case newFolder(spaceId: String, parentId: String?, name: String)
+    }
+
+    /// Where move_note's arguments point: a space by name or ID, a folder by
+    /// ID, path or unique name, and a folder to make if it isn't there yet.
+    nonisolated static func destination(
+        space: String?, folder: String?, newFolder: String?, in spaces: [ServerSpace]
+    ) throws -> Destination {
+        func given(_ text: String?) -> String? {
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text
+        }
+        let (space, folder, newFolder) = (given(space), given(folder), given(newFolder))
+        if let space, ["my notes", "mynotes", "mine", "private"].contains(space.lowercased()) {
+            guard folder == nil, newFolder == nil else { throw Failure("My notes has no folders. Choose a space for the folder.") }
+            return .myNotes
+        }
+        let chosen = try space.map { try findSpace($0, in: spaces) }
+        let parent = try folder.map { try findFolder($0, within: chosen, in: spaces) }
+        if let newFolder {
+            guard let home = parent?.space ?? chosen ?? (spaces.count == 1 ? spaces.first : nil) else {
+                throw Failure(spaces.isEmpty ? noSpaces : "Which space should the new folder go in? Pass `space` too.")
+            }
+            let parentId = parent?.folder.id
+            if let existing = home.children(of: parentId).first(where: { $0.name.lowercased() == newFolder.lowercased() }) {
+                return .folder(spaceId: home.id, folderId: existing.id)
+            }
+            return .newFolder(spaceId: home.id, parentId: parentId, name: newFolder)
+        }
+        if let parent { return .folder(spaceId: parent.space.id, folderId: parent.folder.id) }
+        guard let chosen else {
+            throw Failure("Pass `space`, `folder` or both, as list_spaces shows them, or space \"My notes\" for only the owner.")
+        }
+        return .folder(spaceId: chosen.id, folderId: nil)
+    }
+
+    private nonisolated static let noSpaces = "The owner isn't in any spaces yet, so notes can only be in My notes."
+
+    private nonisolated static func findSpace(_ text: String, in spaces: [ServerSpace]) throws -> ServerSpace {
+        if let space = spaces.first(where: { $0.id == text }) { return space }
+        let named = spaces.filter { $0.name.lowercased() == text.lowercased() }
+        if named.count == 1 { return named[0] }
+        if named.count > 1 {
+            throw Failure("Several spaces are called \(text). Use the ID: \(named.map(\.id).joined(separator: ", ")).")
+        }
+        guard !spaces.isEmpty else { throw Failure(noSpaces) }
+        throw Failure("No space \(text). The owner's spaces: \(spaces.map(\.name).joined(separator: ", ")).")
+    }
+
+    private nonisolated static func findFolder(
+        _ text: String, within space: ServerSpace?, in spaces: [ServerSpace]
+    ) throws -> (space: ServerSpace, folder: ServerFolder) {
+        let all = (space.map { [$0] } ?? spaces).flatMap { space in space.folders.map { (space: space, folder: $0) } }
+        if let match = all.first(where: { $0.folder.id == text }) { return match }
+        let wanted = text.split(separator: "/")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
+            .joined(separator: " / ")
+        let matches = all.filter {
+            let path = $0.space.path(to: $0.folder.id).lowercased()
+            return path == wanted || path.hasSuffix(" / " + wanted)
+        }
+        if matches.count == 1 { return matches[0] }
+        if matches.count > 1 {
+            let listed = matches.map { "\($0.space.path(to: $0.folder.id)) (id \($0.folder.id))" }
+            throw Failure("Several folders match \(text): \(listed.joined(separator: "; ")). Use the path or ID.")
+        }
+        throw Failure(
+            "No folder \(text)\(space.map { " in \($0.name)" } ?? ""). list_spaces shows the folders, and new_folder makes one.")
     }
 
     private static func moveConversation(_ call: Call) async throws -> String {
