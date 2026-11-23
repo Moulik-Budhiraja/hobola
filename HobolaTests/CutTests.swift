@@ -96,4 +96,19 @@ final class CutTests: XCTestCase {
         XCTAssertEqual(cut.thread(1)?.lines.map(\.segmentId), [sorted.id, before.id])
         XCTAssertEqual(try XCTUnwrap(cut.thread(Library.unsortedId)).lines.map(\.segmentId), [after.id])
     }
+
+    func testARunStopsAtACutMadeBeforeItsOwn() {
+        let run = RunState(
+            lines: [], topics: [], openTopicId: nil, editableTopicIds: [], nextTopicId: 1, openTopicHasEarlierLines: false,
+            initialOpenTopicId: nil, initialOpenTopicHasEarlierLines: false, createdAt: start, cut: at(10))
+        var stored = TopicStore.Stored()
+        stored.cuts = [at(10)]
+        XCTAssertNil(stored.cutBefore(run))
+        // Cut earlier while the run for 10 minutes was going.
+        stored.cuts = [at(5), at(10)]
+        XCTAssertEqual(stored.cutBefore(run), at(5))
+        var usual = run
+        usual.cut = nil
+        XCTAssertEqual(stored.cutBefore(usual), at(5))
+    }
 }

@@ -50,8 +50,7 @@ actor TopicStore {
         // numbers the run was also giving out.
         let run = run.renumbered(storeNext: data.nextTopicId)
         let known = Set(data.topics.map(\.id))
-        // A cut made while the run was going: lines after it wait for later runs.
-        let cut = run.cut == nil ? data.cuts?.min() : nil
+        let cut = data.cutBefore(run)
         for line in run.lines where line.region != .lookahead {
             // A line the owner filed by hand stays where they put it.
             if data.assignments[line.segmentId.uuidString]?.isManual == true { continue }

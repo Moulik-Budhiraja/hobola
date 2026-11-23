@@ -35,6 +35,14 @@ extension TopicStore.Stored {
         return true
     }
 
+    /// A cut made while `run` was going, before where the run stops, which
+    /// it must not file lines past: lines after it wait for later runs.
+    func cutBefore(_ run: RunState) -> Date? {
+        guard let earliest = cuts?.min() else { return nil }
+        if let stop = run.cut, earliest >= stop { return nil }
+        return earliest
+    }
+
     /// Reaches each cut with nothing before it left to sort: every cut
     /// before `firstUnsorted`, or every cut when nothing is unsorted. The
     /// topic open at the cut is closed there, unless it started at or after
