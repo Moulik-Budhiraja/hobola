@@ -951,16 +951,20 @@ export async function linkFor(
     if (theirs.join(" ") === ids.join(" ")) return candidate.id;
   }
   const id = newToken();
-  await db
-    .insert(shareLinks)
-    .values({ id, noteId: ids[0]!, access, transcript, createdById: userId });
-  if (ids.length > 1) {
-    await db
-      .insert(shareLinkNotes)
-      .values(
-        ids.map((noteId, position) => ({ linkId: id, noteId, position })),
-      );
-  }
+  // Together, so no one asks for a link to the first note alone and is given
+  // this one before its other notes are on it.
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(shareLinks)
+      .values({ id, noteId: ids[0]!, access, transcript, createdById: userId });
+    if (ids.length > 1) {
+      await tx
+        .insert(shareLinkNotes)
+        .values(
+          ids.map((noteId, position) => ({ linkId: id, noteId, position })),
+        );
+    }
+  });
   return id;
 }
 

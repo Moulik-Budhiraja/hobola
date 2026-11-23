@@ -1,3 +1,4 @@
+import type { TranscriptConversation } from "~/server/db/schema";
 import type { NoteDetail } from "~/server/library";
 
 import { duration } from "./format";
@@ -5,6 +6,45 @@ import { NoteBody } from "./NoteBody";
 import { PeopleRow } from "./PeopleRow";
 import { Transcript } from "./Transcript";
 import { When } from "./When";
+
+/** Silence longer than this splits a conversation, as on the Mac. */
+const conversationGap = 15 * 60 * 1000;
+
+/**
+ * Every note's lines in one transcript, in time order. A note's
+ * conversation can run either side of a line moved out to another note, so
+ * the lines are merged and split into conversations again.
+ */
+function callTranscript(notes: NoteDetail[]): TranscriptConversation[] {
+  const lines = notes
+    .flatMap((n) =>
+      n.transcript.flatMap((c) =>
+        c.lines.map((line) => ({ line, end: c.end })),
+      ),
+    )
+    .sort((a, b) => a.line.start.localeCompare(b.line.start));
+  const out: TranscriptConversation[] = [];
+  let previous: string | null = null;
+  for (const { line, end } of lines) {
+    const current = out[out.length - 1];
+    if (
+      current &&
+      previous &&
+      Date.parse(line.start) - Date.parse(previous) <= conversationGap
+    ) {
+      current.lines.push(line);
+      if (end > current.end) current.end = end;
+    } else {
+      out.push({ start: line.start, end, lines: [line] });
+    }
+    previous = line.start;
+  }
+  // A conversation's end never runs into the next one.
+  for (let i = 0; i + 1 < out.length; i++) {
+    if (out[i]!.end > out[i + 1]!.start) out[i]!.end = out[i + 1]!.start;
+  }
+  return out;
+}
 
 /**
  * A whole call that made several notes, such as one that dropped and was
@@ -30,9 +70,7 @@ export function CallView({
       first.startedAt.getTime()) /
       1000,
   );
-  const conversations = notes
-    .flatMap((n) => n.transcript)
-    .sort((a, b) => a.start.localeCompare(b.start));
+  const conversations = callTranscript(notes);
   return (
     <div className="flex min-h-full flex-col lg:h-full lg:flex-row print:block print:h-auto">
       <main className="min-w-0 flex-1 lg:overflow-y-auto print:overflow-visible">

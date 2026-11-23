@@ -111,4 +111,18 @@ final class CutTests: XCTestCase {
         usual.cut = nil
         XCTAssertEqual(stored.cutBefore(usual), at(5))
     }
+
+    func testALineFiledByHandPastTheCutDoesntHideIt() {
+        let sorted = line(at: 0)
+        let manual = line(at: 15)
+        let after = line(at: 16)
+        // Filed in the open note by hand, past the cut at 10 minutes.
+        let open = topic(1, from: 0, to: 15, closed: false)
+        let library = Library(
+            segments: [sorted, manual, after], topics: [open], notes: [:],
+            assignments: [sorted.id: TopicAssignment(kind: .topic, topic: 1), manual.id: TopicAssignment(kind: .topic, topic: 1)],
+            cuts: [at(10)], isListening: false, now: at(17), speaker: { _ in nil })
+        XCTAssertEqual(library.thread(1)?.lines.map(\.segmentId), [sorted.id, manual.id])
+        XCTAssertEqual(library.thread(Library.unsortedId)?.lines.map(\.segmentId), [after.id])
+    }
 }

@@ -214,7 +214,8 @@ struct Library {
         // from the open topic it most likely belongs there, so it shows there.
         // Speech after a cut the segmenter hasn't reached yet is for later notes.
         if let open = topics.last(where: { !$0.isClosed }), let thread = threadIdByTopic[open.id] {
-            let cut = cuts.filter { $0 > open.lastLineAt }.min() ?? .distantFuture
+            // From the note's start: a line filed there by hand can be past the cut.
+            let cut = cuts.filter { $0 > open.firstLineAt }.min() ?? .distantFuture
             let attaches = { (segment: TranscriptSegment) in segment.start > open.lastLineAt && segment.start < cut }
             let after = unassigned.filter(attaches)
             if let first = after.first, first.start.timeIntervalSince(open.lastLineAt) < Self.attachGap {
