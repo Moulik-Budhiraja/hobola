@@ -3,10 +3,17 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { userAgent } from "next/server";
 
+import { CallView } from "~/app/_components/CallView";
 import { NoteView } from "~/app/_components/NoteView";
 import { ToastProvider } from "~/app/_components/Toast";
 import { auth } from "~/server/auth";
-import { canRead, linkPreview, openLink } from "~/server/library";
+import {
+  callTitle,
+  canRead,
+  linkPreview,
+  mergePeople,
+  openLink,
+} from "~/server/library";
 
 export async function generateMetadata({
   params,
@@ -47,13 +54,27 @@ export default async function SharedNotePage({
     return (
       <main className="text-text-2 flex min-h-dvh items-center justify-center px-4">
         {result.state === "denied"
-          ? "This note is only for people in its space."
-          : "Sign in to read this note."}
+          ? "This is only for people in its space."
+          : "Sign in to read this."}
       </main>
     );
   }
   const note = result.note;
   const member = userId && (await canRead(userId, note.id));
+  if (result.notes.length > 1) {
+    return (
+      <ToastProvider>
+        <div className="lg:h-dvh print:h-auto">
+          <CallView
+            title={callTitle(result.notes)}
+            notes={result.notes}
+            people={mergePeople(result.notes)}
+            header={`Shared by ${note.ownerName}`}
+          />
+        </div>
+      </ToastProvider>
+    );
+  }
   return (
     <ToastProvider>
       <div className="lg:h-dvh print:h-auto">

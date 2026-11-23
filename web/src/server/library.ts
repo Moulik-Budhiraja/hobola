@@ -23,6 +23,7 @@ import {
   type LinkAccess,
   notePeople,
   notes,
+  shareLinkNotes,
   shareLinks,
   spaceInvites,
   spaceMembers,
@@ -779,7 +780,31 @@ export async function unpublish(ownerId: string, sourceKey: string) {
 export async function deleteNotes(noteIds: string[]) {
   if (noteIds.length === 0) return;
   await db.delete(notePeople).where(inArray(notePeople.noteId, noteIds));
-  await db.delete(shareLinks).where(inArray(shareLinks.noteId, noteIds));
+  await db
+    .delete(shareLinkNotes)
+    .where(inArray(shareLinkNotes.noteId, noteIds));
+  // A call's link keeps working with the notes it has left.
+  const links = await db
+    .select({ id: shareLinks.id })
+    .from(shareLinks)
+    .where(inArray(shareLinks.noteId, noteIds));
+  for (const link of links) {
+    const [next] = await db
+      .select({ noteId: shareLinkNotes.noteId })
+      .from(shareLinkNotes)
+      .where(eq(shareLinkNotes.linkId, link.id))
+      .orderBy(asc(shareLinkNotes.position))
+      .limit(1);
+    if (next) {
+      await db
+        .update(shareLinks)
+        .set({ noteId: next.noteId })
+        .where(eq(shareLinks.id, link.id));
+    } else {
+      await db.delete(shareLinkNotes).where(eq(shareLinkNotes.linkId, link.id));
+      await db.delete(shareLinks).where(eq(shareLinks.id, link.id));
+    }
+  }
   await db.delete(notes).where(inArray(notes.id, noteIds));
 }
 
@@ -887,34 +912,110 @@ export function newToken() {
   return randomBytes(18).toString("base64url");
 }
 
-/** The note's live link with this access, made if there isn't one. */
+/**
+ * The live link with this access to one note, or to a whole call's notes
+ * in the order given, made if there isn't one.
+ */
 export async function linkFor(
   userId: string,
-  noteId: string,
+  noteIds: string | string[],
   access: LinkAccess,
   transcript = true,
 ) {
-  const note = await requireShareableNote(userId, noteId);
-  if (access === "space" && !note.spaceId) {
-    fail("BAD_REQUEST", "This note isn't in a space");
+  const ids = [...new Set(typeof noteIds === "string" ? [noteIds] : noteIds)];
+  if (ids.length === 0) fail("BAD_REQUEST", "No notes to link to");
+  for (const noteId of ids) {
+    const note = await requireShareableNote(userId, noteId);
+    if (access === "space" && !note.spaceId) {
+      fail(
+        "BAD_REQUEST",
+        ids.length > 1
+          ? "Every note of the call has to be in a space"
+          : "This note isn't in a space",
+      );
+    }
   }
-  const [existing] = await db
+  const candidates = await db
     .select({ id: shareLinks.id })
     .from(shareLinks)
     .where(
       and(
-        eq(shareLinks.noteId, noteId),
+        eq(shareLinks.noteId, ids[0]!),
         eq(shareLinks.access, access),
         eq(shareLinks.transcript, transcript),
         isNull(shareLinks.revokedAt),
       ),
     );
-  if (existing) return existing.id;
+  for (const candidate of candidates) {
+    const theirs = await linkNoteIds(candidate.id, ids[0]!);
+    if (theirs.join(" ") === ids.join(" ")) return candidate.id;
+  }
   const id = newToken();
   await db
     .insert(shareLinks)
-    .values({ id, noteId, access, transcript, createdById: userId });
+    .values({ id, noteId: ids[0]!, access, transcript, createdById: userId });
+  if (ids.length > 1) {
+    await db
+      .insert(shareLinkNotes)
+      .values(
+        ids.map((noteId, position) => ({ linkId: id, noteId, position })),
+      );
+  }
   return id;
+}
+
+/** The notes a link shows, in order: its call's notes, or its one note. */
+async function linkNoteIds(linkId: string, noteId: string) {
+  const rows = await db
+    .select({ noteId: shareLinkNotes.noteId })
+    .from(shareLinkNotes)
+    .where(eq(shareLinkNotes.linkId, linkId))
+    .orderBy(asc(shareLinkNotes.position));
+  return rows.length > 0 ? rows.map((r) => r.noteId) : [noteId];
+}
+
+/** Links to a note: its own, and those of calls it's part of. */
+export async function linksOf(noteId: string) {
+  const calls = await db
+    .select({ linkId: shareLinkNotes.linkId })
+    .from(shareLinkNotes)
+    .where(eq(shareLinkNotes.noteId, noteId));
+  const ids = calls.map((c) => c.linkId);
+  const links = await db
+    .select({
+      id: shareLinks.id,
+      access: shareLinks.access,
+      transcript: shareLinks.transcript,
+      createdAt: shareLinks.createdAt,
+      revokedAt: shareLinks.revokedAt,
+    })
+    .from(shareLinks)
+    .where(
+      ids.length > 0
+        ? or(eq(shareLinks.noteId, noteId), inArray(shareLinks.id, ids))
+        : eq(shareLinks.noteId, noteId),
+    )
+    .orderBy(desc(shareLinks.createdAt));
+  const counts = new Map<string, number>();
+  if (ids.length > 0) {
+    const rows = await db
+      .select({ linkId: shareLinkNotes.linkId, notes: count() })
+      .from(shareLinkNotes)
+      .where(inArray(shareLinkNotes.linkId, ids))
+      .groupBy(shareLinkNotes.linkId);
+    for (const row of rows) counts.set(row.linkId, row.notes);
+  }
+  return links.map((link) => ({ ...link, notes: counts.get(link.id) ?? 1 }));
+}
+
+/** Whether a link shows this note. */
+export async function linkShows(linkId: string, noteId: string) {
+  const [link] = await db
+    .select({ noteId: shareLinks.noteId })
+    .from(shareLinks)
+    .where(eq(shareLinks.id, linkId));
+  if (!link) return false;
+  return (await linkNoteIds(linkId, link.noteId)).includes(noteId);
 }
 
 /**
@@ -929,14 +1030,25 @@ export async function openLink(token: string, userId: string | null) {
   if (!link) return { state: "missing" as const };
   if (link.access !== "public" && !userId)
     return { state: "needsSignIn" as const };
-  if (link.access === "space" && !(await canRead(userId, link.noteId))) {
-    return { state: "denied" as const };
+  // A link for people in the space shows the notes the viewer can read.
+  const ids = [];
+  for (const noteId of await linkNoteIds(link.id, link.noteId)) {
+    if (link.access !== "space" || (await canRead(userId, noteId))) {
+      ids.push(noteId);
+    }
   }
-  const note = await noteDetail(link.noteId);
-  if (!note) return { state: "missing" as const };
+  if (ids.length === 0) return { state: "denied" as const };
+  const found = [];
+  for (const noteId of ids) {
+    const note = await noteDetail(noteId);
+    if (note) found.push(link.transcript ? note : { ...note, transcript: [] });
+  }
+  if (found.length === 0) return { state: "missing" as const };
   return {
     state: "open" as const,
-    note: link.transcript ? note : { ...note, transcript: [] },
+    note: found[0]!,
+    /** More than one for a call's link. */
+    notes: found,
     access: link.access,
   };
 }
@@ -951,15 +1063,59 @@ export async function linkPreview(token: string) {
     .from(shareLinks)
     .where(and(eq(shareLinks.id, token), isNull(shareLinks.revokedAt)));
   if (!link) return null;
-  const note = await noteDetail(link.noteId);
+  const found = [];
+  for (const noteId of await linkNoteIds(token, link.noteId)) {
+    const note = await noteDetail(noteId);
+    if (note) found.push(note);
+  }
+  const note = found[0];
   if (!note) return null;
+  if (found.length === 1) {
+    return {
+      access: link.access,
+      title: note.title,
+      body: link.access === "public" ? note.body : null,
+      startedAt: note.startedAt,
+      durationSeconds: note.durationSeconds,
+      ownerName: note.ownerName,
+      people: note.people,
+      notes: 1,
+    };
+  }
+  const last = found[found.length - 1]!;
+  const end = last.startedAt.getTime() + last.durationSeconds * 1000;
   return {
     access: link.access,
-    title: note.title,
-    body: link.access === "public" ? note.body : null,
+    title: callTitle(found),
+    body:
+      link.access === "public"
+        ? found.map((n) => `## ${n.title}\n\n${n.body}`).join("\n\n")
+        : null,
     startedAt: note.startedAt,
-    durationSeconds: note.durationSeconds,
+    durationSeconds: Math.round((end - note.startedAt.getTime()) / 1000),
     ownerName: note.ownerName,
-    people: note.people,
+    people: mergePeople(found),
+    notes: found.length,
   };
+}
+
+/** A call's notes' people, each once. Handles are the same across one Mac's notes. */
+export function mergePeople(found: NoteDetail[]) {
+  const people = new Map<string, NoteDetail["people"][number]>();
+  for (const note of found) {
+    for (const person of note.people) {
+      if (!people.has(person.handle)) people.set(person.handle, person);
+    }
+  }
+  return [...people.values()];
+}
+
+/** "Call with Jeffrey and Sam", from who was on it besides the owner. */
+export function callTitle(found: NoteDetail[]) {
+  const names = mergePeople(found)
+    .filter((p) => !p.isOwner)
+    .map((p) => firstName(p.name));
+  if (names.length === 0) return "Call";
+  if (names.length === 1) return `Call with ${names[0]}`;
+  return `Call with ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
