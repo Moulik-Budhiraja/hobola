@@ -8,6 +8,10 @@ import Foundation
 /// folder of its own and changes topics only through `./topics`. The app checks
 /// the result before saving it. When there is a backlog, runs repeat until it
 /// is cleared.
+///
+/// A cut the owner makes by hand runs it at once instead: every line said in
+/// person before the cut is sorted, nothing after it is read, and the topic
+/// open at the cut ends there.
 actor Segmenter {
     static let decideWindow: TimeInterval = 30 * 60
     static let lookaheadWindow: TimeInterval = 30 * 60
@@ -38,14 +42,34 @@ actor Segmenter {
     let topics = TopicStore()
     private let codex = CodexRunner()
     private var isRunning = false
+    /// Asked for while a batch was going, which goes round again for it.
+    private var isAskedAgain = false
     private var lastFailure: Date?
 
-    /// Runs until nothing more is due, a run fails, or `limit` runs have happened.
+    /// Runs a cut's batch now even if the last run failed a moment ago.
+    func retryNow() {
+        lastFailure = nil
+    }
+
+    /// Runs until nothing more is due, a run fails, or `limit` runs have
+    /// happened. Asked while a batch is going, the batch goes round again
+    /// once it's done, so a cut made meanwhile isn't left for the next check.
     func runUntilCaughtUp(now: @Sendable () -> Date = Date.init, limit: Int = 50) async -> [Outcome] {
-        guard !isRunning else { return [] }
+        guard !isRunning else {
+            isAskedAgain = true
+            return []
+        }
         isRunning = true
         defer { isRunning = false }
+        var outcomes: [Outcome] = []
+        repeat {
+            isAskedAgain = false
+            outcomes += await runBatch(now: now, limit: limit)
+        } while isAskedAgain
+        return outcomes
+    }
 
+    private func runBatch(now: @Sendable () -> Date, limit: Int) async -> [Outcome] {
         // Calls don't need the agent, so they get their topics even while
         // segmenting is waiting to retry.
         do {
@@ -74,7 +98,11 @@ actor Segmenter {
         do {
             try await topics.closeStaleTopic(now: now)
             let segments = try await loadSegments()
-            guard let run = try await makeRun(segments: segments, now: now) else { return .notDue }
+            let unassigned = try await unassignedLines(segments)
+            // Cuts with nothing before them left to sort end the note open at them.
+            try await topics.finishCuts(firstUnsorted: unassigned.first?.segment.start, now: now)
+            guard let run = await makeRun(segments: segments, unassigned: unassigned, cut: await topics.nextCut, now: now)
+            else { return .notDue }
 
             let folder = try prepareFolder(for: run)
             let result = await codex.run(prompt: prompt(for: run), in: folder, timeout: Self.runTimeout)
@@ -129,15 +157,19 @@ actor Segmenter {
             .map { Line(segment: $0, text: speakers.render($0)) }
     }
 
-    private func makeRun(segments: [Line], now: Date) async throws -> RunState? {
-        // Utterances transcribed after their time was already segmented go with
-        // the utterance before them.
+    /// The lines not sorted yet, in time order. Utterances transcribed after
+    /// their time was already segmented go with the utterance before them,
+    /// and so do ones from before a cut that has been reached.
+    private func unassignedLines(_ segments: [Line]) async throws -> [Line] {
+        let stored = await topics.data
+        let reachedCut = stored.lastCut.flatMap { (stored.cuts ?? []).contains($0) ? nil : $0 }
         var lastAssigned: Date?
         var previous: UUID?
         for line in segments {
+            let sortedThrough = [lastAssigned, reachedCut].compactMap { $0 }.max()
             if await topics.assignment(for: line.segment.id) != nil {
                 lastAssigned = line.segment.start
-            } else if let lastAssigned, line.segment.start < lastAssigned {
+            } else if let sortedThrough, line.segment.start < sortedThrough {
                 try await topics.assignLateArrival(line.segment.id, like: previous)
             }
             previous = line.segment.id
@@ -147,12 +179,24 @@ actor Segmenter {
         for line in segments where await topics.assignment(for: line.segment.id) == nil {
             unassigned.append(line)
         }
-        guard let first = unassigned.first,
-            now.timeIntervalSince(first.segment.start) >= Self.decideWindow + Self.lookaheadWindow
+        return unassigned
+    }
+
+    /// The next run, or nil when none is due. A run is due once an hour has
+    /// built up past the first unsorted line, or at once when that line is
+    /// before `cut`. Then neither region reaches past the cut.
+    private func makeRun(segments: [Line], unassigned: [Line], cut: Date?, now: Date) async -> RunState? {
+        guard let first = unassigned.first else { return nil }
+        let limit = cut.flatMap { first.segment.start < $0 ? $0 : nil }
+        guard limit != nil || now.timeIntervalSince(first.segment.start) >= Self.decideWindow + Self.lookaheadWindow
         else { return nil }
 
-        let decideEnd = first.segment.start.addingTimeInterval(Self.decideWindow)
-        let lookaheadEnd = decideEnd.addingTimeInterval(Self.lookaheadWindow)
+        var decideEnd = first.segment.start.addingTimeInterval(Self.decideWindow)
+        var lookaheadEnd = decideEnd.addingTimeInterval(Self.lookaheadWindow)
+        if let limit {
+            decideEnd = min(decideEnd, limit)
+            lookaheadEnd = min(lookaheadEnd, limit)
+        }
         let contextStart = first.segment.start.addingTimeInterval(-Self.contextWindow)
 
         let stored = await topics.data
@@ -189,7 +233,8 @@ actor Segmenter {
             openTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,
             initialOpenTopicId: open?.id,
             initialOpenTopicHasEarlierLines: open.map { $0.firstLineAt < firstShown } ?? false,
-            createdAt: now)
+            createdAt: now,
+            cut: limit)
     }
 
     private func prepareFolder(for run: RunState) throws -> URL {
@@ -263,7 +308,24 @@ actor Segmenter {
             - Decide: \(describe(.decide))
             - Look-ahead: \(describe(.lookahead))
 
+            \(cutNote(for: run))
             Start with `./topics status`.
+            """
+    }
+
+    /// What a run that stops at a cut needs to know.
+    private func cutNote(for run: RunState) -> String {
+        guard let cut = run.cut else { return "" }
+        let time = Self.clock.string(from: cut)
+        if run.range(.lookahead) == nil {
+            return """
+                The owner cut the conversation by hand at \(time), where the decide region ends. Nothing after the cut is part of this run. Whatever topic is open at the end of the decide region is closed at the cut once you're done, so split the region as if nothing followed it, and give the last topic a title and description that cover all of it.
+
+                """
+        }
+        return """
+            The owner cut the conversation by hand at \(time), where the look-ahead ends. Nothing after the cut is part of this run.
+
             """
     }
 

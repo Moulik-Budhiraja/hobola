@@ -99,7 +99,8 @@ struct NoteView: View {
     /// For a topic with no note yet.
     private func status(of part: Library.Part) -> String? {
         guard part.note == nil else { return nil }
-        return part.topic.isClosed ? "Note pending" : "In progress"
+        if part.topic.isClosed { return "Note pending" }
+        return model.pendingCuts.isEmpty ? "In progress" : "Sorting"
     }
 
     /// Notes that continue another open with a line like "Follows [[T12]]."
@@ -774,7 +775,9 @@ struct UtteranceView: View {
                         )
                         .padding(.horizontal, -4)
                         .contentShape(Rectangle())
-                        .contextMenu { LineMenu(model: model, line: line, edit: { editing = line.id }) }
+                        .contextMenu {
+                            LineMenu(model: model, line: line, edit: { editing = line.id })
+                        }
                         .id(TranscriptFind.anchor(line.id))
                 }
             }
@@ -828,6 +831,12 @@ struct LineMenu: View {
         Button("Copy Line") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(line.text, forType: .string)
+        }
+        if model.mayCut(after: line.segmentId) {
+            Divider()
+            Button("Cut After This Line") {
+                Task { if !(await model.cut(after: line.segmentId)) { NSSound.beep() } }
+            }
         }
     }
 }

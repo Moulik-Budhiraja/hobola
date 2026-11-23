@@ -147,7 +147,7 @@ struct Library {
 
     init(
         segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
-        assignments: [UUID: TopicAssignment],
+        assignments: [UUID: TopicAssignment], cuts: [Date] = [],
         isListening: Bool, now: Date, cache: Cache? = nil, speaker: (UUID?) -> SpeakerProfile?
     ) {
         var topicsById: [Int: Topic] = [:]
@@ -212,11 +212,14 @@ struct Library {
 
         // Speech the segmenter hasn't reached yet. When it follows straight on
         // from the open topic it most likely belongs there, so it shows there.
+        // Speech after a cut the segmenter hasn't reached yet is for later notes.
         if let open = topics.last(where: { !$0.isClosed }), let thread = threadIdByTopic[open.id] {
-            let after = unassigned.filter { $0.start > open.lastLineAt }
+            let cut = cuts.filter { $0 > open.lastLineAt }.min() ?? .distantFuture
+            let attaches = { (segment: TranscriptSegment) in segment.start > open.lastLineAt && segment.start < cut }
+            let after = unassigned.filter(attaches)
             if let first = after.first, first.start.timeIntervalSince(open.lastLineAt) < Self.attachGap {
                 membersByThread[thread, default: []] += after.map { ($0, false) }
-                unassigned.removeAll { $0.start > open.lastLineAt }
+                unassigned.removeAll(where: attaches)
             }
         }
         if !unassigned.isEmpty {

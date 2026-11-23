@@ -47,6 +47,7 @@ private struct PanelValues {
     let subtitle: String?
     let controls: Controls
     let canStopRecordingCall: Bool
+    let canCut: Bool
     let lines: [TranscriptLine]
     let partialText: String?
     let showsTranscript: Bool
@@ -61,6 +62,7 @@ private struct PanelValues {
         default: controls = .pause(isPaused: model.isUserPaused)
         }
         canStopRecordingCall = model.canStopRecordingCall
+        canCut = model.canCutNow
         self.showsTranscript = showsTranscript
         // Only read while the transcript shows, so a hidden transcript doesn't update the panel.
         lines = showsTranscript ? model.todayLines : []
@@ -221,6 +223,9 @@ private struct PanelContent: View {
                     } else {
                         PauseMenu(model: model)
                     }
+                }
+                if values.canCut {
+                    IconButton(symbol: "scissors", help: "Cut Here") { Task { await model.cut() } }
                 }
                 ForgetMenu(model: model)
                 MicrophoneMenu(model: model, debugName: "mic") { isOpen in
@@ -397,6 +402,10 @@ func lineMenu(line: TranscriptLine, model: AppModel, editSpeaker: @escaping () -
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(line.text, forType: .string)
         })
+    if model.mayCut(after: line.segmentId), let time = model.cutTime(after: line.segmentId), model.canCut(at: time) {
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Cut After This Line") { Task { await model.cut(at: time) } })
+    }
     return menu
 }
 

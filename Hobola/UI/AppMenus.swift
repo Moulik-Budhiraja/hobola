@@ -167,6 +167,9 @@ struct ControlsMenuItems: View {
         }
         .keyboardShortcut("l", modifiers: .command)
         .disabled(model.library.live == nil)
+        Button("Cut Here") { Task { await model.cut() } }
+            .keyboardShortcut("x", modifiers: [.command, .option])
+            .disabled(!model.canCutNow)
         Button(model.status == .paused ? "Resume Listening" : "Pause Listening") { model.togglePause() }
         Menu("Forget the Last") {
             Button("5 Minutes") { model.forget(last: 5 * 60) }
