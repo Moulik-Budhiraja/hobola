@@ -849,6 +849,23 @@ final class AppModel {
         if pendingCuts != cuts { pendingCuts = cuts }
     }
 
+    // MARK: - Calls
+
+    /// Every note of the call a note is from, oldest first: notes with lines
+    /// from the same call, and calls that ran straight on from it with the
+    /// same people, such as one that dropped and was picked up again. Empty
+    /// when the note isn't from a call.
+    func callNotes(of thread: Library.Thread, in library: Library? = nil) -> [Library.Thread] {
+        var callOf: [UUID: String] = [:]
+        for segment in segments { if let call = segment.callId { callOf[segment.id] = call } }
+        return Library.callNotes(of: thread, in: (library ?? self.library).threads, callOf: callOf)
+    }
+
+    /// What a call was on, such as "Zoom", for a call's note.
+    func callApp(_ callId: String) async -> String? {
+        await callStore.calls.first { $0.id == callId }?.title
+    }
+
     // MARK: - Cuts
 
     /// Cuts the conversation at `time`, which is now unless a line was picked:

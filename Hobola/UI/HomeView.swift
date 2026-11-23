@@ -145,9 +145,12 @@ private struct SessionRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(people.isEmpty ? "Conversation" : people.map(Names(people).name).joined(separator: ", "))
                         .font(Theme.headline)
-                    Text(session.summary)
-                        .font(Theme.subheadline)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        CallMark()
+                        Text(session.summary)
+                    }
+                    .font(Theme.subheadline)
+                    .foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 16)
@@ -175,9 +178,45 @@ private struct SessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { SessionMenu(session: session) }
         .padding(.horizontal, -8)
         .onHover { isHovering = $0 }
         .help(isFolded ? "Show Notes" : "Hide Notes")
+    }
+}
+
+/// Right-clicking a session: one link to all of the call's notes.
+private struct SessionMenu: View {
+    let session: Library.Session
+
+    @Environment(AppModel.self) private var model
+    @AppStorage("sharesTranscript") private var includesTranscript = true
+
+    var body: some View {
+        let sharing = model.sharing
+        if sharing.isSignedIn, let newest = session.threads.first {
+            let call = model.callNotes(of: newest)
+            let inSpace = call.allSatisfy { sharing.published[$0.id]?.spaceId != nil }
+            Menu("Copy Link for Call") {
+                ForEach(Sharing.LinkAccess.allCases.filter { inSpace || $0 != .space }, id: \.self) { access in
+                    Button(access.title) {
+                        let transcript = includesTranscript
+                        Task { await sharing.copyCallLink(call, access: access, transcript: transcript) }
+                    }
+                }
+            }
+            .disabled(call.count < 2)
+        }
+    }
+}
+
+/// Marks a call's note in lists.
+struct CallMark: View {
+    var body: some View {
+        Image(systemName: "phone.fill")
+            .font(.system(size: 9))
+            .help("Call")
+            .accessibilityLabel("Call")
     }
 }
 
@@ -218,9 +257,12 @@ private struct NoteRow: View {
                         Text(thread.title)
                             .font(Theme.headline)
                             .foregroundStyle(thread.isUnsorted ? .secondary : .primary)
-                        Text(people.isEmpty ? Format.duration(thread.duration) : people.map(Names(people).name).joined(separator: ", "))
-                            .font(Theme.subheadline)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            if thread.isCall { CallMark() }
+                            Text(people.isEmpty ? Format.duration(thread.duration) : people.map(Names(people).name).joined(separator: ", "))
+                        }
+                        .font(Theme.subheadline)
+                        .foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
                 } else {

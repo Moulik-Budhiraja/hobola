@@ -216,6 +216,19 @@ struct ShareItems: View {
                         Task { await sharing.copyLink(thread, access: access, transcript: transcript) }
                     }
                 }
+                let call = thread.isCall ? model.callNotes(of: thread) : []
+                if call.count > 1 {
+                    let callInSpace = call.allSatisfy { sharing.published[$0.id]?.spaceId != nil }
+                    MenuSectionLabel(title: "Copy link for call · \(call.count) notes")
+                    ForEach(Sharing.LinkAccess.allCases.filter { callInSpace || $0 != .space }, id: \.self) { access in
+                        MenuRow(title: access.title, symbol: "phone") {
+                            close()
+                            let transcript = includesTranscript
+                            Task { await sharing.copyCallLink(call, access: access, transcript: transcript) }
+                        }
+                    }
+                    MenuDivider()
+                }
                 MenuRow(title: "Open in Browser", symbol: "safari") {
                     close()
                     let thread = thread
@@ -286,6 +299,11 @@ private struct LiveLinkRow: View {
             Text(access)
                 .font(Theme.body)
                 .lineLimit(1)
+            if (link.notes ?? 1) > 1 {
+                Text("Call")
+                    .font(Theme.caption)
+                    .foregroundStyle(.tertiary)
+            }
             if !link.transcript {
                 Text("No transcript")
                     .font(Theme.caption)

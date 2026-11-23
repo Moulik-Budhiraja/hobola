@@ -108,6 +108,38 @@ final class SessionTests: XCTestCase {
         let threads = [note(Library.unsortedId, 26, 31, [me, archie], inPerson: true), note(1, 20, 26, [me, archie])]
         XCTAssertEqual(ids(threads), [[Library.unsortedId], [1]])
     }
+
+    // MARK: A call's notes
+
+    private func callOf(_ threads: [Library.Thread], _ calls: [Int: String]) -> [UUID: String] {
+        var out: [UUID: String] = [:]
+        for thread in threads {
+            guard let call = calls[thread.id] else { continue }
+            for line in thread.lines { out[line.segmentId] = call }
+        }
+        return out
+    }
+
+    func testACallsNotesAreTheCallsThatRanOnFromIt() {
+        let (me, archie, sam) = (person(1, isMe: true), person(2), person(3))
+        let threads = [
+            note(4, 80, 90, [me, archie]), note(3, 31, 51, [me, archie]), note(2, 26, 31, [archie, me]),
+            note(1, 10, 15, [me, sam], inPerson: true),
+        ]
+        let calls = callOf(threads, [4: "c", 3: "b", 2: "a"])
+        XCTAssertEqual(Library.callNotes(of: threads[1], in: threads, callOf: calls).map(\.id), [2, 3])
+        XCTAssertEqual(Library.callNotes(of: threads[0], in: threads, callOf: calls).map(\.id), [4])
+        // Talking in person isn't a call.
+        XCTAssertEqual(Library.callNotes(of: threads[3], in: threads, callOf: calls).map(\.id), [])
+    }
+
+    func testNotesMadeFromACallsLinesAreItsNotes() {
+        let (me, archie) = (person(1, isMe: true), person(2))
+        // Note 5 was moved out of the call by hand, and is a note of its own.
+        let threads = [note(5, 200, 210, [me, archie], inPerson: true), note(2, 26, 31, [archie, me])]
+        let calls = callOf(threads, [5: "a", 2: "a"])
+        XCTAssertEqual(Library.callNotes(of: threads[1], in: threads, callOf: calls).map(\.id), [2, 5])
+    }
 }
 
 /// What the folder suggester offers, and how its answer is read.

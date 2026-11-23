@@ -259,6 +259,8 @@ struct ServerLink: Decodable, Identifiable, Hashable {
     let access: String
     let transcript: Bool
     let revokedAt: Date?
+    /// How many notes it shows: more than one for a call's link.
+    var notes: Int? = nil
 }
 
 struct PublishedRef: Codable {
