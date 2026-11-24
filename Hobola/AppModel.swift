@@ -102,6 +102,9 @@ final class AppModel {
     private(set) var notes: [Int: Note] = [:] { didSet { libraryInputsChanged() } }
     /// Utterance ID to its topic assignment.
     private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryInputsChanged() } }
+    /// Cuts the segmenter hasn't reached yet. Speech after one never shows
+    /// as part of the note open before it.
+    private(set) var pendingCuts: [Date] = [] { didSet { libraryInputsChanged() } }
     /// Ticks every minute so "live" and "now" stay current.
     private var minute = Date() { didSet { libraryInputsChanged() } }
     /// The threads of the last library, so only changed ones are built again.
@@ -315,15 +318,15 @@ final class AppModel {
     private func setUpLibraryBuilds() {
         libraryBuilds.snapshot = { [weak self] in
             guard let self else { return { Library() } }
-            let (segments, topics, notes, assignments, speakers) = (
-                segments, topics, notes, topicAssignments, speakers
+            let (segments, topics, notes, assignments, speakers, cuts) = (
+                segments, topics, notes, topicAssignments, speakers, pendingCuts
             )
             let (isListening, cache) = (isListening, libraryThreads)
             return {
                 let started = DispatchTime.now().uptimeNanoseconds
                 defer { HangWatch.markIfSlow("library build (background)", since: started) }
                 return Library(
-                    segments: segments, topics: topics, notes: notes, assignments: assignments,
+                    segments: segments, topics: topics, notes: notes, assignments: assignments, cuts: cuts,
                     isListening: isListening, now: Date(), cache: cache,
                     speaker: { Self.speaker(for: $0, in: speakers) })
             }
@@ -842,6 +845,107 @@ final class AppModel {
             topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
             uniquingKeysWith: { first, _ in first })
         if topicAssignments != newAssignments { topicAssignments = newAssignments }
+        let cuts = topicData.cuts ?? []
+        if pendingCuts != cuts { pendingCuts = cuts }
+    }
+
+    // MARK: - Calls
+
+    /// Every note of the call a note is from, oldest first: notes with lines
+    /// from the same call, and calls that ran straight on from it with the
+    /// same people, such as one that dropped and was picked up again. Empty
+    /// when the note isn't from a call.
+    func callNotes(of thread: Library.Thread, in library: Library? = nil) -> [Library.Thread] {
+        var callOf: [UUID: String] = [:]
+        for segment in segments { if let call = segment.callId { callOf[segment.id] = call } }
+        return Library.callNotes(of: thread, in: (library ?? self.library).threads, callOf: callOf)
+    }
+
+    /// What a call was on, such as "Zoom", for a call's note.
+    func callApp(_ callId: String) async -> String? {
+        await callStore.calls.first { $0.id == callId }?.title
+    }
+
+    // MARK: - Cuts
+
+    /// Cuts the conversation at `time`, which is now unless a line was picked:
+    /// everything said in person before it is sorted into notes straight
+    /// away instead of an hour later, the note open then ends at the cut,
+    /// and the notes are written at once. Lines of the open note after the
+    /// cut go back to be sorted again. False when there's nothing to cut.
+    @discardableResult
+    func cut(at time: Date = Date()) async -> Bool {
+        guard canCut(at: time) else { return false }
+        let times = Dictionary(
+            segments.lazy.filter { $0.callId == nil }.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first })
+        do {
+            guard try await segmenter.topics.addCut(time, segmentTimes: times) else { return false }
+        } catch {
+            print("Failed to save the cut: \(error)")
+            return false
+        }
+        await segmenter.retryNow()
+        await reloadNotes()
+        #if DEBUG
+            // Test runs don't start the agents.
+            if DebugRun.isOffline { return true }
+        #endif
+        // Speech going on at the cut belongs before it. Its line is saved
+        // once the speaker stops, or within 20 seconds if they don't.
+        let deadline = Date().addingTimeInterval(30)
+        while let since = inPersonSpeechSince, since < time, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        checkForNotesNow()
+        return true
+    }
+
+    /// Cuts after the line's utterance: at the next line said in person, or
+    /// just after it when it's the last.
+    @discardableResult
+    func cut(after segmentId: UUID) async -> Bool {
+        guard let time = cutTime(after: segmentId) else { return false }
+        return await cut(at: time)
+    }
+
+    /// Whether "Cut Here" does anything now.
+    var canCutNow: Bool { canCut(at: Date()) }
+
+    /// Whether a line may be cut after, cheaply, for menus built with every
+    /// line: it isn't sorted yet or is in the open note. `cut(after:)` checks
+    /// the rest.
+    func mayCut(after segmentId: UUID) -> Bool {
+        guard let assignment = topicAssignments[segmentId] else { return true }
+        guard let open = topics.last(where: { !$0.isClosed }), open.callId == nil else { return false }
+        return assignment.topic == open.id
+    }
+
+    func cutTime(after segmentId: UUID) -> Date? {
+        guard let index = segments.firstIndex(where: { $0.id == segmentId }), segments[index].callId == nil else {
+            return nil
+        }
+        let next = segments[(index + 1)...].first { $0.callId == nil }
+        return next?.start ?? segments[index].end.addingTimeInterval(0.5)
+    }
+
+    /// Whether a cut at `time` would do anything, and is somewhere it can
+    /// go: past every note that's already closed, and after the open note's
+    /// first line. Calls are notes of their own and are never cut.
+    func canCut(at time: Date) -> Bool {
+        let open = topics.last { !$0.isClosed }.flatMap { $0.callId == nil ? $0 : nil }
+        var hasUnsorted = false
+        for segment in segments.reversed() where segment.callId == nil {
+            guard let assignment = topicAssignments[segment.id] else {
+                if segment.start < time { hasUnsorted = true }
+                continue
+            }
+            guard segment.start >= time else { break }
+            // After the cut, only the open note's lines and noise can be.
+            if assignment.kind != .noise && assignment.topic != open?.id { return false }
+            if let open, open.firstLineAt >= time { return false }
+        }
+        return hasUnsorted || open.map { $0.firstLineAt < time } == true
     }
 
     // MARK: - Changes by hand

@@ -38,6 +38,28 @@ extension Library {
         var summary: String { "\(threads.count) notes · \(Format.duration(duration))" }
     }
 
+    /// Every note of the call `thread` is from, oldest first: notes with
+    /// lines from the same call, and calls that ran straight on from it, as
+    /// lists group them. `callOf` gives each call line's call. Empty when the
+    /// note has no call lines.
+    static func callNotes(of thread: Thread, in threads: [Thread], callOf: [UUID: String]) -> [Thread] {
+        func calls(_ thread: Thread) -> Set<String> {
+            Set(thread.lines.compactMap { callOf[$0.segmentId] })
+        }
+        guard !calls(thread).isEmpty else { return [] }
+        let sorted = threads.filter { !$0.isUnsorted }
+        var ids: Set<Int> = [thread.id]
+        if let session = sessions(sorted.sorted { $0.lastStarted > $1.lastStarted })
+            .first(where: { $0.threads.contains { $0.id == thread.id } })
+        {
+            ids.formUnion(session.threads.map(\.id))
+        }
+        // Notes made from a call's lines, such as ones moved out of it.
+        let callIds = sorted.filter { ids.contains($0.id) }.reduce(into: Set<String>()) { $0.formUnion(calls($1)) }
+        for other in sorted where !calls(other).isDisjoint(with: callIds) { ids.insert(other.id) }
+        return sorted.filter { ids.contains($0.id) }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
     /// Calls this soon after one another are one stretch of talking. The
     /// same silence that splits a note's transcript into conversations.
     static let sessionGap = conversationGap

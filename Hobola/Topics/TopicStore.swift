@@ -11,6 +11,13 @@ actor TopicStore {
         var topics: [Topic] = []
         /// Utterance ID (uuidString) to assignment.
         var assignments: [String: TopicAssignment] = [:]
+        /// Times the owner cut the conversation by hand that the segmenter
+        /// hasn't reached yet. Everything said in person before a cut is
+        /// sorted straight away, and the note open at the cut ends there.
+        var cuts: [Date]? = nil
+        /// The newest cut asked for. Notes for topics that ended before it
+        /// are written without waiting for their lines to be fixed.
+        var lastCut: Date? = nil
     }
 
     /// Read on first use, on the store's own executor rather than whichever
@@ -42,9 +49,12 @@ actor TopicStore {
         // A note made by hand while the run was going took one of the
         // numbers the run was also giving out.
         let run = run.renumbered(storeNext: data.nextTopicId)
+        let known = Set(data.topics.map(\.id))
+        let cut = data.cutBefore(run)
         for line in run.lines where line.region != .lookahead {
             // A line the owner filed by hand stays where they put it.
             if data.assignments[line.segmentId.uuidString]?.isManual == true { continue }
+            if let cut, line.start >= cut { continue }
             if let assignment = line.assignment {
                 data.assignments[line.segmentId.uuidString] = assignment
             } else {
@@ -59,6 +69,11 @@ actor TopicStore {
             } else {
                 data.topics.append(topic)
             }
+        }
+        if cut != nil {
+            // New topics that only had lines past the cut.
+            let used = Set(data.assignments.values.compactMap(\.topic))
+            data.topics.removeAll { !known.contains($0.id) && !used.contains($0.id) }
         }
         data.topics.sort { $0.id < $1.id }
         data.nextTopicId = max(data.nextTopicId, run.nextTopicId)
@@ -135,6 +150,28 @@ actor TopicStore {
         data.topics[index].isClosed = true
         data.topics[index].updatedAt = now
         try save()
+    }
+
+    /// The earliest cut still to be reached.
+    var nextCut: Date? { data.cuts?.min() }
+
+    /// Adds a cut at `time`, taking the open topic's lines from it on back
+    /// out to be sorted again. False when it's already there.
+    @discardableResult
+    func addCut(_ time: Date, segmentTimes: [UUID: Date]) throws -> Bool {
+        guard data.addCut(time, segmentTimes: segmentTimes) else { return false }
+        try save()
+        return true
+    }
+
+    /// Reaches every cut with nothing before it left to sort, which is
+    /// every cut before `firstUnsorted`: the note open at the cut is closed
+    /// there, and the cut is done. True when anything changed.
+    @discardableResult
+    func finishCuts(firstUnsorted: Date?, now: Date = Date()) throws -> Bool {
+        guard data.finishCuts(firstUnsorted: firstUnsorted, now: now) else { return false }
+        try save()
+        return true
     }
 
     /// Gives an utterance that showed up after its time was already segmented the

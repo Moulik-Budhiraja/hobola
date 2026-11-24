@@ -9,6 +9,8 @@ struct NoteView: View {
     @AppStorage("showsTranscript") private var showsTranscript = true
     @State private var isRenaming = false
     @State private var find = TranscriptFind()
+    /// What the call was on, for a call's note.
+    @State private var callApp: String?
 
     var body: some View {
         let part = thread.parts.last
@@ -18,7 +20,7 @@ struct NoteView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     NoteTitle(model: model, thread: thread, isEditing: $isRenaming)
                     MetaLine(
-                        date: span, people: thread.people,
+                        date: span, people: thread.people, call: thread.isCall ? (callApp ?? "Call") : nil,
                         continues: part?.topic.continues.flatMap { id in
                             library.thread(id).map { earlier in (earlier.title, { navigation.push(.note(id)) }) }
                         },
@@ -82,6 +84,11 @@ struct NoteView: View {
             }
         #endif
         .onChange(of: navigation.focus) { _, focus in if focus != nil { showsTranscript = true } }
+        .task(id: thread.parts.last?.topic.callId) {
+            callApp = nil
+            guard let id = thread.parts.last?.topic.callId else { return }
+            callApp = await model.callApp(id)
+        }
     }
 
     /// "Today · 44m", or "Thu 8 Oct – Today · 1h 52m" across days.
@@ -99,7 +106,8 @@ struct NoteView: View {
     /// For a topic with no note yet.
     private func status(of part: Library.Part) -> String? {
         guard part.note == nil else { return nil }
-        return part.topic.isClosed ? "Note pending" : "In progress"
+        if part.topic.isClosed { return "Note pending" }
+        return model.pendingCuts.isEmpty ? "In progress" : "Sorting"
     }
 
     /// Notes that continue another open with a line like "Follows [[T12]]."
@@ -173,6 +181,8 @@ private struct ShareMenu: View {
 private struct MetaLine: View {
     let date: String
     let people: [SpeakerProfile?]
+    /// What the call was on, for a call's note.
+    var call: String?
     var continues: (title: String, action: () -> Void)?
     var status: String?
 
@@ -180,6 +190,16 @@ private struct MetaLine: View {
         HStack(spacing: 12) {
             Text(date)
                 .foregroundStyle(.secondary)
+            if let call {
+                HStack(spacing: 4) {
+                    Image(systemName: "phone.fill")
+                        .font(.system(size: 10))
+                    Text(call)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .help(call == "Call" ? "Call" : "\(call) call")
+            }
             if people.contains(where: { $0?.number != nil }) {
                 AvatarStack(people: people)
             }
@@ -774,7 +794,9 @@ struct UtteranceView: View {
                         )
                         .padding(.horizontal, -4)
                         .contentShape(Rectangle())
-                        .contextMenu { LineMenu(model: model, line: line, edit: { editing = line.id }) }
+                        .contextMenu {
+                            LineMenu(model: model, line: line, edit: { editing = line.id })
+                        }
                         .id(TranscriptFind.anchor(line.id))
                 }
             }
@@ -828,6 +850,12 @@ struct LineMenu: View {
         Button("Copy Line") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(line.text, forType: .string)
+        }
+        if model.mayCut(after: line.segmentId) {
+            Divider()
+            Button("Cut After This Line") {
+                Task { if !(await model.cut(after: line.segmentId)) { NSSound.beep() } }
+            }
         }
     }
 }

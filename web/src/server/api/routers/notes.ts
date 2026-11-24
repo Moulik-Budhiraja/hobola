@@ -1,4 +1,4 @@
-import { and, count, desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -7,6 +7,8 @@ import {
   canRead,
   fail,
   linkFor,
+  linksOf,
+  linkShows,
   myNotes,
   noteDetail,
   notesIn,
@@ -111,17 +113,7 @@ export const notesRouter = createTRPCRouter({
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       await requireOwnNote(ctx.session.user.id, input.id);
-      return ctx.db
-        .select({
-          id: shareLinks.id,
-          access: shareLinks.access,
-          transcript: shareLinks.transcript,
-          createdAt: shareLinks.createdAt,
-          revokedAt: shareLinks.revokedAt,
-        })
-        .from(shareLinks)
-        .where(eq(shareLinks.noteId, input.id))
-        .orderBy(desc(shareLinks.createdAt));
+      return linksOf(input.id);
     }),
 
   createLink: protectedProcedure
@@ -145,11 +137,10 @@ export const notesRouter = createTRPCRouter({
     .input(z.object({ id: z.string(), token: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await requireOwnNote(ctx.session.user.id, input.id);
+      if (!(await linkShows(input.token, input.id))) return;
       await ctx.db
         .update(shareLinks)
         .set({ revokedAt: new Date() })
-        .where(
-          and(eq(shareLinks.id, input.token), eq(shareLinks.noteId, input.id)),
-        );
+        .where(eq(shareLinks.id, input.token));
     }),
 });

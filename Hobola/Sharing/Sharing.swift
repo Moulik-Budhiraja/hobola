@@ -553,6 +553,27 @@ final class Sharing {
         }
     }
 
+    /// Copies one link to every note of a call, in order, made with this
+    /// access if there isn't one yet.
+    func copyCallLink(_ threads: [Library.Thread], access: LinkAccess, transcript: Bool) async {
+        guard let server, threads.count > 1 else { return }
+        var noteIds: [String] = []
+        for thread in threads {
+            guard let entry = try? await synced(thread, server: server) else { return }
+            noteIds.append(entry.id)
+        }
+        struct Body: Encodable { let noteIds: [String]; let access: String; let transcript: Bool }
+        struct Link: Decodable { let url: String }
+        do {
+            let link: Link = try await server.send(
+                "POST", "/api/mac/links", body: Body(noteIds: noteIds, access: access.rawValue, transcript: transcript))
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link.url, forType: .string)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func openInBrowser(_ thread: Library.Thread) async {
         guard let server, let entry = try? await synced(thread, server: server) else { return }
         NSWorkspace.shared.open(NotesServer.url("/notes/\(entry.id)"))

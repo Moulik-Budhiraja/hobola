@@ -82,12 +82,13 @@ extension PaletteSetting.Switch {
 }
 
 enum PaletteCommand: String, CaseIterable {
-    case pause, forget, nameVoices, currentConversation, checkForUpdates
+    case pause, cut, forget, nameVoices, currentConversation, checkForUpdates
 
     @MainActor
     func title(_ model: AppModel) -> String {
         switch self {
         case .pause: model.status == .paused ? "Resume Listening" : "Pause Listening"
+        case .cut: "Cut Here"
         case .forget: "Forget the Last…"
         case .nameVoices: "Name Voices"
         case .currentConversation: "Go to Current Conversation"
@@ -99,6 +100,7 @@ enum PaletteCommand: String, CaseIterable {
     var names: String {
         switch self {
         case .pause: "Pause Listening Resume"
+        case .cut: "Cut Here End Note Now"
         case .forget: "Forget the Last"
         case .nameVoices: "Name Voices"
         case .currentConversation: "Go to Current Conversation"
@@ -109,6 +111,7 @@ enum PaletteCommand: String, CaseIterable {
     var symbol: String {
         switch self {
         case .pause: "pause"
+        case .cut: "scissors"
         case .forget: "clock.arrow.circlepath"
         case .nameVoices: "person.wave.2"
         case .currentConversation: "waveform"
@@ -555,6 +558,9 @@ extension Palette {
             case .pause:
                 model.togglePause()
                 close()
+            case .cut:
+                close()
+                Task { if !(await model.cut()) { NSSound.beep() } }
             case .forget:
                 push(.forget)
             case .nameVoices:

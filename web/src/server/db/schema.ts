@@ -311,6 +311,31 @@ export const shareLinks = createTable(
   (t) => [index("share_link_note_idx").on(t.noteId)],
 );
 
+/**
+ * The notes a link to a whole call shows, in order, such as a call that
+ * dropped and was picked up again, which made a note each. A link to one
+ * note has none, and `share_link.noteId` is its note. A call's link has a
+ * row for each of its notes, the first being `share_link.noteId`.
+ */
+export const shareLinkNotes = createTable(
+  "share_link_note",
+  (d) => ({
+    linkId: d
+      .text()
+      .notNull()
+      .references(() => shareLinks.id, { onDelete: "cascade" }),
+    noteId: d
+      .text()
+      .notNull()
+      .references(() => notes.id, { onDelete: "cascade" }),
+    position: d.integer().notNull(),
+  }),
+  (t) => [
+    primaryKey({ columns: [t.linkId, t.noteId] }),
+    index("share_link_note_note_idx").on(t.noteId),
+  ],
+);
+
 export type DeviceKind = "mac" | "phone";
 
 /** One tool in a Mac's catalog, as MCP lists it. */

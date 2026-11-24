@@ -67,6 +67,12 @@ struct NoteMoreMenu: View {
                     close()
                     rename()
                 }
+                if thread.parts.last?.topic.isClosed == false && model.canCutNow {
+                    MenuRow(title: "Cut Here", symbol: "scissors") {
+                        close()
+                        Task { await model.cut() }
+                    }
+                }
                 MenuDivider()
                 MenuRow(title: "Delete…", symbol: "trash", isDestructive: true) {
                     close()

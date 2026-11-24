@@ -13,6 +13,54 @@ extension Topic {
 }
 
 extension TopicStore.Stored {
+    /// Adds a cut at `time`. The open topic isn't final, so its lines from
+    /// the cut on, other than ones filed by hand, go back to be sorted
+    /// again by the runs after the cut. False when the cut is already there.
+    mutating func addCut(_ time: Date, segmentTimes: [UUID: Date]) -> Bool {
+        guard !(cuts ?? []).contains(time) else { return false }
+        cuts = ((cuts ?? []) + [time]).sorted()
+        lastCut = max(lastCut ?? time, time)
+        if let open = topics.last(where: { !$0.isClosed }), open.callId == nil {
+            let after = assignments.filter { key, assignment in
+                guard assignment.topic == open.id, assignment.isManual != true,
+                    let id = UUID(uuidString: key), let start = segmentTimes[id]
+                else { return false }
+                return start >= time
+            }
+            if !after.isEmpty {
+                for key in after.keys { assignments.removeValue(forKey: key) }
+                refreshLineTimes(for: [open.id], segmentTimes: segmentTimes)
+            }
+        }
+        return true
+    }
+
+    /// A cut made while `run` was going, before where the run stops, which
+    /// it must not file lines past: lines after it wait for later runs.
+    func cutBefore(_ run: RunState) -> Date? {
+        guard let earliest = cuts?.min() else { return nil }
+        if let stop = run.cut, earliest >= stop { return nil }
+        return earliest
+    }
+
+    /// Reaches each cut with nothing before it left to sort: every cut
+    /// before `firstUnsorted`, or every cut when nothing is unsorted. The
+    /// topic open at the cut is closed there, unless it started at or after
+    /// it. False when there was no such cut.
+    mutating func finishCuts(firstUnsorted: Date?, now: Date = Date()) -> Bool {
+        let reached = (cuts ?? []).filter { cut in firstUnsorted.map { $0 >= cut } ?? true }
+        guard !reached.isEmpty else { return false }
+        if let last = reached.max(), let index = topics.lastIndex(where: { !$0.isClosed }),
+            topics[index].firstLineAt < last
+        {
+            topics[index].isClosed = true
+            topics[index].updatedAt = now
+        }
+        let left = (cuts ?? []).filter { !reached.contains($0) }
+        cuts = left.isEmpty ? nil : left
+        return true
+    }
+
     /// Gives a topic the owner's title. False when there's no such topic.
     mutating func rename(_ id: Int, to title: String, now: Date = Date()) -> Bool {
         guard let index = topics.firstIndex(where: { $0.id == id }) else { return false }

@@ -92,6 +92,9 @@ struct RunState: Codable {
     let initialOpenTopicId: Int?
     let initialOpenTopicHasEarlierLines: Bool
     let createdAt: Date
+    /// The cut this run stops at, when it was run for one. Nil in runs
+    /// made the usual way, and in runs from before cuts.
+    var cut: Date? = nil
 
     struct Failure: Error, CustomStringConvertible {
         let description: String

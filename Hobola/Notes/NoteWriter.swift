@@ -32,6 +32,8 @@ actor NoteWriter {
     private let transcripts = TranscriptStore()
     private let codex = CodexRunner()
     private var isRunning = false
+    /// Asked for while a batch was going, which goes round again for it.
+    private var isAskedAgain = false
     private var failures: [Int: Date] = [:]
     /// Goes up with every Forget, so a batch that began before it stops:
     /// it read the transcript before the lines were deleted.
@@ -41,11 +43,24 @@ actor NoteWriter {
         forgets += 1
     }
 
-    func writeDueNotes(now: Date = Date(), limit: Int = 20) async -> [Outcome] {
-        guard !isRunning else { return [] }
+    /// Writes the notes that are due. Asked while a batch is going, the
+    /// batch goes round again once it's done, for topics that closed meanwhile.
+    func writeDueNotes(now: @autoclosure () -> Date = Date(), limit: Int = 20) async -> [Outcome] {
+        guard !isRunning else {
+            isAskedAgain = true
+            return []
+        }
         isRunning = true
         defer { isRunning = false }
+        var outcomes: [Outcome] = []
+        repeat {
+            isAskedAgain = false
+            outcomes += await writeBatch(now: now(), limit: limit)
+        } while isAskedAgain
+        return outcomes
+    }
 
+    private func writeBatch(now: Date, limit: Int) async -> [Outcome] {
         // A fresh read, since the segmenter saves topics from its own store.
         let topics = await TopicStore().data
         var due: [Topic] = []
@@ -189,15 +204,22 @@ actor NoteWriter {
     /// lines are read, or `reviewWait` after its last line when they aren't,
     /// such as while Codex can't run. Notes go oldest first, so the topics
     /// after one that waits wait too.
+    ///
+    /// Topics that ended before the owner's last cut never wait: a cut asks
+    /// for the notes now. When their lines are fixed later, the notes are
+    /// written again.
     static func awaitingReview(_ due: [Topic], topics: TopicStore.Stored, segments: [TranscriptSegment], now: Date)
         -> Set<Int>
     {
+        func isCut(_ topic: Topic) -> Bool {
+            topic.callId == nil && topics.lastCut.map { topic.lastLineAt < $0 } == true
+        }
         var unread: Set<Int> = []
         for segment in segments where segment.reviewed != true && now.timeIntervalSince(segment.end) < reviewWait {
             if let topic = topics.assignments[segment.id.uuidString]?.topic { unread.insert(topic) }
         }
-        guard let first = due.firstIndex(where: { unread.contains($0.id) }) else { return [] }
-        return Set(due[first...].map(\.id))
+        guard let first = due.firstIndex(where: { unread.contains($0.id) && !isCut($0) }) else { return [] }
+        return Set(due[first...].filter { !isCut($0) }.map(\.id))
     }
 
     /// A topic's utterances in time order, with whether each is an aside. Noise is left out.
