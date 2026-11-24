@@ -11,37 +11,32 @@ import { When } from "./When";
 const conversationGap = 15 * 60 * 1000;
 
 /**
- * Every note's lines in one transcript, in time order. A note's
- * conversation can run either side of a line moved out to another note, so
- * the lines are merged and split into conversations again.
+ * Every note's conversations as one transcript, in time order. A note's
+ * conversation can run either side of a line moved out to another note, and
+ * the next note can pick up a few minutes after the last, so conversations
+ * that overlap or are less than `conversationGap` apart become one, with
+ * their lines merged by time.
  */
 function callTranscript(notes: NoteDetail[]): TranscriptConversation[] {
-  const lines = notes
-    .flatMap((n) =>
-      n.transcript.flatMap((c) =>
-        c.lines.map((line) => ({ line, end: c.end })),
-      ),
-    )
-    .sort((a, b) => a.line.start.localeCompare(b.line.start));
+  const sorted = notes
+    .flatMap((n) => n.transcript)
+    .sort((a, b) => a.start.localeCompare(b.start));
   const out: TranscriptConversation[] = [];
-  let previous: string | null = null;
-  for (const { line, end } of lines) {
+  for (const conversation of sorted) {
     const current = out[out.length - 1];
     if (
       current &&
-      previous &&
-      Date.parse(line.start) - Date.parse(previous) <= conversationGap
+      Date.parse(conversation.start) - Date.parse(current.end) <=
+        conversationGap
     ) {
-      current.lines.push(line);
-      if (end > current.end) current.end = end;
+      current.lines.push(...conversation.lines);
+      if (conversation.end > current.end) current.end = conversation.end;
     } else {
-      out.push({ start: line.start, end, lines: [line] });
+      out.push({ ...conversation, lines: [...conversation.lines] });
     }
-    previous = line.start;
   }
-  // A conversation's end never runs into the next one.
-  for (let i = 0; i + 1 < out.length; i++) {
-    if (out[i]!.end > out[i + 1]!.start) out[i]!.end = out[i + 1]!.start;
+  for (const conversation of out) {
+    conversation.lines.sort((a, b) => a.start.localeCompare(b.start));
   }
   return out;
 }

@@ -28,8 +28,7 @@ export default async function SharedCallNotePage({
   if (opened.kind === "page") return opened.page;
   const { result, userId } = opened;
   const note = result.notes.find((n) => n.id === noteId);
-  // Only a call's link opens its notes one at a time.
-  if (!note || result.notes.length < 2) notFound();
+  if (!note) notFound();
   const member = userId && (await canRead(userId, note.id));
   return (
     <ToastProvider>
