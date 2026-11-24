@@ -55,12 +55,15 @@ export function CallView({
   notes,
   people,
   header,
+  noteHref,
 }: {
   title: string;
   /** Oldest first. */
   notes: NoteDetail[];
   people: NoteDetail["people"];
   header?: React.ReactNode;
+  /** Where each note's title goes, to read it on its own. */
+  noteHref?: (noteId: string) => string;
 }) {
   const first = notes[0]!;
   const last = notes[notes.length - 1]!;
@@ -100,7 +103,13 @@ export function CallView({
           {notes.map((note) => (
             <section key={note.id} className="mt-12">
               <h2 className="font-serif text-[22px] leading-[1.2] tracking-[-0.01em] break-words select-text">
-                {note.title}
+                {noteHref ? (
+                  <a href={noteHref(note.id)} className="hover:underline">
+                    {note.title}
+                  </a>
+                ) : (
+                  note.title
+                )}
               </h2>
               <div className="text-text-2 mt-1">
                 <When
