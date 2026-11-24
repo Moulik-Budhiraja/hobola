@@ -138,6 +138,19 @@ button {
   font-weight: 600;
   margin: 20px 0 4px;
 }
+/* On a call's page each note has its own title, so its headings sit below it. */
+.call-note .note-body h1,
+.call-note .note-body h2 {
+  font-size: 16px;
+  margin: 24px 0 2px;
+}
+.call-note .note-body h3,
+.call-note .note-body h4,
+.call-note .note-body h5,
+.call-note .note-body h6 {
+  font-size: 15px;
+  margin: 20px 0 2px;
+}
 .note-body > :first-child {
   margin-top: 0;
 }
