@@ -101,7 +101,7 @@ export function CallView({
             />
           </div>
           {notes.map((note) => (
-            <section key={note.id} className="mt-12">
+            <section key={note.id} className="border-line mt-12 border-t pt-10">
               <h2 className="font-serif text-[22px] leading-[1.2] tracking-[-0.01em] break-words select-text">
                 {noteHref ? (
                   <a href={noteHref(note.id)} className="hover:underline">
