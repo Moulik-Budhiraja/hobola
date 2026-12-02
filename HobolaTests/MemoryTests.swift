@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import FluidAudio
 import XCTest
 
 @testable import Hobola
@@ -79,6 +80,63 @@ final class RecordingReaderTests: XCTestCase {
         // Both channels carry the same tone, so mixing them keeps its level.
         let rms = sqrt(samples[4000..<36000].map { $0 * $0 }.reduce(0, +) / 32000)
         XCTAssertEqual(rms, Float(0.5 / 2.0.squareRoot()), accuracy: 0.02)
+    }
+
+    /// A sweep with a little noise, different in each channel, so a dropped,
+    /// repeated or shifted sample shows.
+    private func writeVaried(_ settings: [String: Any], rate: Double, channels: AVAudioChannelCount, ext: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString).\(ext)")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        var generator = SystemRandomNumberGenerator()
+        for block in 0..<7 {
+            let frames = AVAudioFrameCount(rate * 0.73)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            buffer.frameLength = frames
+            for channel in 0..<Int(channels) {
+                for i in 0..<Int(frames) {
+                    let t = (Double(block) * Double(frames) + Double(i)) / rate
+                    let tone = sin(2 * .pi * (150 + 400 * t) * t + Double(channel))
+                    buffer.floatChannelData![channel][i] = Float(0.4 * tone) + Float.random(in: -0.05...0.05, using: &generator)
+                }
+            }
+            try file.write(from: buffer)
+        }
+        return url
+    }
+
+    func testPiecesMatchFluidAudiosWholeFileDecoding() throws {
+        let files = [
+            try writeVaried(
+                [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000],
+                rate: 48_000, channels: 2, ext: "m4a"),
+            try writeVaried(
+                [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1,
+                 AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false],
+                rate: 44_100, channels: 1, ext: "wav"),
+            try writeVaried(
+                [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000],
+                rate: 16_000, channels: 1, ext: "m4a"),
+        ]
+        defer { files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for url in files {
+            let whole = try AudioConverter().resampleAudioFile(url)
+            XCTAssertGreaterThan(whole.count, 16_000, url.lastPathComponent)
+            for size in [4096, 1000, 77_777] {
+                let reader = try RecordingReader(url: url)
+                var read: [Float] = []
+                while case let piece = try reader.read(size), !piece.isEmpty { read += piece }
+                XCTAssertEqual(read.count, whole.count, "\(url.pathExtension) in pieces of \(size)")
+                // The resampler works through different block sizes, which moves
+                // a few samples by a rounding step (under 1e-6). A dropped,
+                // repeated or shifted sample moves them by about 0.1.
+                let differing = zip(read, whole).enumerated().filter { abs($0.element.0 - $0.element.1) > 1e-5 }
+                XCTAssertTrue(
+                    differing.isEmpty,
+                    "\(url.pathExtension) in pieces of \(size): \(differing.count) samples differ, first at "
+                        + "\(differing.first?.offset ?? -1), largest by \(differing.map { abs($0.element.0 - $0.element.1) }.max() ?? 0)")
+            }
+        }
     }
 
     func testAFileThatIsntAudioCantBeRead() throws {
