@@ -163,6 +163,15 @@ final class Palette {
     @ObservationIgnored private var index = PaletteIndex()
     @ObservationIgnored private var indexedVersion = ""
     @ObservationIgnored let search = PaletteSearch()
+    /// Lets go of the search index once the palette has been shut a while.
+    @ObservationIgnored private var releaseSearch: Task<Void, Never>?
+    /// How long the palette stays shut before its search index is let go.
+    static var keepsSearchFor: Duration {
+        #if DEBUG
+            if let after = DebugRun.releaseAfter { return after }
+        #endif
+        return .seconds(10 * 60)
+    }
     /// ⌘K's text while a step is open over it.
     @ObservationIgnored private var rootText = ""
     @ObservationIgnored private var closedAt: Date?
@@ -710,6 +719,12 @@ final class Palette {
         audition?.cancel()
         model?.clips.stop()
         MainWindowController.shared.restoreFocus()
+        releaseSearch?.cancel()
+        releaseSearch = Task { [weak self] in
+            try? await Task.sleep(for: Self.keepsSearchFor)
+            guard let self, !Task.isCancelled, !self.isOpen else { return }
+            self.search.release()
+        }
     }
 
     /// Makes a row the one the open step is about.

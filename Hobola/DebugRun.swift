@@ -52,6 +52,9 @@
         /// window on the owner's screens. Windows open off screen, for an
         /// agent's private display to take.
         static let isQuiet = environment["HOBOLA_QUIET"] == "1"
+        /// `HOBOLA_RELEASE_AFTER=<seconds>`: how soon a shut window lets go of
+        /// its views and a shut palette of its search index, in place of ten minutes.
+        static let releaseAfter = environment["HOBOLA_RELEASE_AFTER"].flatMap(Double.init).map { Duration.seconds($0) }
         static let now = environment["HOBOLA_NOW"].flatMap { ISO8601DateFormatter().date(from: $0) }
 
         static func log(_ message: String) {

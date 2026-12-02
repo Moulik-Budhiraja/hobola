@@ -125,6 +125,7 @@
             case "forget": await forget(model)
             case "idle": await pause(Double(environment["HOBOLA_IDLE_SECONDS"] ?? "60") ?? 60)
             case "recheck": await recheck(model)
+            case "memory": await memory(model)
             case "real-panel": await realPanel(model)
             case "real-call": await realCall(model)
             default: log("unknown scenario \(name)")
@@ -283,6 +284,39 @@
                 await pause(1)
             }
             palette.close()
+        }
+
+        /// What Hobola lets go of in the background: a shut palette's search
+        /// index and a shut window's views. Run with HOBOLA_RELEASE_AFTER=5.
+        private static func memory(_ model: AppModel) async {
+            func footprint() -> String {
+                var info = task_vm_info_data_t()
+                var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+                _ = withUnsafeMutablePointer(to: &info) {
+                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                    }
+                }
+                return "footprint=\(info.phys_footprint / 1_048_576) MB"
+            }
+            let wait = Double(environment["HOBOLA_RELEASE_AFTER"] ?? "5") ?? 5
+            log("memory: start \(footprint())")
+            await search(model)
+            log("memory: palette shut indexed=\(model.palette.search.source != nil) \(footprint())")
+            await pause(wait + 3)
+            log("memory: palette waited indexed=\(model.palette.search.source != nil) \(footprint())")
+            navigation?.select(.people)
+            await pause(2)
+            window?.close()
+            await pause(wait + 3)
+            log("memory: window waited window=\(window != nil) \(footprint())")
+            MainWindowController.shared.show(model)
+            await pause(3)
+            log(
+                "memory: reopened window=\(window != nil) visible=\(window?.isVisible == true) "
+                    + "content=\(window?.contentView != nil) route=\(navigation.map { String(describing: $0.current) } ?? "-") \(footprint())")
+            await search(model)
+            log("memory: searched again indexed=\(model.palette.search.source != nil) \(footprint())")
         }
 
         // MARK: - Menu bar

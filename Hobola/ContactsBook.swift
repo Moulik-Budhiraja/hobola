@@ -1,6 +1,8 @@
 import AppKit
 import Contacts
+import ImageIO
 import Observation
+import UniformTypeIdentifiers
 
 /// The owner's contacts, for naming the people Hobola hears.
 ///
@@ -132,7 +134,7 @@ final class ContactsBook {
                     .trimmingCharacters(in: .whitespaces), !name.isEmpty
                 else { return }
                 people.append(Person(id: contact.identifier, name: name))
-                if let data = contact.thumbnailImageData { photos[contact.identifier] = data }
+                if let data = contact.thumbnailImageData.flatMap(Self.small) { photos[contact.identifier] = data }
             }
         } catch {
             print("Couldn't read contacts: \(error)")
@@ -141,6 +143,26 @@ final class ContactsBook {
         people.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         let me = try? store.unifiedMeContactWithKeys(toFetch: [CNContactIdentifierKey as CNKeyDescriptor])
         return (people, photos, me?.identifier)
+    }
+
+    /// Largest side of a kept picture, in pixels: the biggest face is 56
+    /// points, twice that on a Retina screen, with a little to spare.
+    nonisolated static let photoPixels = 160
+
+    /// A contact's picture shrunk to `photoPixels`. Contacts' "thumbnails"
+    /// can be over a megabyte each, and there's one for everyone in the book.
+    nonisolated static func small(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: photoPixels,
+            ] as CFDictionary)
+        else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? out as Data : nil
     }
 
     private nonisolated static func fold(_ text: String) -> String {

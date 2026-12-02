@@ -58,6 +58,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     /// Shows the window, opening `route` in it if given.
     func show(_ model: AppModel, route: Route? = nil) {
+        teardown?.cancel()
+        teardown = nil
         let window = self.window ?? makeWindow(model)
         self.window = window
         if let route {
@@ -134,7 +136,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 980, height: 560)
         window.delegate = self
 
-        let navigation = Navigation()
+        let navigation = self.navigation ?? Navigation()
         self.navigation = navigation
         input = NavigationInput(window: window, navigation: navigation, model: model)
         let hosting = NSHostingView(rootView: MainView(model: model, navigation: navigation))
@@ -259,6 +261,38 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        guard let closing = notification.object as? NSWindow, closing === window else { return }
+        teardown?.cancel()
+        teardown = Task { [weak self] in
+            try? await Task.sleep(for: Self.keepsViewsFor)
+            guard let self, !Task.isCancelled, self.window === closing, !closing.isVisible else { return }
+            self.tearDown()
+        }
+    }
+
+    /// How long a shut window keeps its views, so opening it again soon after is instant.
+    static var keepsViewsFor: Duration {
+        #if DEBUG
+            if let after = DebugRun.releaseAfter { return after }
+        #endif
+        return .seconds(10 * 60)
+    }
+    private var teardown: Task<Void, Never>?
+
+    /// Lets go of a shut window. Its views, the layers they drew and the data
+    /// they hold come to tens of megabytes, kept for as long as Hobola runs.
+    /// Showing it again builds them anew, on the page it was left on.
+    private func tearDown() {
+        input?.stop()
+        input = nil
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        audition?.cancel()
+        window?.delegate = nil
+        // Frees the name for the next window, which can't take one still in use.
+        window?.setFrameAutosaveName("")
+        window?.contentView = nil
+        window = nil
     }
 }
 

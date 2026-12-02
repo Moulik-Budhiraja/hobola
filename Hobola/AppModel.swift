@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import CoreAudio
+import CoreML
 import FluidAudio
 import Observation
 import ServiceManagement
@@ -732,10 +733,19 @@ final class AppModel {
             let asr = AsrManager()
             try await asr.loadModels(models)
 
+            // Both speaker models run on the Neural Engine. Left to choose, Core ML
+            // also puts them on the GPU, which keeps about 100 MB of buffers for as
+            // long as Hobola runs. On 60 saved utterances the Neural Engine gave the
+            // same voices (embeddings at cosine 0.9999995 or closer, the same
+            // speakers on 99.99% of frames) at the same speed. The conversation
+            // model stays as it is: its output does change there.
             let sortformer = OfflineSortformerDiarizer()
-            try await sortformer.initializeFromHuggingFace()
+            try await sortformer.initializeFromHuggingFace(computeUnits: .cpuAndNeuralEngine)
+            let embeddingConfiguration = MLModelConfiguration()
+            embeddingConfiguration.computeUnits = .cpuAndNeuralEngine
             let registry = SpeakerRegistry(
-                sortformer: sortformer, embeddingModels: try await DiarizerModels.downloadIfNeeded())
+                sortformer: sortformer,
+                embeddingModels: try await DiarizerModels.downloadIfNeeded(configuration: embeddingConfiguration))
             await registry.setOnChange { profiles in
                 Task { @MainActor [weak self] in
                     self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
@@ -1143,14 +1153,21 @@ final class AppModel {
         while isTranscribingRecording { try? await Task.sleep(for: .milliseconds(500)) }
         isTranscribingRecording = true
         defer { isTranscribingRecording = false }
-        let samples: [Float]
+        // Read a piece at a time: an hour of audio decoded at once is hundreds of megabytes.
+        let reader: RecordingReader
+        let size = Transcriber.chunkSize
+        // The first piece is read before anything is replaced, so a file that
+        // can't be read leaves the lines an earlier go added.
+        var first: [Float]
         do {
-            samples = try await Task.detached { try AudioConverter().resampleAudioFile(url) }.value
+            reader = try RecordingReader(url: url)
+            first = try await Task.detached { [reader] in try reader.read(size) }.value
         } catch {
             throw RecordingError.unreadable
         }
+        let expected = reader.expectedCount
 
-        let days = [startedAt, startedAt.addingTimeInterval(max(duration, Double(samples.count) / AudioCapture.sampleRate))]
+        let days = [startedAt, startedAt.addingTimeInterval(max(duration, Double(expected) / AudioCapture.sampleRate))]
         // Lines from an earlier go that was cut off, which may have been sorted
         // into notes and published since. They go the way Forget takes lines.
         let removed = try await store.removeSegments(fromRecording: id, on: days)
@@ -1176,18 +1193,20 @@ final class AppModel {
         }
 
         await recordingTranscriber.reset(streamStartDate: startedAt)
-        let size = Transcriber.chunkSize
         var offset = 0
-        while offset < samples.count {
-            var chunk = Array(samples[offset..<min(offset + size, samples.count)])
+        var next: [Float]? = first
+        first = []
+        while var chunk = next, !chunk.isEmpty {
+            offset += chunk.count
             if chunk.count < size { chunk += [Float](repeating: 0, count: size - chunk.count) }
             try await keep(await recordingTranscriber.process(chunk))
-            offset += size
-            progress?(min(Double(offset) / Double(samples.count), 1))
+            progress?(min(Double(offset) / Double(max(expected, 1)), 1))
+            // A file that breaks off partway keeps what came before.
+            next = try? await Task.detached { [reader] in try reader.read(size) }.value
         }
         try await keep(await recordingTranscriber.flush())
         if added > 0 {
-            await relabelSpeakers(from: startedAt, to: startedAt.addingTimeInterval(Double(samples.count) / AudioCapture.sampleRate))
+            await relabelSpeakers(from: startedAt, to: startedAt.addingTimeInterval(Double(offset) / AudioCapture.sampleRate))
         }
         return added
     }
@@ -1727,11 +1746,11 @@ final class AppModel {
                 && !callEnded
             if isOpen {
                 guard last.end > lastOpenPassThrough, now.timeIntervalSince(lastOpenPassAt) >= 120 else { continue }
-                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false))
+                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false, keepAudio: true))
                 lastOpenPassThrough = last.end
                 lastOpenPassAt = now
             } else {
-                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: true))
+                await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: true, keepAudio: false))
                 speakerPassFinishedThrough = last.end
             }
         }
@@ -1756,7 +1775,7 @@ final class AppModel {
         HangWatch.markIfSlow("speaker chunks: relabel", since: chunksStarted)
         var labelledAll = true
         for chunk in around {
-            let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false)
+            let update = await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false, keepAudio: false)
             if update.turns.isEmpty { labelledAll = false }
             await applySpeakers(update)
         }

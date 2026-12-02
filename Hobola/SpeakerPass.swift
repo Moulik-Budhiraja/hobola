@@ -73,13 +73,17 @@ actor SpeakerPass {
     }
 
     /// New speaker turns for one chunk. `learn` lets the voices refine the
-    /// saved speakers, for a conversation that has ended.
-    func label(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], learn: Bool) async -> Update {
+    /// saved speakers, for a conversation that has ended. `keepAudio` holds
+    /// on to the chunk's decoded audio for the next run, for a conversation
+    /// still going on; otherwise it's let go once this run is done, since a
+    /// long conversation's audio is over 100 MB.
+    func label(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], learn: Bool, keepAudio: Bool) async -> Update {
         // The other side of a call can't be the owner.
         let excludingOwner = chunk.first?.track == .remote
         let ids = Set(chunk.map(\.id))
         audio = audio.filter { ids.contains($0.key) }
-        guard let heard = await listen(chunk, audio: urls, keepAudio: true) else { return Update() }
+        defer { if !keepAudio { audio = [:] } }
+        guard let heard = await listen(chunk, audio: urls, keepAudio: keepAudio) else { return Update() }
         let speakers = await registry.resolve(heard.voices, learn: learn, excludingOwner: excludingOwner)
         return Update(turns: Self.turns(heard, speakers: speakers), words: heard.recovered)
     }
@@ -87,7 +91,12 @@ actor SpeakerPass {
     /// Diarizes a chunk and embeds each voice in it. `urls` has each segment's audio file.
     func listen(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], keepAudio: Bool = false) async -> Heard? {
         var heard = Heard()
+        // Sized up front: grown by doubling, a 40-minute conversation's audio
+        // would briefly need twice its 150 MB.
         var joined: [Float] = []
+        joined.reserveCapacity(chunk.reduce(0) { total, segment in
+            total + Int(segment.end.timeIntervalSince(segment.start) * 1.02 * Double(Self.rate)) + Self.joinSamples
+        })
         var placed: [(segment: TranscriptSegment, offset: TimeInterval, words: [TimedWord])] = []
         for segment in chunk {
             guard let samples = audio[segment.id] ?? urls[segment.id].flatMap({ try? AudioConverter().resampleAudioFile($0) }),
@@ -114,22 +123,28 @@ actor SpeakerPass {
         for speaker in Set(found.map(\.voice)).sorted() {
             let own = found.filter { $0.voice == speaker }
             let others = found.filter { $0.voice != speaker }
-            var solo: [Float] = []
-            var all: [Float] = []
+            // Pieces of `joined` rather than copies: a voice that talks
+            // through a long conversation would be over 100 MB copied, and
+            // only a minute of it is embedded.
+            var solo: [ArraySlice<Float>] = []
+            var all: [ArraySlice<Float>] = []
             for span in own {
-                all += Self.slice(joined, span.start, span.end)
+                all.append(Self.slice(joined, span.start, span.end))
                 var cursor = span.start
                 for other in others where other.end > cursor && other.start < span.end {
-                    if other.start > cursor { solo += Self.slice(joined, cursor, other.start) }
+                    if other.start > cursor { solo.append(Self.slice(joined, cursor, other.start)) }
                     cursor = max(cursor, other.end)
                 }
-                if cursor < span.end { solo += Self.slice(joined, cursor, span.end) }
+                if cursor < span.end { solo.append(Self.slice(joined, cursor, span.end)) }
             }
-            let clip = solo.count >= Self.minEmbeddingSamples ? solo : all
-            let embedding = clip.count >= Self.minEmbeddingSamples ? await registry.embedding(forSpeech: clip) : nil
+            let soloCount = solo.reduce(0) { $0 + $1.count }
+            let allCount = all.reduce(0) { $0 + $1.count }
+            let clip = soloCount >= Self.minEmbeddingSamples ? solo : all
+            let clipCount = soloCount >= Self.minEmbeddingSamples ? soloCount : allCount
+            let embedding = clipCount >= Self.minEmbeddingSamples ? await registry.embedding(forSpeech: clip) : nil
             voiceIndex[speaker] = heard.voices.count
             heard.voices.append(
-                HeardVoice(embedding: embedding, soloSeconds: Double(solo.count) / Double(Self.rate), date: lastDate))
+                HeardVoice(embedding: embedding, soloSeconds: Double(soloCount) / Double(Self.rate), date: lastDate))
         }
 
         // Each word goes to the voice talking at its midpoint, or the nearest
