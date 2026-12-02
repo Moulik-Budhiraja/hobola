@@ -43,6 +43,12 @@ final class NavigationInput {
         }
     }
 
+    /// Stops listening, for a window that's being let go.
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
     private func handle(_ event: NSEvent) -> Bool {
         guard let window, event.window === window else { return false }
         switch event.type {

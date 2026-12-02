@@ -251,20 +251,37 @@ actor SpeakerRegistry {
 
     // MARK: - Conversation passes
 
-    /// Embedding for a long stretch of one voice: the mean of up to six 10 s
+    /// Embedding for a long stretch of one voice, given as the pieces of
+    /// audio it's made of, laid end to end: the mean of up to six 10 s
     /// windows spread across it.
-    func embedding(forSpeech samples: [Float]) -> [Float]? {
+    func embedding(forSpeech parts: [ArraySlice<Float>]) -> [Float]? {
+        let total = parts.reduce(0) { $0 + $1.count }
         let window = Self.maxEmbeddingSamples
-        guard samples.count > window else { return embedding(for: samples) }
-        let count = min(Self.maxEmbeddingWindows, samples.count / window)
-        let step = (samples.count - window) / max(count - 1, 1)
+        guard total > window else { return embedding(for: Self.samples(0..<total, of: parts)) }
+        let count = min(Self.maxEmbeddingWindows, total / window)
+        let step = (total - window) / max(count - 1, 1)
         var sum: [Float]?
         for index in 0..<count {
             let start = index * step
-            guard let vector = embedding(for: Array(samples[start..<start + window])) else { continue }
+            guard let vector = embedding(for: Self.samples(start..<start + window, of: parts)) else { continue }
             sum = sum.map { zip($0, vector).map(+) } ?? vector
         }
         return sum.map(normalized)
+    }
+
+    /// `range` of the samples in `parts` laid end to end.
+    static func samples(_ range: Range<Int>, of parts: [ArraySlice<Float>]) -> [Float] {
+        var out: [Float] = []
+        out.reserveCapacity(range.count)
+        var offset = 0
+        for part in parts {
+            guard offset < range.upperBound else { break }
+            let lower = max(range.lowerBound, offset)
+            let upper = min(range.upperBound, offset + part.count)
+            if lower < upper { out += part[(part.startIndex + lower - offset)..<(part.startIndex + upper - offset)] }
+            offset += part.count
+        }
+        return out
     }
 
     /// Who each voice the pass heard in one conversation is. Voices match the

@@ -256,6 +256,14 @@ actor SearchEngine {
         }
     }
 
+    /// Lets go of the index.
+    func clear() {
+        source = nil
+        notes = nil
+        lines = nil
+        alternatives = [:]
+    }
+
     func search(_ query: String, filter: SearchFilter = SearchFilter()) -> SearchResults {
         var results = SearchResults(query: query)
         guard let source, let notes, let lines else { return results }
@@ -483,9 +491,24 @@ final class PaletteSearch {
             await earlier?.value
             guard self?.indexRequests == request else { return }
             let source = await Task.detached(priority: .userInitiated) { SearchSource(snapshot) }.value
+            // Let go of meanwhile.
+            guard self?.indexRequests == request else { return }
             // Set on the main thread just before the engine has it, as before.
             self?.source = source
             await engine.index(source)
+        }
+    }
+
+    /// Lets go of the index, about 30 MB with a few months of lines, while
+    /// the palette is shut. The next search builds it again.
+    func release() {
+        indexRequests += 1
+        indexedKey = ""
+        source = nil
+        let earlier = task
+        task = Task { [engine] in
+            await earlier?.value
+            await engine.clear()
         }
     }
 
