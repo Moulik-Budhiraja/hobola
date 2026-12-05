@@ -271,17 +271,4 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertTrue(text.contains("## Home · id home · you're a member"), text)
         XCTAssertTrue(AgentTools.describe([]).contains("No spaces yet"))
     }
-
-    // MARK: The command's arguments
-
-    func testCommandArgumentsReadAsKeyValuesOrJSON() throws {
-        let pairs = try HobolaCLI.toolArguments(["source=S7", "into=Jeffrey Chen", "lines=5", "is_me=false"])
-        XCTAssertEqual(pairs["source"] as? String, "S7")
-        XCTAssertEqual(pairs["into"] as? String, "Jeffrey Chen")
-        XCTAssertEqual(pairs["lines"] as? Int, 5)
-        XCTAssertEqual(pairs["is_me"] as? Bool, false)
-        let json = try HobolaCLI.toolArguments([#"{"note": "T4", "line": "L2"}"#])
-        XCTAssertEqual(json["note"] as? String, "T4")
-        XCTAssertThrowsError(try HobolaCLI.toolArguments(["S7"]))
-    }
 }

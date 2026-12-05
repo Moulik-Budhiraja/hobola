@@ -10,8 +10,8 @@ import SwiftUI
 ///     Hobola write-notes-now        write notes for closed topics that have none, then exit
 ///     Hobola agent-access install|remove
 ///                                   add or remove the hobola command and agent skill
-///     hobola <command> ...          the read-only command for coding agents, when
-///                                   started through the ~/.local/bin/hobola link
+///     hobola <command> ...          the command for coding agents, Contents/Helpers/hobola,
+///                                   when started through an older link to this binary
 @main
 enum Entry {
     static func main() {
@@ -32,7 +32,9 @@ enum Entry {
             exit(0)
         }
         if (CommandLine.arguments.first as NSString?)?.lastPathComponent == AgentAccess.commandName {
-            exit(HobolaCLI.run(arguments))
+            AgentAccess.runCommand()
+            FileHandle.standardError.write(Data("error: This copy of Hobola is missing the hobola command.\n".utf8))
+            exit(1)
         }
         switch arguments.first {
         case "topics":

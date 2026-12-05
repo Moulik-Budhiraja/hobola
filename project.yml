@@ -76,6 +76,11 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.moulik.hobola
             CFBundleURLSchemes: [hobola]
+    # The hobola command for coding agents, a Rust program in cli/.
+    postCompileScripts:
+      - name: Build the hobola command
+        script: '"$SRCROOT/scripts/build-cli.sh"'
+        basedOnDependencyAnalysis: false
     scheme:
       testTargets:
         - HobolaTests
@@ -85,6 +90,8 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
+        # cargo reads and writes all of cli/, which a sandboxed script can't.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
 
   # Unit tests run inside the app, which starts nothing while tests run.
   HobolaTests:

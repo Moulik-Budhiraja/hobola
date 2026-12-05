@@ -81,6 +81,14 @@ jobs:
       - name: Install build tool
         if: steps.resume.outputs.build == ''
         run: command -v xcodegen >/dev/null || brew install xcodegen
+      # The hobola command inside the app is Rust.
+      - name: Install Rust
+        if: steps.resume.outputs.build == ''
+        run: |
+          if ! command -v cargo >/dev/null && [[ ! -x ~/.cargo/bin/cargo ]]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build, sign, notarize and generate feed
         if: steps.resume.outputs.build == ''
         env:

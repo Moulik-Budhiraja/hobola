@@ -10,6 +10,8 @@ on:
       - 'Shared/**'
       - 'project.yml'
       - 'scripts/check-app.sh'
+      - 'scripts/build-cli.sh'
+      - 'cli/**'
       - '.github/workflows/check-app.yml'
 permissions:
   contents: read
@@ -24,6 +26,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Source checks
         run: scripts/check-app.sh
+      # The hobola command is Rust. The runner image doesn't have it yet.
+      - name: Install Rust
+        run: |
+          if ! command -v cargo >/dev/null && [[ ! -x ~/.cargo/bin/cargo ]]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Test the hobola command
+        run: cargo test --release --locked --manifest-path cli/Cargo.toml
       - name: Xcode version
         run: xcodebuild -version
       - name: Build for release
