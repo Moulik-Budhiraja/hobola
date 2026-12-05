@@ -61,7 +61,11 @@ app="$build/Hobola.xcarchive/Products/Applications/Hobola.app"
 # Releases always carry the current update key, even rebuilt from older source.
 /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $public_key" "$app/Contents/Info.plist"
 
-# Sign Sparkle's helpers from the inside out, then the app.
+# The hobola command, then Sparkle's helpers from the inside out, then the app.
+# Source from before the command was its own program has no Helpers folder.
+if [[ -e $app/Contents/Helpers/hobola ]]; then
+  codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp "$app/Contents/Helpers/hobola"
+fi
 framework="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
 for nested in "$framework/XPCServices/Downloader.xpc" "$framework/XPCServices/Installer.xpc" "$framework/Autoupdate" "$framework/Updater.app"; do
   codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp --preserve-metadata=entitlements "$nested"

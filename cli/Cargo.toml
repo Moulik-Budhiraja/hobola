@@ -1,0 +1,22 @@
+[package]
+name = "hobola"
+version = "0.1.0"
+edition = "2021"
+description = "The hobola command coding agents use to read the owner's notes and transcripts."
+publish = false
+
+[dependencies]
+# SQLite built in, with FTS5. Opening the system's copy takes ten times as long.
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+plist = { version = "1", default-features = false }
+sha2 = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
