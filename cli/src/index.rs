@@ -134,7 +134,20 @@ pub fn open(paths: &Paths) -> Result<Connection, Failure> {
 }
 
 fn create(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch("PRAGMA journal_mode = WAL")?;
+    // Commands that start together on a new index all switch it to WAL, and
+    // SQLite answers the ones that lose with busy rather than waiting.
+    let mut tries = 0;
+    while let Err(error) = db.execute_batch("PRAGMA journal_mode = WAL") {
+        let busy = matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        tries += 1;
+        if !busy || tries > 2000 {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     db.execute_batch("BEGIN IMMEDIATE")?;
     // Another command may have made it while this one waited.
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
