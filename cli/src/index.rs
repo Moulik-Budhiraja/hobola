@@ -455,7 +455,8 @@ fn import_topics(tx: &Transaction, path: &Path, touched: &mut HashSet<i64>) -> r
     }
     // What the file no longer has.
     let gone: Vec<(u128, (i64, bool))> = diff.before.drain().collect();
-    for (key, _) in gone {
+    for (key, (topic, _)) in gone {
+        diff.touched.insert(topic);
         diff.write(&uuid_text(key), None)?;
     }
     drop(diff);

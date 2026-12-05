@@ -153,6 +153,9 @@ fn open_index() -> Result<rusqlite::Connection, Failure> {
 
 fn read(command: &str, options: &Options) -> Result<Option<String>, Failure> {
     let db = open_index()?;
+    // One snapshot for the whole command, so an update the app makes meanwhile
+    // can't mix two versions of the index into one answer.
+    db.execute_batch("BEGIN; SELECT 1 FROM meta LIMIT 1;").map_err(|e| index::sql_failure("read the index", e))?;
     mark("index open");
     let library = Library::load(&db, data_dir())?;
     mark("library loaded");
