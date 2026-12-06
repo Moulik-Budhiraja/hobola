@@ -506,7 +506,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
-        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
+        TranscriptCache.remove(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Marks these lines read by `LineReview` and makes its edits, on the
@@ -526,7 +526,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
-        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
+        TranscriptCache.remove(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Rewrites one day's transcript with new speaker turns, and word timings
@@ -549,7 +549,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
-        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
+        TranscriptCache.remove(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Deletes what an iPhone recording added on these days, so a recording
@@ -581,7 +581,7 @@ actor TranscriptStore {
                 output.append(0x0A)
             }
             try output.write(to: url, options: .atomic)
-            TranscriptCache.invalidate(dayName: day, cacheDir: Self.cacheURL)
+            TranscriptCache.remove(dayName: day, cacheDir: Self.cacheURL)
         }
         return removed
     }

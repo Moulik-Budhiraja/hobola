@@ -558,10 +558,18 @@ enum TranscriptCache {
             && digit(b[8]) && digit(b[9])
     }
 
-    /// Invalidates a day's in-memory entry (used after mutations if needed).
+    /// Invalidates a day's in-memory entry (used by tests to exercise disk mmap).
     static func invalidate(dayName: String, cacheDir: URL) {
         let cachePath = cacheDir.path + "/" + dayName + ".tcache"
         lock.withLock { memoryCache[cachePath] = nil }
+    }
+
+    /// Removes a day's cached entry from memory and deletes its `.tcache` file
+    /// on disk, so rewritten or forgotten speech does not linger on disk.
+    static func remove(dayName: String, cacheDir: URL) {
+        let cachePath = cacheDir.path + "/" + dayName + ".tcache"
+        lock.withLock { memoryCache[cachePath] = nil }
+        unlink(cachePath)
     }
 
     // MARK: - Building a day cache from transcript.jsonl
@@ -864,6 +872,7 @@ private struct DayCacheBuilder {
         let savedWordStringsLen = wordStrings.count
         func rollback() -> Bool {
             hotStrings.removeSubrange(savedHotLen...)
+            internedHot = internedHot.filter { Int($0.value.0) < savedHotLen }
             turns.removeSubrange(savedTurnsLen...)
             words.removeSubrange(savedWordsLen...)
             wordStrings.removeSubrange(savedWordStringsLen...)

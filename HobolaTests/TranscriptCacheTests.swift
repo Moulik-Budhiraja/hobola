@@ -216,6 +216,37 @@ final class TranscriptCacheTests: XCTestCase {
         XCTAssertEqual(TranscriptCache.loadAll(rootURL: recordingsDir, cacheDir: cacheDir), [])
     }
 
+    func testRollbackClearsInternedStringsAndRemoveDeletesDiskCache() throws {
+        // 1. A truncated line interns language/callId/recordingId before failing.
+        // 2. A valid fallback line (offset date) interns language before triggering fallback.
+        // 3. A following normal line writes text before referencing those same interned strings.
+        let fallbackId = UUID()
+        let normalId = UUID()
+        let lines = [
+            "{\"language\":\"en\",\"callId\":\"call-truncated\",\"recordingId\":\"rec-truncated\",",
+            "{\"language\":\"hi\",\"callId\":\"call-fb\",\"recordingId\":\"rec-fb\",\"id\":\"\(fallbackId.uuidString)\",\"start\":\"2026-12-05T10:30:00.500+02:00\",\"end\":\"2026-12-05T10:30:02.500+02:00\",\"text\":\"hello fallback\",\"confidence\":0.8,\"audioFile\":\"audio/fb.m4a\"}",
+            "{\"text\":\"hello normal\",\"id\":\"\(normalId.uuidString)\",\"start\":\"2026-12-05T08:30:10.000Z\",\"end\":\"2026-12-05T08:30:12.000Z\",\"confidence\":0.9,\"audioFile\":\"audio/n.m4a\",\"language\":\"en\",\"callId\":\"call-truncated\",\"recordingId\":\"rec-truncated\"}",
+        ]
+        try writeDay("2026-12-05", lines: lines)
+
+        let loaded = TranscriptCache.loadAll(rootURL: recordingsDir, cacheDir: cacheDir)
+        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded[0].id, fallbackId)
+        XCTAssertEqual(loaded[0].language, "hi")
+        XCTAssertEqual(loaded[0].callId, "call-fb")
+        XCTAssertEqual(loaded[0].recordingId, "rec-fb")
+        XCTAssertEqual(loaded[1].id, normalId)
+        XCTAssertEqual(loaded[1].language, "en")
+        XCTAssertEqual(loaded[1].callId, "call-truncated")
+        XCTAssertEqual(loaded[1].recordingId, "rec-truncated")
+
+        // Verify disk cache is removed immediately when `remove` is called (e.g. Forget).
+        let cacheFile = cacheDir.appendingPathComponent("2026-12-05.tcache")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+        TranscriptCache.remove(dayName: "2026-12-05", cacheDir: cacheDir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+    }
+
     func testUnsortedDaysAreStillReturnedSortedByStart() throws {
         let t0 = Date(timeIntervalSince1970: 1_796_455_772.0)
         let later = TranscriptSegment(
