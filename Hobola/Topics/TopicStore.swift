@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Topics and which utterance belongs to which, saved in `topics.json` next to
@@ -23,16 +24,40 @@ actor TopicStore {
     /// Read on first use, on the store's own executor rather than whichever
     /// thread made the store: stores are made on the main thread at launch.
     private(set) lazy var data: Stored = Self.read()
+    /// Incremented whenever this store changes `data`, so readers can tell
+    /// whether their cached view of assignments and topics is still current.
+    private(set) var revision = 0
+    private var cachedAssignedIds: Set<UUID>?
+
+    private static let readCacheLock = NSLock()
+    nonisolated(unsafe) private static var readCache: (stamp: FileStamp, stored: Stored, assignedIds: Set<UUID>?)?
 
     init() {}
 
     /// What's saved, read straight from disk. Slow with a lot of topics, so
-    /// it's for background threads.
+    /// it's for background threads. Cached by file stamp so idle ticks skip
+    /// re-decoding an unchanged `topics.json`.
     nonisolated static func read() -> Stored {
-        guard let raw = try? Data(contentsOf: fileURL), let stored = try? decoder.decode(Stored.self, from: raw) else {
-            return Stored()
+        readWithIds().stored
+    }
+
+    nonisolated private static func readWithIds() -> (stored: Stored, assignedIds: Set<UUID>?) {
+        guard let stamp = FileStamp.of(path: fileURL.path) else {
+            readCacheLock.withLock { readCache = nil }
+            return (Stored(), nil)
         }
-        return stored
+        if let cached = readCacheLock.withLock({ readCache }), cached.stamp == stamp {
+            return (cached.stored, cached.assignedIds)
+        }
+        if let parsed = parseFast(path: fileURL.path) {
+            readCacheLock.withLock { readCache = (stamp, parsed.stored, parsed.assignedIds) }
+            return parsed
+        }
+        guard let raw = try? Data(contentsOf: fileURL), let stored = try? decoder.decode(Stored.self, from: raw) else {
+            return (Stored(), nil)
+        }
+        readCacheLock.withLock { readCache = (stamp, stored, nil) }
+        return (stored, nil)
     }
 
     var openTopic: Topic? {
@@ -41,6 +66,38 @@ actor TopicStore {
 
     func assignment(for segmentId: UUID) -> TopicAssignment? {
         data.assignments[segmentId.uuidString]
+    }
+
+    /// Every segment ID currently present in `data.assignments`, cached across ticks.
+    func assignedUUIDs() -> Set<UUID> {
+        if let cachedAssignedIds { return cachedAssignedIds }
+        // Touch `data` first so lazy loading runs; then reuse the UUID set built
+        // during fast parsing if available.
+        _ = data
+        if revision == 0, let stamp = FileStamp.of(path: Self.fileURL.path),
+            let cached = Self.readCacheLock.withLock({ Self.readCache }),
+            cached.stamp == stamp, let ids = cached.assignedIds
+        {
+            cachedAssignedIds = ids
+            return ids
+        }
+        var ids = Set<UUID>()
+        ids.reserveCapacity(data.assignments.count)
+        for key in data.assignments.keys {
+            if let id = UUID(uuidString: key) { ids.insert(id) }
+        }
+        cachedAssignedIds = ids
+        return ids
+    }
+
+    /// Finished calls that don't have a topic yet and are settled (or past the
+    /// settle wait), without reading any transcripts.
+    func callsNeedingTopics(_ calls: [CallRecord], now: Date = Date()) -> [CallRecord] {
+        let done = Set(data.topics.compactMap(\.callId))
+        return calls.filter { call in
+            guard let ended = call.endedAt, !done.contains(call.id) else { return false }
+            return call.speakersSettled == true || now.timeIntervalSince(ended) > Self.unsettledCallWait
+        }
     }
 
     /// Saves a finished run: its assignments, and every topic it created or changed.
@@ -233,9 +290,14 @@ actor TopicStore {
     }
 
     private func save() throws {
+        revision += 1
+        cachedAssignedIds = nil
         try FileManager.default.createDirectory(
             at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Self.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
+        if let stamp = FileStamp.of(path: Self.fileURL.path) {
+            Self.readCacheLock.withLock { Self.readCache = (stamp, data, nil) }
+        }
     }
 
     static let encoder: JSONEncoder = {
@@ -250,4 +312,544 @@ actor TopicStore {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+
+    /// Fast streaming UTF-8 parser for `topics.json`. Falls back to `JSONDecoder`
+    /// (returning `nil`) on any unexpected syntax or non-UTC date format.
+    nonisolated static func parseFast(path: String) -> (stored: Stored, assignedIds: Set<UUID>)? {
+        let fd = Darwin.open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size > 0 else { return nil }
+        let length = Int(st.st_size)
+        let mapped = Darwin.mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0)
+        guard mapped != MAP_FAILED, let raw = mapped else { return nil }
+        defer { Darwin.munmap(raw, length) }
+        let bytes = UnsafeBufferPointer(start: raw.assumingMemoryBound(to: UInt8.self), count: length)
+        var parser = TopicJSONParser(bytes: bytes)
+        return parser.parseStored()
+    }
+}
+
+private struct TopicJSONParser {
+    let bytes: UnsafeBufferPointer<UInt8>
+    var pos = 0
+
+    mutating func parseStored() -> (stored: TopicStore.Stored, assignedIds: Set<UUID>)? {
+        skipWS()
+        guard consume(0x7B) else { return nil } // '{'
+        var stored = TopicStore.Stored()
+        var assignedIds = Set<UUID>()
+        var hasNextTopicId = false
+        var hasTopics = false
+        var hasAssignments = false
+
+        skipWS()
+        if !consume(0x7D) {
+            while true {
+                skipWS()
+                guard let key = readSimpleSpan() else { return nil }
+                skipWS()
+                guard consume(0x3A) else { return nil }
+                skipWS()
+                switch key.count {
+                case 4 where key.equals("cuts"):
+                    if consumeNull() {
+                        stored.cuts = nil
+                    } else {
+                        guard consume(0x5B) else { return nil }
+                        var list: [Date] = []
+                        skipWS()
+                        if !consume(0x5D) {
+                            while true {
+                                skipWS()
+                                guard let d = readISO8601() else { return nil }
+                                list.append(d)
+                                skipWS()
+                                if consume(0x2C) { continue }
+                                guard consume(0x5D) else { return nil }
+                                break
+                            }
+                        }
+                        stored.cuts = list
+                    }
+                case 6 where key.equals("topics"):
+                    guard consume(0x5B) else { return nil }
+                    var list: [Topic] = []
+                    skipWS()
+                    if !consume(0x5D) {
+                        while true {
+                            skipWS()
+                            guard let t = readTopic() else { return nil }
+                            list.append(t)
+                            skipWS()
+                            if consume(0x2C) { continue }
+                            guard consume(0x5D) else { return nil }
+                            break
+                        }
+                    }
+                    stored.topics = list
+                    hasTopics = true
+                case 7 where key.equals("lastCut"):
+                    if consumeNull() {
+                        stored.lastCut = nil
+                    } else {
+                        guard let d = readISO8601() else { return nil }
+                        stored.lastCut = d
+                    }
+                case 11 where key.equals("nextTopicId"):
+                    guard let n = readInt() else { return nil }
+                    stored.nextTopicId = n
+                    hasNextTopicId = true
+                case 11 where key.equals("assignments"):
+                    guard consume(0x7B) else { return nil }
+                    // Estimate capacity (~100 bytes per entry) to avoid rehashing.
+                    let estimated = max(64, (bytes.count - pos) / 100)
+                    var map: [String: TopicAssignment] = [:]
+                    map.reserveCapacity(estimated)
+                    assignedIds.reserveCapacity(estimated)
+                    skipWS()
+                    if !consume(0x7D) {
+                        while true {
+                            skipWS()
+                            guard let idSpan = readSimpleSpan() else { return nil }
+                            let keyString = String(
+                                decoding: UnsafeBufferPointer(start: idSpan.base, count: idSpan.count), as: UTF8.self)
+                            if let uuid = parseUUID(idSpan) {
+                                assignedIds.insert(uuid)
+                            }
+                            skipWS()
+                            guard consume(0x3A) else { return nil }
+                            skipWS()
+                            guard let assignment = readAssignment() else { return nil }
+                            map[keyString] = assignment
+                            skipWS()
+                            if consume(0x2C) { continue }
+                            guard consume(0x7D) else { return nil }
+                            break
+                        }
+                    }
+                    stored.assignments = map
+                    hasAssignments = true
+                default:
+                    return nil
+                }
+                skipWS()
+                if consume(0x2C) { continue }
+                guard consume(0x7D) else { return nil }
+                break
+            }
+        }
+        skipWS()
+        guard pos == bytes.count, hasNextTopicId, hasTopics, hasAssignments else { return nil }
+        return (stored, assignedIds)
+    }
+
+    private mutating func readTopic() -> Topic? {
+        guard consume(0x7B) else { return nil }
+        var id: Int?
+        var title: String?
+        var description: String?
+        var continues: Int?
+        var isClosed: Bool?
+        var firstLineAt: Date?
+        var lastLineAt: Date?
+        var createdAt: Date?
+        var updatedAt: Date?
+        var callId: String?
+        var manualTitle: String?
+
+        skipWS()
+        if !consume(0x7D) {
+            while true {
+                skipWS()
+                guard let key = readSimpleSpan() else { return nil }
+                skipWS()
+                guard consume(0x3A) else { return nil }
+                skipWS()
+                switch key.count {
+                case 2 where key.equals("id"):
+                    guard let v = readInt() else { return nil }
+                    id = v
+                case 5 where key.equals("title"):
+                    guard let v = readString() else { return nil }
+                    title = v
+                case 6 where key.equals("callId"):
+                    if !consumeNull() {
+                        guard let v = readString() else { return nil }
+                        callId = v
+                    }
+                case 8 where key.equals("isClosed"):
+                    guard let v = readBool() else { return nil }
+                    isClosed = v
+                case 9 where key.equals("continues"):
+                    if !consumeNull() {
+                        guard let v = readInt() else { return nil }
+                        continues = v
+                    }
+                case 9 where key.equals("createdAt"):
+                    guard let v = readISO8601() else { return nil }
+                    createdAt = v
+                case 9 where key.equals("updatedAt"):
+                    guard let v = readISO8601() else { return nil }
+                    updatedAt = v
+                case 10 where key.equals("lastLineAt"):
+                    guard let v = readISO8601() else { return nil }
+                    lastLineAt = v
+                case 11 where key.equals("description"):
+                    guard let v = readString() else { return nil }
+                    description = v
+                case 11 where key.equals("firstLineAt"):
+                    guard let v = readISO8601() else { return nil }
+                    firstLineAt = v
+                case 11 where key.equals("manualTitle"):
+                    if !consumeNull() {
+                        guard let v = readString() else { return nil }
+                        manualTitle = v
+                    }
+                default:
+                    return nil
+                }
+                skipWS()
+                if consume(0x2C) { continue }
+                guard consume(0x7D) else { return nil }
+                break
+            }
+        }
+        guard let id, let title, let description, let isClosed,
+            let firstLineAt, let lastLineAt, let createdAt, let updatedAt
+        else { return nil }
+        return Topic(
+            id: id, title: title, description: description, continues: continues, isClosed: isClosed,
+            firstLineAt: firstLineAt, lastLineAt: lastLineAt, createdAt: createdAt, updatedAt: updatedAt,
+            callId: callId, manualTitle: manualTitle)
+    }
+
+    private mutating func readAssignment() -> TopicAssignment? {
+        guard consume(0x7B) else { return nil }
+        var kind: TopicAssignment.Kind?
+        var topic: Int?
+        var note: String?
+        var isManual: Bool?
+
+        skipWS()
+        if !consume(0x7D) {
+            while true {
+                skipWS()
+                guard let key = readSimpleSpan() else { return nil }
+                skipWS()
+                guard consume(0x3A) else { return nil }
+                skipWS()
+                switch key.count {
+                case 4 where key.equals("kind"):
+                    guard let v = readSimpleSpan() else { return nil }
+                    if v.equals("topic") {
+                        kind = .topic
+                    } else if v.equals("aside") {
+                        kind = .aside
+                    } else if v.equals("noise") {
+                        kind = .noise
+                    } else {
+                        return nil
+                    }
+                case 4 where key.equals("note"):
+                    if !consumeNull() {
+                        guard let v = readString() else { return nil }
+                        note = v
+                    }
+                case 5 where key.equals("topic"):
+                    if !consumeNull() {
+                        guard let v = readInt() else { return nil }
+                        topic = v
+                    }
+                case 8 where key.equals("isManual"):
+                    if !consumeNull() {
+                        guard let v = readBool() else { return nil }
+                        isManual = v
+                    }
+                default:
+                    return nil
+                }
+                skipWS()
+                if consume(0x2C) { continue }
+                guard consume(0x7D) else { return nil }
+                break
+            }
+        }
+        guard let kind else { return nil }
+        return TopicAssignment(kind: kind, topic: topic, note: note, isManual: isManual)
+    }
+
+    private struct Span {
+        let base: UnsafePointer<UInt8>
+        let count: Int
+
+        @inline(__always)
+        func equals(_ literal: StaticString) -> Bool {
+            guard count == literal.utf8CodeUnitCount else { return false }
+            let target = literal.utf8Start
+            for i in 0..<count where base[i] != target[i] { return false }
+            return true
+        }
+    }
+
+    @inline(__always)
+    private mutating func skipWS() {
+        while pos < bytes.count {
+            let c = bytes[pos]
+            if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
+                pos += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    @inline(__always)
+    private mutating func consume(_ byte: UInt8) -> Bool {
+        guard pos < bytes.count && bytes[pos] == byte else { return false }
+        pos += 1
+        return true
+    }
+
+    @inline(__always)
+    private mutating func consumeNull() -> Bool {
+        guard pos + 4 <= bytes.count,
+            bytes[pos] == 0x6E, bytes[pos + 1] == 0x75, bytes[pos + 2] == 0x6C, bytes[pos + 3] == 0x6C
+        else { return false }
+        pos += 4
+        return true
+    }
+
+    @inline(__always)
+    private mutating func readBool() -> Bool? {
+        if pos + 4 <= bytes.count,
+            bytes[pos] == 0x74, bytes[pos + 1] == 0x72, bytes[pos + 2] == 0x75, bytes[pos + 3] == 0x65
+        {
+            pos += 4
+            return true
+        }
+        if pos + 5 <= bytes.count,
+            bytes[pos] == 0x66, bytes[pos + 1] == 0x61, bytes[pos + 2] == 0x6C,
+            bytes[pos + 3] == 0x73, bytes[pos + 4] == 0x65
+        {
+            pos += 5
+            return false
+        }
+        return nil
+    }
+
+    @inline(__always)
+    private mutating func readInt() -> Int? {
+        guard pos < bytes.count else { return nil }
+        var neg = false
+        if bytes[pos] == 0x2D {
+            neg = true
+            pos += 1
+        }
+        let start = pos
+        var value = 0
+        while pos < bytes.count {
+            let c = bytes[pos]
+            guard c >= 0x30 && c <= 0x39 else { break }
+            let digit = Int(c - 0x30)
+            let (mul, overflow1) = value.multipliedReportingOverflow(by: 10)
+            if overflow1 { return nil }
+            let (add, overflow2) = mul.addingReportingOverflow(digit)
+            if overflow2 { return nil }
+            value = add
+            pos += 1
+        }
+        guard pos > start else { return nil }
+        return neg ? -value : value
+    }
+
+    @inline(__always)
+    private mutating func readSimpleSpan() -> Span? {
+        guard pos < bytes.count && bytes[pos] == 0x22 else { return nil }
+        pos += 1
+        let start = pos
+        while pos < bytes.count {
+            let c = bytes[pos]
+            if c == 0x22 {
+                let span = Span(base: bytes.baseAddress! + start, count: pos - start)
+                pos += 1
+                return span
+            }
+            if c == 0x5C || c < 0x20 { return nil }
+            pos += 1
+        }
+        return nil
+    }
+
+    private mutating func readString() -> String? {
+        guard pos < bytes.count && bytes[pos] == 0x22 else { return nil }
+        pos += 1
+        let start = pos
+        var hasEscape = false
+        while pos < bytes.count {
+            let c = bytes[pos]
+            if c == 0x22 {
+                if !hasEscape {
+                    let s = String(
+                        decoding: UnsafeBufferPointer(start: bytes.baseAddress! + start, count: pos - start),
+                        as: UTF8.self)
+                    pos += 1
+                    return s
+                }
+                break
+            }
+            if c == 0x5C {
+                hasEscape = true
+                pos += 1
+                guard pos < bytes.count else { return nil }
+                pos += 1
+                continue
+            }
+            if c < 0x20 { return nil }
+            pos += 1
+        }
+        guard hasEscape else { return nil }
+        // Re-scan with unescaping into a temporary UTF-8 buffer.
+        pos = start
+        var buf: [UInt8] = []
+        var chunkStart = pos
+        while pos < bytes.count {
+            let c = bytes[pos]
+            if c == 0x22 {
+                if pos > chunkStart {
+                    buf.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[chunkStart..<pos]))
+                }
+                pos += 1
+                return String(decoding: buf, as: UTF8.self)
+            }
+            if c == 0x5C {
+                if pos > chunkStart {
+                    buf.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[chunkStart..<pos]))
+                }
+                pos += 1
+                guard pos < bytes.count else { return nil }
+                let esc = bytes[pos]
+                pos += 1
+                switch esc {
+                case 0x22: buf.append(0x22)
+                case 0x5C: buf.append(0x5C)
+                case 0x2F: buf.append(0x2F)
+                case 0x62: buf.append(0x08)
+                case 0x66: buf.append(0x0C)
+                case 0x6E: buf.append(0x0A)
+                case 0x72: buf.append(0x0D)
+                case 0x74: buf.append(0x09)
+                case 0x75:
+                    guard let u1 = readHex4() else { return nil }
+                    let scalarValue: UInt32
+                    if u1 >= 0xD800 && u1 <= 0xDBFF {
+                        guard pos + 2 <= bytes.count, bytes[pos] == 0x5C, bytes[pos + 1] == 0x75 else { return nil }
+                        pos += 2
+                        guard let u2 = readHex4(), u2 >= 0xDC00 && u2 <= 0xDFFF else { return nil }
+                        scalarValue = 0x10000 + ((UInt32(u1) - 0xD800) << 10) + (UInt32(u2) - 0xDC00)
+                    } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
+                        return nil
+                    } else {
+                        scalarValue = UInt32(u1)
+                    }
+                    guard let scalar = UnicodeScalar(scalarValue) else { return nil }
+                    for byte in scalar.utf8 { buf.append(byte) }
+                default:
+                    return nil
+                }
+                chunkStart = pos
+                continue
+            }
+            pos += 1
+        }
+        return nil
+    }
+
+    @inline(__always)
+    private mutating func readHex4() -> UInt16? {
+        guard pos + 4 <= bytes.count else { return nil }
+        var val: UInt16 = 0
+        for _ in 0..<4 {
+            guard let n = hexNibble(bytes[pos]) else { return nil }
+            val = (val << 4) | UInt16(n)
+            pos += 1
+        }
+        return val
+    }
+
+    @inline(__always)
+    private func hexNibble(_ c: UInt8) -> UInt8? {
+        if c >= 0x30 && c <= 0x39 { return c - 0x30 }
+        if c >= 0x41 && c <= 0x46 { return c - 0x41 + 10 }
+        if c >= 0x61 && c <= 0x66 { return c - 0x61 + 10 }
+        return nil
+    }
+
+    private func parseUUID(_ span: Span) -> UUID? {
+        guard span.count == 36 else { return nil }
+        let b = span.base
+        guard b[8] == 0x2D && b[13] == 0x2D && b[18] == 0x2D && b[23] == 0x2D else { return nil }
+        @inline(__always)
+        func byteAt(_ i: Int) -> UInt8? {
+            guard let hi = hexNibble(b[i]), let lo = hexNibble(b[i + 1]) else { return nil }
+            return (hi << 4) | lo
+        }
+        guard let b0 = byteAt(0), let b1 = byteAt(2), let b2 = byteAt(4), let b3 = byteAt(6),
+            let b4 = byteAt(9), let b5 = byteAt(11),
+            let b6 = byteAt(14), let b7 = byteAt(16),
+            let b8 = byteAt(19), let b9 = byteAt(21),
+            let b10 = byteAt(24), let b11 = byteAt(26), let b12 = byteAt(28),
+            let b13 = byteAt(30), let b14 = byteAt(32), let b15 = byteAt(34)
+        else { return nil }
+        return UUID(uuid: (b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15))
+    }
+
+    private mutating func readISO8601() -> Date? {
+        guard let span = readSimpleSpan() else { return nil }
+        let b = span.base
+        guard span.count == 20 || span.count == 24,
+            b[4] == 0x2D, b[7] == 0x2D, b[10] == 0x54, b[13] == 0x3A, b[16] == 0x3A
+        else { return nil }
+        @inline(__always)
+        func d(_ i: Int) -> Int64? {
+            let c = b[i]
+            guard c >= 0x30 && c <= 0x39 else { return nil }
+            return Int64(c - 0x30)
+        }
+        guard let y0 = d(0), let y1 = d(1), let y2 = d(2), let y3 = d(3),
+            let m0 = d(5), let m1 = d(6),
+            let d0 = d(8), let d1 = d(9),
+            let h0 = d(11), let h1 = d(12),
+            let n0 = d(14), let n1 = d(15),
+            let s0 = d(17), let s1 = d(18)
+        else { return nil }
+        var millis: Int64 = 0
+        if span.count == 20 {
+            guard b[19] == 0x5A else { return nil }
+        } else {
+            guard b[19] == 0x2E, b[23] == 0x5A,
+                let f0 = d(20), let f1 = d(21), let f2 = d(22)
+            else { return nil }
+            millis = f0 * 100 + f1 * 10 + f2
+        }
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let month = m0 * 10 + m1
+        let day = d0 * 10 + d1
+        let hour = h0 * 10 + h1
+        let minute = n0 * 10 + n1
+        let second = s0 * 10 + s1
+        guard month >= 1 && month <= 12 && day >= 1 && day <= 31
+            && hour <= 23 && minute <= 59 && second <= 59
+        else { return nil }
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mp = (month + 9) % 12
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let daysSince1970 = era * 146097 + doe - 719468
+        let secondsSince1970 = daysSince1970 * 86400 + hour * 3600 + minute * 60 + second
+        return Date(timeIntervalSince1970: Double(secondsSince1970) + Double(millis) / 1000.0)
+    }
 }

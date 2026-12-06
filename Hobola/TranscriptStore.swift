@@ -1,34 +1,361 @@
 import AVFoundation
 import Foundation
 
-struct TranscriptSegment: Codable, Identifiable, Hashable {
-    let id: UUID
-    let start: Date
-    let end: Date
-    let text: String
-    let confidence: Float
+struct TranscriptSegment: Codable, Identifiable, Hashable, @unchecked Sendable {
+    private enum Storage {
+        case cached(CachedDay, UInt32)
+        case owned(Owned)
+    }
+
+    private final class Owned {
+        let id: UUID
+        let start: Date
+        let end: Date
+        let text: String
+        let confidence: Float
+        let audioFile: String
+        var turns: [SpeakerTurn]?
+        var recordingId: String?
+        var words: [TimedWord]?
+        var language: String?
+        var heardAs: String?
+        var callId: String?
+        var track: CallTrack?
+        var reviewed: Bool?
+
+        init(
+            id: UUID, start: Date, end: Date, text: String, confidence: Float, audioFile: String,
+            turns: [SpeakerTurn]?, recordingId: String?, words: [TimedWord]?, language: String?,
+            heardAs: String?, callId: String?, track: CallTrack?, reviewed: Bool?
+        ) {
+            self.id = id
+            self.start = start
+            self.end = end
+            self.text = text
+            self.confidence = confidence
+            self.audioFile = audioFile
+            self.turns = turns
+            self.recordingId = recordingId
+            self.words = words
+            self.language = language
+            self.heardAs = heardAs
+            self.callId = callId
+            self.track = track
+            self.reviewed = reviewed
+        }
+
+        convenience init(from day: CachedDay, index: Int) {
+            self.init(
+                id: day.id(at: index),
+                start: day.start(at: index),
+                end: day.end(at: index),
+                text: day.text(at: index),
+                confidence: day.confidence(at: index),
+                audioFile: day.audioFile(at: index),
+                turns: day.turns(at: index),
+                recordingId: day.recordingId(at: index),
+                words: day.words(at: index),
+                language: day.language(at: index),
+                heardAs: day.heardAs(at: index),
+                callId: day.callId(at: index),
+                track: day.track(at: index),
+                reviewed: day.reviewed(at: index))
+        }
+
+        func copy() -> Owned {
+            Owned(
+                id: id, start: start, end: end, text: text, confidence: confidence, audioFile: audioFile,
+                turns: turns, recordingId: recordingId, words: words, language: language,
+                heardAs: heardAs, callId: callId, track: track, reviewed: reviewed)
+        }
+    }
+
+    private nonisolated(unsafe) static let placeholder = Owned(
+        id: UUID(), start: .distantPast, end: .distantPast, text: "", confidence: 0, audioFile: "",
+        turns: nil, recordingId: nil, words: nil, language: nil, heardAs: nil, callId: nil, track: nil, reviewed: nil)
+
+    private var storage: Storage
+
+    init(
+        id: UUID,
+        start: Date,
+        end: Date,
+        text: String,
+        confidence: Float,
+        audioFile: String,
+        turns: [SpeakerTurn]? = nil,
+        recordingId: String? = nil,
+        words: [TimedWord]? = nil,
+        language: String? = nil,
+        heardAs: String? = nil,
+        callId: String? = nil,
+        track: CallTrack? = nil,
+        reviewed: Bool? = nil
+    ) {
+        self.storage = .owned(
+            Owned(
+                id: id, start: start, end: end, text: text, confidence: confidence, audioFile: audioFile,
+                turns: turns, recordingId: recordingId, words: words, language: language,
+                heardAs: heardAs, callId: callId, track: track, reviewed: reviewed))
+    }
+
+    init(cached day: CachedDay, index: UInt32) {
+        self.storage = .cached(day, index)
+    }
+
+    var id: UUID {
+        switch storage {
+        case .cached(let day, let index): day.id(at: Int(index))
+        case .owned(let box): box.id
+        }
+    }
+
+    var start: Date {
+        switch storage {
+        case .cached(let day, let index): day.start(at: Int(index))
+        case .owned(let box): box.start
+        }
+    }
+
+    var end: Date {
+        switch storage {
+        case .cached(let day, let index): day.end(at: Int(index))
+        case .owned(let box): box.end
+        }
+    }
+
+    var text: String {
+        switch storage {
+        case .cached(let day, let index): day.text(at: Int(index))
+        case .owned(let box): box.text
+        }
+    }
+
+    var confidence: Float {
+        switch storage {
+        case .cached(let day, let index): day.confidence(at: Int(index))
+        case .owned(let box): box.confidence
+        }
+    }
+
     /// Path of the segment's audio, relative to the day folder.
-    let audioFile: String
+    var audioFile: String {
+        switch storage {
+        case .cached(let day, let index): day.audioFile(at: Int(index))
+        case .owned(let box): box.audioFile
+        }
+    }
+
     /// Who said what. Missing on segments recorded before speaker detection existed.
-    var turns: [SpeakerTurn]?
+    var turns: [SpeakerTurn]? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.turns(at: Int(index))
+            case .owned(let box): box.turns
+            }
+        }
+        set { uniqueOwned().turns = newValue }
+    }
+
+    /// Whether `turns` is non-nil, without decoding the turns array.
+    var hasTurns: Bool {
+        switch storage {
+        case .cached(let day, let index): day.hasTurns(at: Int(index))
+        case .owned(let box): box.turns != nil
+        }
+    }
+
     /// The iPhone recording it was transcribed from. Nil when this Mac heard it.
-    var recordingId: String? = nil
+    var recordingId: String? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.recordingId(at: Int(index))
+            case .owned(let box): box.recordingId
+            }
+        }
+        set { uniqueOwned().recordingId = newValue }
+    }
+
     /// Every word with its time, so speakers can be decided again later.
     /// Missing on segments saved before words were kept.
-    var words: [TimedWord]? = nil
+    var words: [TimedWord]? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.words(at: Int(index))
+            case .owned(let box): box.words
+            }
+        }
+        set { uniqueOwned().words = newValue }
+    }
+
     /// Set once `LanguagePass` has looked at a line that didn't read as
     /// English: "hi" or "zh" when it was transcribed again in that language,
     /// "en" when it was left as it was.
-    var language: String? = nil
+    var language: String? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.language(at: Int(index))
+            case .owned(let box): box.language
+            }
+        }
+        set { uniqueOwned().language = newValue }
+    }
+
     /// What the English transcriber wrote, kept when the text was replaced.
-    var heardAs: String? = nil
+    var heardAs: String? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.heardAs(at: Int(index))
+            case .owned(let box): box.heardAs
+            }
+        }
+        set { uniqueOwned().heardAs = newValue }
+    }
+
     /// The call it was said on. Nil for in-person speech.
-    var callId: String? = nil
+    var callId: String? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.callId(at: Int(index))
+            case .owned(let box): box.callId
+            }
+        }
+        set { uniqueOwned().callId = newValue }
+    }
+
+    /// Whether `callId` is non-nil, without allocating a string.
+    var hasCallId: Bool {
+        switch storage {
+        case .cached(let day, let index): day.hasCallId(at: Int(index))
+        case .owned(let box): box.callId != nil
+        }
+    }
+
     /// Which side of the call: the owner's microphone or the call's audio.
-    var track: CallTrack? = nil
+    var track: CallTrack? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.track(at: Int(index))
+            case .owned(let box): box.track
+            }
+        }
+        set { uniqueOwned().track = newValue }
+    }
+
     /// Set once `LineReview` has read the line in context and fixed what it
     /// could, whether or not it changed anything.
-    var reviewed: Bool? = nil
+    var reviewed: Bool? {
+        get {
+            switch storage {
+            case .cached(let day, let index): day.reviewed(at: Int(index))
+            case .owned(let box): box.reviewed
+            }
+        }
+        set { uniqueOwned().reviewed = newValue }
+    }
+
+    private mutating func takeOwned() -> Owned? {
+        guard case .owned(let box) = storage else { return nil }
+        storage = .owned(Self.placeholder)
+        return box
+    }
+
+    private mutating func uniqueOwned() -> Owned {
+        if var box = takeOwned() {
+            if !isKnownUniquelyReferenced(&box) {
+                box = box.copy()
+            }
+            storage = .owned(box)
+            return box
+        }
+        guard case .cached(let day, let index) = storage else {
+            fatalError("Unreachable storage state")
+        }
+        let owned = Owned(from: day, index: Int(index))
+        storage = .owned(owned)
+        return owned
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, start, end, text, confidence, audioFile, turns, recordingId, words, language, heardAs, callId, track,
+            reviewed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            start: try c.decode(Date.self, forKey: .start),
+            end: try c.decode(Date.self, forKey: .end),
+            text: try c.decode(String.self, forKey: .text),
+            confidence: try c.decode(Float.self, forKey: .confidence),
+            audioFile: try c.decode(String.self, forKey: .audioFile),
+            turns: try c.decodeIfPresent([SpeakerTurn].self, forKey: .turns),
+            recordingId: try c.decodeIfPresent(String.self, forKey: .recordingId),
+            words: try c.decodeIfPresent([TimedWord].self, forKey: .words),
+            language: try c.decodeIfPresent(String.self, forKey: .language),
+            heardAs: try c.decodeIfPresent(String.self, forKey: .heardAs),
+            callId: try c.decodeIfPresent(String.self, forKey: .callId),
+            track: try c.decodeIfPresent(CallTrack.self, forKey: .track),
+            reviewed: try c.decodeIfPresent(Bool.self, forKey: .reviewed))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(start, forKey: .start)
+        try c.encode(end, forKey: .end)
+        try c.encode(text, forKey: .text)
+        try c.encode(confidence, forKey: .confidence)
+        try c.encode(audioFile, forKey: .audioFile)
+        try c.encodeIfPresent(turns, forKey: .turns)
+        try c.encodeIfPresent(recordingId, forKey: .recordingId)
+        try c.encodeIfPresent(words, forKey: .words)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(heardAs, forKey: .heardAs)
+        try c.encodeIfPresent(callId, forKey: .callId)
+        try c.encodeIfPresent(track, forKey: .track)
+        try c.encodeIfPresent(reviewed, forKey: .reviewed)
+    }
+
+    static func == (lhs: TranscriptSegment, rhs: TranscriptSegment) -> Bool {
+        if case .cached(let ld, let li) = lhs.storage, case .cached(let rd, let ri) = rhs.storage,
+            ld === rd && li == ri
+        {
+            return true
+        }
+        return lhs.id == rhs.id
+            && lhs.start == rhs.start
+            && lhs.end == rhs.end
+            && lhs.text == rhs.text
+            && lhs.confidence == rhs.confidence
+            && lhs.audioFile == rhs.audioFile
+            && lhs.turns == rhs.turns
+            && lhs.recordingId == rhs.recordingId
+            && lhs.words == rhs.words
+            && lhs.language == rhs.language
+            && lhs.heardAs == rhs.heardAs
+            && lhs.callId == rhs.callId
+            && lhs.track == rhs.track
+            && lhs.reviewed == rhs.reviewed
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(start)
+        hasher.combine(end)
+        hasher.combine(text)
+        hasher.combine(confidence)
+        hasher.combine(audioFile)
+        hasher.combine(turns)
+        hasher.combine(recordingId)
+        hasher.combine(words)
+        hasher.combine(language)
+        hasher.combine(heardAs)
+        hasher.combine(callId)
+        hasher.combine(track)
+        hasher.combine(reviewed)
+    }
 }
 
 /// One transcribed word. Times are seconds from the utterance start.
@@ -59,8 +386,9 @@ actor TranscriptStore {
     }()
 
     static let rootURL = dataURL.appendingPathComponent("Recordings", isDirectory: true)
+    static let cacheURL = TranscriptCache.cacheURL(in: dataURL)
 
-    private let encoder: JSONEncoder = {
+    private lazy var encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
@@ -69,7 +397,14 @@ actor TranscriptStore {
         return encoder
     }()
 
-    private let decoder = TranscriptStore.segmentDecoder
+    private lazy var decoder = TranscriptStore.segmentDecoder
+    private static let fallbackDecoderLock = NSLock()
+
+    nonisolated static func fallbackDecode(_ data: Data) throws -> TranscriptSegment {
+        try fallbackDecoderLock.withLock {
+            try segmentDecoder.decode(TranscriptSegment.self, from: data)
+        }
+    }
 
     private nonisolated(unsafe) static let segmentDecoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -87,7 +422,8 @@ actor TranscriptStore {
         _ utterance: Utterance, recordingId: String? = nil, call: (id: String, track: CallTrack)? = nil
     ) throws -> TranscriptSegment {
         let id = UUID()
-        let dayURL = Self.dayURL(for: utterance.start)
+        let dayName = Self.dayFormatter.string(from: utterance.start)
+        let dayURL = Self.rootURL.appendingPathComponent(dayName, isDirectory: true)
         let audioDir = dayURL.appendingPathComponent("audio", isDirectory: true)
         try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
 
@@ -99,38 +435,49 @@ actor TranscriptStore {
             confidence: utterance.confidence, audioFile: audioName, turns: utterance.turns,
             recordingId: recordingId, words: utterance.words, callId: call?.id, track: call?.track)
         try append(segment, to: dayURL.appendingPathComponent("transcript.jsonl"))
+        TranscriptCache.invalidate(dayName: dayName, cacheDir: Self.cacheURL)
         return segment
     }
 
     func loadSegments(for day: Date) -> [TranscriptSegment] {
-        let url = Self.dayURL(for: day).appendingPathComponent("transcript.jsonl")
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
-            return []
+        let dayName = Self.dayFormatter.string(from: day)
+        return TranscriptCache.loadDay(dayName: dayName, rootURL: Self.rootURL, cacheDir: Self.cacheURL)?.segments() ?? []
+    }
+
+    /// Every saved segment, oldest first, loaded from the per-day binary cache.
+    func loadAllSegments() -> [TranscriptSegment] {
+        TranscriptCache.loadAll(rootURL: Self.rootURL, cacheDir: Self.cacheURL)
+    }
+
+    /// Cached days in chronological order, for readers that inspect headers or
+    /// index fields without materialising every segment.
+    func loadCachedDays() -> [CachedDay] {
+        TranscriptCache.loadAllDays(rootURL: Self.rootURL, cacheDir: Self.cacheURL)
+    }
+
+    /// Days that still have at least one utterance without speaker turns.
+    func loadDaysWithMissingTurns() -> [(day: Date, segments: [TranscriptSegment])] {
+        var pending: [(Date, [TranscriptSegment])] = []
+        for name in TranscriptCache.dayDirectoryNames(at: Self.rootURL.path) {
+            guard let cached = TranscriptCache.loadDay(dayName: name, rootURL: Self.rootURL, cacheDir: Self.cacheURL),
+                cached.hasMissingTurns,
+                let day = Self.dayFormatter.date(from: name)
+            else { continue }
+            let missing = cached.segments().filter { !$0.hasTurns }
+            if !missing.isEmpty { pending.append((day, missing)) }
         }
-        return text.split(separator: "\n").compactMap { line in
-            try? decoder.decode(TranscriptSegment.self, from: Data(line.utf8))
-        }
+        return pending
     }
 
     /// Every saved segment, oldest first, read straight from disk. For readers
     /// outside the app's actors, like the `hobola` command.
     nonisolated static func allSegments() -> [TranscriptSegment] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
-        var segments: [TranscriptSegment] = []
-        for name in names where dayFormatter.date(from: name) != nil {
-            let url = rootURL.appendingPathComponent(name).appendingPathComponent("transcript.jsonl")
-            guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
-            segments += text.split(separator: "\n").compactMap { line in
-                try? segmentDecoder.decode(TranscriptSegment.self, from: Data(line.utf8))
-            }
-        }
-        return segments.sorted { $0.start < $1.start }
+        TranscriptCache.loadAll(rootURL: rootURL, cacheDir: cacheURL)
     }
 
     /// Every day that has a transcript, oldest first.
     func days() -> [Date] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.rootURL.path)) ?? []
-        return names.compactMap { Self.dayFormatter.date(from: $0) }.sorted()
+        TranscriptCache.dayDirectoryNames(at: Self.rootURL.path).compactMap { Self.dayFormatter.date(from: $0) }
     }
 
     nonisolated func audioURL(for segment: TranscriptSegment) -> URL {
@@ -159,6 +506,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
+        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Marks these lines read by `LineReview` and makes its edits, on the
@@ -178,6 +526,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
+        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Rewrites one day's transcript with new speaker turns, and word timings
@@ -200,6 +549,7 @@ actor TranscriptStore {
             output.append(0x0A)
         }
         try output.write(to: url, options: .atomic)
+        TranscriptCache.invalidate(dayName: Self.dayFormatter.string(from: day), cacheDir: Self.cacheURL)
     }
 
     /// Deletes what an iPhone recording added on these days, so a recording
@@ -231,6 +581,7 @@ actor TranscriptStore {
                 output.append(0x0A)
             }
             try output.write(to: url, options: .atomic)
+            TranscriptCache.invalidate(dayName: day, cacheDir: Self.cacheURL)
         }
         return removed
     }

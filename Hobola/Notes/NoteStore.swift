@@ -24,12 +24,23 @@ actor NoteStore {
     /// thread made the store: stores are made on the main thread at launch.
     private(set) lazy var data: Stored = Self.read()
 
+    private static let readCacheLock = NSLock()
+    nonisolated(unsafe) private static var readCache: (stamp: FileStamp, stored: Stored)?
+
     init() {}
 
     /// What's saved, read straight from disk, for background threads.
     nonisolated static func read() -> Stored {
+        guard let stamp = FileStamp.of(path: fileURL.path) else {
+            readCacheLock.withLock { readCache = nil }
+            return Stored()
+        }
+        if let cached = readCacheLock.withLock({ readCache }), cached.stamp == stamp {
+            return cached.stored
+        }
         guard let raw = try? Data(contentsOf: fileURL), let stored = try? TopicStore.decoder.decode(Stored.self, from: raw)
         else { return Stored() }
+        readCacheLock.withLock { readCache = (stamp, stored) }
         return stored
     }
 

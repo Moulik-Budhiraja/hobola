@@ -56,8 +56,57 @@ enum Entry {
                 exit(1)
             }
         case "segment-now":
-            runBlocking { for outcome in await Segmenter().runUntilCaughtUp() { print(outcome) } }
+            #if DEBUG
+                let pinnedNow = DebugRun.now
+                let ticks: Int = {
+                    let rest = Array(arguments.dropFirst())
+                    if let idx = rest.firstIndex(of: "--ticks"), idx + 1 < rest.count, let n = Int(rest[idx + 1]), n > 0 {
+                        return n
+                    }
+                    return 1
+                }()
+                runBlocking {
+                    let segmenter = Segmenter()
+                    for _ in 0..<ticks {
+                        for outcome in await segmenter.runUntilCaughtUp(now: { pinnedNow ?? Date() }) { print(outcome) }
+                    }
+                }
+            #else
+                runBlocking { for outcome in await Segmenter().runUntilCaughtUp() { print(outcome) } }
+            #endif
         #if DEBUG
+            case "dump-segments":
+                let countOnly = arguments.dropFirst().contains("--count")
+                let showTiming = arguments.dropFirst().contains("--timing")
+                runBlocking {
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    let all = await TranscriptStore().loadAllSegments()
+                    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                    if countOnly {
+                        if showTiming {
+                            print("\(all.count) segments in \(String(format: "%.2f", elapsedMs)) ms")
+                        } else {
+                            print(all.count)
+                        }
+                        return
+                    }
+                    let formatter = ISO8601DateFormatter()
+                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys]
+                    encoder.dateEncodingStrategy = .custom { date, encoder in
+                        var container = encoder.singleValueContainer()
+                        try container.encode(formatter.string(from: date))
+                    }
+                    var out = Data()
+                    for segment in all {
+                        if let line = try? encoder.encode(segment) {
+                            out.append(line)
+                            out.append(0x0A)
+                        }
+                    }
+                    FileHandle.standardOutput.write(out)
+                }
             case "language-check":
                 // Hobola language-check <audio file>...  what LanguagePass makes of each.
                 let files = Array(arguments.dropFirst())

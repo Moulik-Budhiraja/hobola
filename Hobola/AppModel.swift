@@ -675,11 +675,7 @@ final class AppModel {
     // MARK: - Pipeline
 
     private func start() async {
-        var all: [TranscriptSegment] = []
-        for day in await store.days() {
-            all += await store.loadSegments(for: day)
-        }
-        segments = all.sorted { $0.start < $1.start }
+        segments = await store.loadAllSegments()
         await finishInterruptedCalls()
         await reloadNotes()
         hasLoaded = true
@@ -776,11 +772,7 @@ final class AppModel {
     /// oldest first so speaker numbers follow the order people were first heard.
     private func backfillSpeakers() async {
         guard let transcriber else { return }
-        var pending: [(day: Date, segments: [TranscriptSegment])] = []
-        for day in await store.days() {
-            let missing = await store.loadSegments(for: day).filter { $0.turns == nil }
-            if !missing.isEmpty { pending.append((day, missing)) }
-        }
+        let pending = await store.loadDaysWithMissingTurns()
         backfillRemaining = pending.reduce(0) { $0 + $1.segments.count }
 
         for (day, segments) in pending {
@@ -838,14 +830,23 @@ final class AppModel {
     func reloadNotes() async {
         HangWatch.mark("reload notes")
         await reloads.run { [weak self] in
+            guard let self else { return }
+            let stamps = (FileStamp.of(path: TopicStore.fileURL.path), FileStamp.of(path: NoteStore.fileURL.path))
+            if self.hasLoadedNotes, stamps.0 == self.lastNotesStamps.0, stamps.1 == self.lastNotesStamps.1 {
+                return
+            }
             let (topicData, noteData) = await Task.detached(priority: .userInitiated) {
                 (TopicStore.read(), NoteStore.read())
             }.value
-            self?.apply(topicData, noteData)
+            self.lastNotesStamps = stamps
+            self.hasLoadedNotes = true
+            self.apply(topicData, noteData)
         }
     }
 
     @ObservationIgnored private let reloads = InOrder()
+    @ObservationIgnored private var hasLoadedNotes = false
+    @ObservationIgnored private var lastNotesStamps: (FileStamp?, FileStamp?) = (nil, nil)
 
     private func apply(_ topicData: TopicStore.Stored, _ noteData: NoteStore.Stored) {
         if topics != topicData.topics { topics = topicData.topics }

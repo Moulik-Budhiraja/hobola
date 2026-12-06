@@ -56,6 +56,7 @@ enum CommandIndex {
     private static func isIgnored(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
         return name.hasPrefix(fileName) || name == "agent.sock" || name.hasSuffix(".m4a") || path.contains("/Runs/")
+            || path.contains("/Cache/")
     }
 
     /// Runs `hobola index`, or runs it again once the run going now ends.
