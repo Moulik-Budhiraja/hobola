@@ -45,6 +45,23 @@ actor Segmenter {
     /// Asked for while a batch was going, which goes round again for it.
     private var isAskedAgain = false
     private var lastFailure: Date?
+    /// Remembered from the last scan so idle 5-minute ticks skip scanning
+    /// every day when no transcript or topic file has changed.
+    private var lastIdleScan: IdleScan?
+    private var lastCallsStamp: FileStamp?
+    private var lastCallsTopicsRevision: Int?
+    private var hasUndoneCalls = true
+
+    private struct IdleScan {
+        let dayStamps: [DayStamp]
+        let topicsRevision: Int
+        let firstUnsorted: Date?
+    }
+
+    private struct DayStamp: Equatable {
+        let name: String
+        let stamp: FileStamp?
+    }
 
     /// Runs a cut's batch now even if the last run failed a moment ago.
     func retryNow() {
@@ -73,7 +90,7 @@ actor Segmenter {
         // Calls don't need the agent, so they get their topics even while
         // segmenting is waiting to retry.
         do {
-            try await addFinishedCalls()
+            try await addFinishedCalls(now: now())
         } catch {
             print("Couldn't add call topics: \(error)")
         }
@@ -97,11 +114,30 @@ actor Segmenter {
     private func runOnce(now: Date) async -> Outcome {
         do {
             try await topics.closeStaleTopic(now: now)
-            let segments = try await loadSegments()
-            let unassigned = try await unassignedLines(segments)
+            let dayStamps = currentDayStamps()
+            let topicsRevision = await topics.revision
+            if let idle = lastIdleScan, idle.dayStamps == dayStamps, idle.topicsRevision == topicsRevision {
+                try await topics.finishCuts(firstUnsorted: idle.firstUnsorted, now: now)
+                if await topics.revision == topicsRevision {
+                    let cut = await topics.nextCut
+                    if !isDue(firstUnsorted: idle.firstUnsorted, cut: cut, now: now) {
+                        return .notDue
+                    }
+                }
+            }
+
+            let days = await transcripts.loadCachedDays()
+            let inPerson = loadInPersonRefs(from: days)
+            let unassigned = try await unassignedRefs(inPerson)
+            let firstUnsorted = unassigned.first.map { Date(timeIntervalSinceReferenceDate: $0.start) }
             // Cuts with nothing before them left to sort end the note open at them.
-            try await topics.finishCuts(firstUnsorted: unassigned.first?.segment.start, now: now)
-            guard let run = await makeRun(segments: segments, unassigned: unassigned, cut: await topics.nextCut, now: now)
+            try await topics.finishCuts(firstUnsorted: firstUnsorted, now: now)
+            let updatedRevision = await topics.revision
+            lastIdleScan = IdleScan(dayStamps: dayStamps, topicsRevision: updatedRevision, firstUnsorted: firstUnsorted)
+
+            let cut = await topics.nextCut
+            guard isDue(firstUnsorted: firstUnsorted, cut: cut, now: now),
+                let run = await makeRun(days: days, inPerson: inPerson, unassigned: unassigned, cut: cut, now: now)
             else { return .notDue }
 
             let folder = try prepareFolder(for: run)
@@ -116,8 +152,13 @@ actor Segmenter {
             guard problems.isEmpty else {
                 return .failed(folder: folder, reason: "The agent left problems: \(problems.joined(separator: " ")) \(result.summary)")
             }
-            let times = Dictionary(segments.map { ($0.segment.id, $0.segment.start) }, uniquingKeysWith: { first, _ in first })
+            var times: [UUID: Date] = [:]
+            times.reserveCapacity(inPerson.count)
+            for ref in inPerson where times[ref.id] == nil {
+                times[ref.id] = Date(timeIntervalSinceReferenceDate: ref.start)
+            }
             try await topics.apply(state, segmentTimes: times)
+            lastIdleScan = nil
             pruneOldRuns()
             return .saved(folder: folder, decided: state.range(.decide)?.count ?? 0)
         } catch {
@@ -127,57 +168,111 @@ actor Segmenter {
 
     // MARK: Building a run
 
-    private struct Line {
-        let segment: TranscriptSegment
-        let text: String
+    private struct SegmentRef {
+        let day: Int32
+        let index: Int32
+        let id: UUID
+        let start: Double
+    }
+
+    private func currentDayStamps() -> [DayStamp] {
+        let root = TranscriptStore.rootURL.path
+        return TranscriptCache.dayDirectoryNames(at: root).map { name in
+            DayStamp(name: name, stamp: FileStamp.of(path: root + "/" + name + "/transcript.jsonl"))
+        }
+    }
+
+    private func isDue(firstUnsorted: Date?, cut: Date?, now: Date) -> Bool {
+        guard let first = firstUnsorted else { return false }
+        if let cut, first < cut { return true }
+        return now.timeIntervalSince(first) >= Self.decideWindow + Self.lookaheadWindow
     }
 
     /// Every finished call becomes its own topic, here so new topic numbers
     /// never clash with a run's.
-    private func addFinishedCalls() async throws {
+    private func addFinishedCalls(now: Date) async throws {
+        let stamp = FileStamp.of(path: CallStore.fileURL.path)
+        let topicsRevision = await topics.revision
+        if !hasUndoneCalls && stamp == lastCallsStamp && topicsRevision == lastCallsTopicsRevision { return }
         let calls = CallStore.load().filter { $0.endedAt != nil }
-        guard !calls.isEmpty else { return }
-        try await topics.addCalls(calls, segments: await allSegments())
-    }
-
-    private func allSegments() async -> [TranscriptSegment] {
-        var segments: [TranscriptSegment] = []
-        for day in await transcripts.days() {
-            segments += await transcripts.loadSegments(for: day)
+        guard !calls.isEmpty else {
+            lastCallsStamp = stamp
+            lastCallsTopicsRevision = topicsRevision
+            hasUndoneCalls = false
+            return
         }
-        return segments
+        let pending = await topics.callsNeedingTopics(calls, now: now)
+        if !pending.isEmpty {
+            var callSegments: [TranscriptSegment] = []
+            for day in await transcripts.loadCachedDays() {
+                for i in 0..<day.segmentCount where day.hasCallId(at: i) {
+                    callSegments.append(TranscriptSegment(cached: day, index: UInt32(i)))
+                }
+            }
+            try await topics.addCalls(pending, segments: callSegments, now: now)
+        }
+        let done = Set(await topics.data.topics.compactMap(\.callId))
+        lastCallsStamp = stamp
+        lastCallsTopicsRevision = await topics.revision
+        hasUndoneCalls = calls.contains { !done.contains($0.id) }
     }
 
-    /// In-person lines only. Calls are topics of their own.
-    private func loadSegments() async throws -> [Line] {
-        let speakers = SpeakerDirectory.load()
-        return await allSegments()
-            .filter { $0.callId == nil }
-            .sorted { $0.start < $1.start }
-            .map { Line(segment: $0, text: speakers.render($0)) }
+    /// In-person segment headers in chronological order, read straight from
+    /// each day's index table without decoding text, turns, or speakers.
+    private func loadInPersonRefs(from days: [CachedDay]) -> [SegmentRef] {
+        var total = 0
+        var alreadySorted = true
+        var lastMax = -Double.infinity
+        for day in days {
+            total += day.segmentCount
+            if day.segmentCount > 0 {
+                if !day.isSortedByStart || day.minStart < lastMax {
+                    alreadySorted = false
+                }
+                lastMax = day.maxStart
+            }
+        }
+        var refs: [SegmentRef] = []
+        refs.reserveCapacity(total)
+        for (dayIdx, day) in days.enumerated() {
+            let d = Int32(dayIdx)
+            for i in 0..<day.segmentCount where !day.hasCallId(at: i) {
+                refs.append(SegmentRef(day: d, index: Int32(i), id: day.id(at: i), start: day.startInterval(at: i)))
+            }
+        }
+        if !alreadySorted {
+            refs.sort { $0.start < $1.start }
+        }
+        return refs
     }
 
     /// The lines not sorted yet, in time order. Utterances transcribed after
     /// their time was already segmented go with the utterance before them,
     /// and so do ones from before a cut that has been reached.
-    private func unassignedLines(_ segments: [Line]) async throws -> [Line] {
+    private func unassignedRefs(_ refs: [SegmentRef]) async throws -> [SegmentRef] {
         let stored = await topics.data
-        let reachedCut = stored.lastCut.flatMap { (stored.cuts ?? []).contains($0) ? nil : $0 }
-        var lastAssigned: Date?
+        var assigned = await topics.assignedUUIDs()
+        let reachedCut = stored.lastCut.flatMap { (stored.cuts ?? []).contains($0) ? nil : $0 }?.timeIntervalSinceReferenceDate
+        var lastAssigned: Double?
         var previous: UUID?
-        for line in segments {
-            let sortedThrough = [lastAssigned, reachedCut].compactMap { $0 }.max()
-            if await topics.assignment(for: line.segment.id) != nil {
-                lastAssigned = line.segment.start
-            } else if let sortedThrough, line.segment.start < sortedThrough {
-                try await topics.assignLateArrival(line.segment.id, like: previous)
+        var unassigned: [SegmentRef] = []
+        for ref in refs {
+            let sortedThrough: Double?
+            switch (lastAssigned, reachedCut) {
+            case (let a?, let c?): sortedThrough = max(a, c)
+            case (let a?, nil): sortedThrough = a
+            case (nil, let c?): sortedThrough = c
+            case (nil, nil): sortedThrough = nil
             }
-            previous = line.segment.id
-        }
-
-        var unassigned: [Line] = []
-        for line in segments where await topics.assignment(for: line.segment.id) == nil {
-            unassigned.append(line)
+            if assigned.contains(ref.id) {
+                lastAssigned = ref.start
+            } else if let sortedThrough, ref.start < sortedThrough {
+                try await topics.assignLateArrival(ref.id, like: previous)
+                assigned.insert(ref.id)
+            } else {
+                unassigned.append(ref)
+            }
+            previous = ref.id
         }
         return unassigned
     }
@@ -185,44 +280,53 @@ actor Segmenter {
     /// The next run, or nil when none is due. A run is due once an hour has
     /// built up past the first unsorted line, or at once when that line is
     /// before `cut`. Then neither region reaches past the cut.
-    private func makeRun(segments: [Line], unassigned: [Line], cut: Date?, now: Date) async -> RunState? {
+    private func makeRun(
+        days: [CachedDay], inPerson: [SegmentRef], unassigned: [SegmentRef], cut: Date?, now: Date
+    ) async -> RunState? {
         guard let first = unassigned.first else { return nil }
-        let limit = cut.flatMap { first.segment.start < $0 ? $0 : nil }
-        guard limit != nil || now.timeIntervalSince(first.segment.start) >= Self.decideWindow + Self.lookaheadWindow
+        let firstStart = Date(timeIntervalSinceReferenceDate: first.start)
+        let limit = cut.flatMap { firstStart < $0 ? $0 : nil }
+        guard limit != nil || now.timeIntervalSince(firstStart) >= Self.decideWindow + Self.lookaheadWindow
         else { return nil }
 
-        var decideEnd = first.segment.start.addingTimeInterval(Self.decideWindow)
+        var decideEnd = firstStart.addingTimeInterval(Self.decideWindow)
         var lookaheadEnd = decideEnd.addingTimeInterval(Self.lookaheadWindow)
         if let limit {
             decideEnd = min(decideEnd, limit)
             lookaheadEnd = min(lookaheadEnd, limit)
         }
-        let contextStart = first.segment.start.addingTimeInterval(-Self.contextWindow)
+        let contextStart = firstStart.addingTimeInterval(-Self.contextWindow)
+        let contextStartInterval = contextStart.timeIntervalSinceReferenceDate
+        let firstStartInterval = first.start
+        let decideEndInterval = decideEnd.timeIntervalSinceReferenceDate
+        let lookaheadEndInterval = lookaheadEnd.timeIntervalSinceReferenceDate
 
         let stored = await topics.data
         let open = await topics.openTopic
+        let speakers = SpeakerDirectory.load()
         var lines: [RunLine] = []
 
-        func add(_ line: Line, _ region: RunLine.Region, _ assignment: TopicAssignment?) {
+        func add(_ ref: SegmentRef, _ region: RunLine.Region, _ assignment: TopicAssignment?) {
+            let segment = TranscriptSegment(cached: days[Int(ref.day)], index: UInt32(ref.index))
             lines.append(
                 RunLine(
-                    label: "L\(lines.count + 1)", segmentId: line.segment.id, start: line.segment.start,
-                    end: line.segment.end, region: region, text: line.text, assignment: assignment))
+                    label: "L\(lines.count + 1)", segmentId: ref.id, start: segment.start,
+                    end: segment.end, region: region, text: speakers.render(segment), assignment: assignment))
         }
 
-        for line in segments where line.segment.start >= contextStart && line.segment.start < first.segment.start {
-            if let assignment = stored.assignments[line.segment.id.uuidString] {
-                add(line, .context, assignment)
+        for ref in inPerson where ref.start >= contextStartInterval && ref.start < firstStartInterval {
+            if let assignment = stored.assignments[ref.id.uuidString] {
+                add(ref, .context, assignment)
             }
         }
-        for line in unassigned where line.segment.start < decideEnd {
-            add(line, .decide, nil)
+        for ref in unassigned where ref.start < decideEndInterval {
+            add(ref, .decide, nil)
         }
-        for line in segments where line.segment.start >= decideEnd && line.segment.start < lookaheadEnd {
-            add(line, .lookahead, nil)
+        for ref in inPerson where ref.start >= decideEndInterval && ref.start < lookaheadEndInterval {
+            add(ref, .lookahead, nil)
         }
 
-        let firstShown = lines.first?.start ?? first.segment.start
+        let firstShown = lines.first?.start ?? firstStart
         return RunState(
             lines: lines,
             topics: Array(stored.topics.suffix(30)),

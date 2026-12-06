@@ -235,11 +235,7 @@ actor NoteWriter {
     }
 
     private func loadSegments() async -> [TranscriptSegment] {
-        var segments: [TranscriptSegment] = []
-        for day in await transcripts.days() {
-            segments += await transcripts.loadSegments(for: day)
-        }
-        return segments.sorted { $0.start < $1.start }
+        await transcripts.loadAllSegments()
     }
 
     private func prepareFolder(topic: Topic, context: NoteRunContext, transcript: String) throws -> URL {
