@@ -429,7 +429,7 @@ private struct SharedPreview: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: note.id) {
+        .task(id: "\(note.id)-\(model.sharing.copiesVersion)") {
             let id = note.id
             copy = await Task.detached(priority: .userInitiated) { WorkspaceCopy.loadNote(id) }.value
         }

@@ -1817,6 +1817,9 @@ final class AppModel {
     /// Segments ending before this timestamp have already been judged by
     /// `NLLanguageRecognizer`, so idle ticks skip re-scanning all history.
     @ObservationIgnored private var languageJudgedThrough: Date = .distantPast
+    /// Newly saved live/call segments whose audio ended before `languageJudgedThrough`
+    /// (for example after a cold worker start or ML queue backlog) so they are still judged.
+    @ObservationIgnored private var unjudgedLateSegmentIds: Set<UUID> = []
     @ObservationIgnored private var lastIdleLanguageCheckVersion = -1
     @ObservationIgnored private var lastIdleLineReviewVersion = -1
     @ObservationIgnored private var lastIdleSpeakerPassState: (version: Int, hasOpen: Bool) = (-1, true)
@@ -1840,16 +1843,28 @@ final class AppModel {
     /// rather than rewriting weeks of notes at once.
     private static let languageRewriteWindow: TimeInterval = 3 * 24 * 3600
 
+    private func markUnjudgedIfLate(_ segment: TranscriptSegment) {
+        if segment.language == nil && segment.end < languageJudgedThrough {
+            unjudgedLateSegmentIds.insert(segment.id)
+        }
+    }
+
     private func runLanguagePass(limit: Int = 20) async {
         // Skip O(N) history scan when nothing changed and last check had nothing due.
         let settled = Date().addingTimeInterval(-20)
-        if lastIdleLanguageCheckVersion == segmentChanges && languageJudgedThrough >= (segments.last?.end ?? .distantPast) {
+        if lastIdleLanguageCheckVersion == segmentChanges && unjudgedLateSegmentIds.isEmpty
+            && languageJudgedThrough >= (segments.last?.end ?? .distantPast)
+        {
             return
         }
         HangWatch.mark("language pass")
-        // Judge only lines ending since our last watermark.
+        // Judge lines ending since our last watermark plus any delayed live/call inserts.
         let watermark = languageJudgedThrough
-        let unjudged = segments.filter { $0.language == nil && $0.end >= watermark && $0.end < settled }
+        let lateIds = unjudgedLateSegmentIds
+        unjudgedLateSegmentIds.removeAll()
+        let unjudged = segments.filter {
+            $0.language == nil && (($0.end >= watermark && $0.end < settled) || lateIds.contains($0.id))
+        }
         if !unjudged.isEmpty {
             let judgeStarted = Date()
             let found = await Task.detached(priority: .utility) { LanguagePass.suspectIds(unjudged) }.value
@@ -1978,6 +1993,7 @@ final class AppModel {
             if #available(macOS 26.0, *) {
                 let watermark = languageJudgedThrough
                 pending = Set(segments.lazy.filter { $0.language == nil && $0.end >= watermark }.map(\.id))
+                pending.formUnion(unjudgedLateSegmentIds)
                 pending.formUnion(LanguagePass.due(segments, suspectIds: suspectLineIds, settled: now).map(\.id))
             }
             let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
@@ -2935,6 +2951,7 @@ final class AppModel {
             // The two tracks finish lines out of order, so keep the list sorted.
             let index = segments.lastIndex { $0.start <= segment.start }.map { $0 + 1 } ?? 0
             segments.insert(segment, at: index)
+            markUnjudgedIfLate(segment)
         } catch {
             print("Failed to save call line: \(error)")
         }
@@ -2989,6 +3006,7 @@ final class AppModel {
                         continue
                     }
                     segments.append(segment)
+                    markUnjudgedIfLate(segment)
                 } catch {
                     print("Failed to save segment: \(error)")
                 }
