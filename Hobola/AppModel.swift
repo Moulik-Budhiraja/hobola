@@ -1902,14 +1902,11 @@ final class AppModel {
         for segment in LanguagePass.due(segments, suspectIds: suspectLineIds, settled: settled).prefix(limit) {
             outcomes[segment.id] = await languagePass.check(store.audioURL(for: segment))
         }
-        for (id, outcome) in outcomes {
-            if case .unavailable = outcome { continue }
-            suspectLineIds.remove(id)
-        }
 
         // Applied to each line as it is now: a speaker given by hand while
         // the audio was being checked is kept.
         var changed: [TranscriptSegment] = []
+        var pendingSaveIds: Set<UUID> = []
         for segment in segments {
             guard let outcome = outcomes[segment.id], segment.language == nil else { continue }
             switch outcome {
@@ -1919,6 +1916,7 @@ final class AppModel {
                 var updated = segment
                 updated.language = "en"
                 changed.append(updated)
+                pendingSaveIds.insert(segment.id)
             case .rewrite(let rewrite):
                 changed.append(
                     TranscriptSegment(
@@ -1927,7 +1925,14 @@ final class AppModel {
                         turns: LanguagePass.turns(segment.turns, words: rewrite.words),
                         recordingId: segment.recordingId, words: rewrite.words, language: rewrite.language,
                         heardAs: segment.text, callId: segment.callId, track: segment.track))
+                pendingSaveIds.insert(segment.id)
             }
+        }
+        // Drop suspect IDs that were forgotten or already updated meanwhile;
+        // retain pending ones until their day's replacement actually saves.
+        for (id, outcome) in outcomes where !pendingSaveIds.contains(id) {
+            if case .unavailable = outcome { continue }
+            suspectLineIds.remove(id)
         }
         var rewrittenTopics: Set<Int> = []
         for (day, daySegments) in Dictionary(grouping: changed, by: { Calendar.current.startOfDay(for: $0.start) }) {
@@ -1937,6 +1942,7 @@ final class AppModel {
                 print("Failed to save rewritten lines: \(error)")
                 continue
             }
+            for segment in daySegments { suspectLineIds.remove(segment.id) }
             if daySegments.contains(where: { $0.heardAs != nil }) {
                 await ensureNotesLoaded()
             }
