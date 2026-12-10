@@ -1825,6 +1825,7 @@ final class AppModel {
     /// Newly saved live/call segments whose audio ended before `languageJudgedThrough`
     /// (for example after a cold worker start or ML queue backlog) so they are still judged.
     @ObservationIgnored private var unjudgedLateSegmentIds: Set<UUID> = []
+    @ObservationIgnored private var languageJudgingInFlight: Set<UUID> = []
     @ObservationIgnored private var lastIdleLanguageCheckVersion = -1
     @ObservationIgnored private var lastIdleLineReviewVersion = -1
     @ObservationIgnored private var lastIdleSpeakerPassState: (version: Int, hasOpen: Bool) = (-1, true)
@@ -1864,24 +1865,31 @@ final class AppModel {
         }
         HangWatch.mark("language pass")
         // Judge lines ending since our last watermark plus any delayed live/call inserts.
+        // Advance the watermark before yielding so any delayed line saved during
+        // classification is captured in `unjudgedLateSegmentIds` instead of skipped.
+        let scannedChanges = segmentChanges
         let watermark = languageJudgedThrough
         let lateIds = unjudgedLateSegmentIds
         unjudgedLateSegmentIds.removeAll()
+        languageJudgedThrough = max(languageJudgedThrough, settled)
         let unjudged = segments.filter {
             $0.language == nil && (($0.end >= watermark && $0.end < settled) || lateIds.contains($0.id))
         }
         if !unjudged.isEmpty {
             let judgeStarted = Date()
+            languageJudgingInFlight = Set(unjudged.map(\.id))
+            defer { languageJudgingInFlight.removeAll() }
             let found = await Task.detached(priority: .utility) { LanguagePass.suspectIds(unjudged) }.value
             suspectLineIds.formUnion(found)
             HangWatch.mark(
                 "language pass: judged \(unjudged.count) lines in \(Int(Date().timeIntervalSince(judgeStarted) * 1000)) ms, "
                     + "\(found.count) may not be English")
         }
-        languageJudgedThrough = max(languageJudgedThrough, settled)
         let dueNow = LanguagePass.due(segments, suspectIds: suspectLineIds, settled: settled)
         guard !dueNow.isEmpty else {
-            lastIdleLanguageCheckVersion = segmentChanges
+            if segmentChanges == scannedChanges && unjudgedLateSegmentIds.isEmpty {
+                lastIdleLanguageCheckVersion = scannedChanges
+            }
             return
         }
         // Speaker passes rewrite the same lines, so the two take turns. The
@@ -1999,6 +2007,7 @@ final class AppModel {
                 let watermark = languageJudgedThrough
                 pending = Set(segments.lazy.filter { $0.language == nil && $0.end >= watermark }.map(\.id))
                 pending.formUnion(unjudgedLateSegmentIds)
+                pending.formUnion(languageJudgingInFlight)
                 pending.formUnion(LanguagePass.due(segments, suspectIds: suspectLineIds, settled: now).map(\.id))
             }
             let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
@@ -2160,7 +2169,8 @@ final class AppModel {
                 speakerPassFinishedThrough = last.end
             }
         }
-        lastIdleSpeakerPassState = (segmentChanges, sawOpen)
+        let hasRemaining = segments.contains { $0.end > speakerPassFinishedThrough && $0.track != .mic }
+        lastIdleSpeakerPassState = (segmentChanges, sawOpen || hasRemaining)
     }
 
     /// Labels the conversations around a time range again, for an iPhone
