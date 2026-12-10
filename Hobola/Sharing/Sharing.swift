@@ -39,9 +39,9 @@ final class Sharing {
     @ObservationIgnored private(set) var beaconKey: Data? {
         didSet { if beaconKey != oldValue { model?.updateBeacon() } }
     }
-    /// Every note this account can see on the server, by server ID, as kept
-    /// in `WorkspaceCopy`.
-    private(set) var copies: [String: SharedNote] = [:] { didSet { copiesVersion += 1 } }
+    /// Lightweight metadata for every note this account can see on the server,
+    /// by server ID. Full note bodies and transcripts stay on disk until needed.
+    private(set) var copies: [String: SharedNoteMeta] = [:] { didSet { copiesVersion += 1 } }
     /// Goes up whenever the kept notes change, so search knows to index again.
     private(set) var copiesVersion = 0
     private(set) var isSignedIn = ServerToken.load() != nil
@@ -67,6 +67,7 @@ final class Sharing {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var isSyncing = false
     @ObservationIgnored private var isRefreshingCopies = false
+    @ObservationIgnored private var hasLoadedCopies = false
     /// The run asking the agent where new notes belong, while there is one.
     @ObservationIgnored var suggesting: Task<Void, Never>?
     @ObservationIgnored var lastSuggestionFailure: Date?
@@ -90,9 +91,22 @@ final class Sharing {
         }
         if isSignedIn {
             me = WorkspaceCopy.loadMe()
-            copies = WorkspaceCopy.loadNotes()
             beaconKey = BeaconKey.load()
         }
+    }
+
+    /// Loads workspace note metadata from disk on demand (window open, search, sync).
+    func ensureCopiesLoaded() {
+        guard isSignedIn, !hasLoadedCopies else { return }
+        copies = WorkspaceCopy.loadMeta()
+        hasLoadedCopies = true
+    }
+
+    /// Drops cached workspace note metadata when idle and the main window is closed.
+    func releaseCopies() {
+        guard hasLoadedCopies, !isSyncing, !isRefreshingCopies, suggesting == nil else { return }
+        if !copies.isEmpty { copies = [:] }
+        hasLoadedCopies = false
     }
 
     var server: NotesServer? {
@@ -164,6 +178,7 @@ final class Sharing {
         isSignedIn = false
         me = nil
         copies = [:]
+        hasLoadedCopies = false
         WorkspaceCopy.remove()
         BeaconKey.delete()
         beaconKey = nil
@@ -189,7 +204,11 @@ final class Sharing {
         guard let server, !isRefreshingCopies else { return }
         isRefreshingCopies = true
         defer { isRefreshingCopies = false }
-        if let fresh = try? await WorkspaceCopy.refresh(copies, from: server) { copies = fresh }
+        ensureCopiesLoaded()
+        if let fresh = try? await WorkspaceCopy.refresh(copies, from: server) {
+            copies = fresh
+            hasLoadedCopies = true
+        }
     }
 
     /// Reloads spaces and members, catches up with changes made on the web,
@@ -198,7 +217,10 @@ final class Sharing {
         guard let server, !isSyncing else { return }
         HangWatch.mark("sync")
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            model?.scheduleLibraryReleaseIfIdle()
+        }
         do {
             me = try await WorkspaceCopy.fetchMe(server)
             beaconKey = await BeaconKey.refresh(from: server)
@@ -261,12 +283,17 @@ final class Sharing {
     ///
     /// Nothing is stamped or built while a merge or rename can still be
     /// undone for free, so its notes don't go out twice.
+    @ObservationIgnored private var lastSyncedVersion: (inputs: Int, ownerId: String?, publishedCount: Int)?
+
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
         guard await waitOutHoldOff(model) != nil else { return }
+        let version = (model.libraryInputVersion, me?.user.id, published.count)
+        if let last = lastSyncedVersion, last == version { return }
         await unpublishSorted(model)
         var changed = await changedNotes(model)
         var stamped = false
+        var allSent = true
         while let id = changed.first {
             // A change made while the last note was being sent waits too, and
             // the list is made again: a rename can change notes it left out.
@@ -296,9 +323,14 @@ final class Sharing {
             } else if (try? await send(built.payload, threadId: id, server: server)) != nil {
                 published[id]?.stamp = built.stamp
                 stamped = true
+            } else {
+                allSent = false
             }
         }
         if stamped { save() }
+        if allSent {
+            lastSyncedVersion = (model.libraryInputVersion, me?.user.id, published.count)
+        }
     }
 
     /// Takes down the copy of "Not sorted yet" once none of it is left
@@ -437,7 +469,7 @@ final class Sharing {
     /// Where each note being moved was last confirmed by the server: what a
     /// failed move puts back. A skipped move never reached the server, so the
     /// place it showed can't be put back.
-    @ObservationIgnored private var confirmed: [Int: (entry: Published?, copy: SharedNote?)] = [:]
+    @ObservationIgnored private var confirmed: [Int: (entry: Published?, copy: SharedNoteMeta?)] = [:]
 
     /// Moves a note to a space or folder, or back to only My notes with a nil space.
     /// Shows the move at once and puts it back if the server refuses it.
@@ -593,16 +625,23 @@ final class Sharing {
 
     /// The notes kept for a space, newest first.
     func notes(inSpace spaceId: String) -> [SharedNoteSummary] {
-        copies.values.filter { $0.spaceId == spaceId }.sorted { $0.startedAt > $1.startedAt }.map(SharedNoteSummary.init)
+        ensureCopiesLoaded()
+        return copies.values.filter { $0.spaceId == spaceId }.sorted { $0.startedAt > $1.startedAt }.map(SharedNoteSummary.init)
+    }
+
+    /// Reads the locally kept note JSON from disk, if present.
+    func localNote(_ id: String) -> SharedNote? {
+        if hasLoadedCopies, copies[id] == nil { return nil }
+        return WorkspaceCopy.loadNote(id)
     }
 
     /// A kept note, or one fetched now when it isn't kept yet, such as from a link.
     func note(_ id: String) async throws -> SharedNote {
-        if let note = copies[id] { return note }
+        if let local = localNote(id) { return local }
         guard let server else { throw NotesServer.Failure.signedOut }
         let note: SharedNote = try await server.get("/api/mac/notes/\(id)")
         await refreshCopies()
-        return copies[id] ?? note
+        return localNote(id) ?? note
     }
 
     /// Members to link a voice to, the ones whose names match what it's called here first.
@@ -615,17 +654,5 @@ final class Sharing {
             return memberWords.contains(where: { word in words.contains { $0.hasPrefix(word) || word.hasPrefix($0) } }) ? 1 : 0
         }
         return members.sorted { (score($0), $1.displayName) > (score($1), $0.displayName) }
-    }
-}
-
-extension SharedNote {
-    /// The same note in another space or folder, for showing a move at once.
-    fileprivate func moved(to spaceId: String?, folderId: String?, in space: ServerSpace?) -> SharedNote {
-        var note = SharedNote(
-            id: id, title: title, body: body, ownerId: ownerId, ownerName: ownerName, spaceId: spaceId,
-            spaceName: space?.name, folderId: folderId, startedAt: startedAt, durationSeconds: durationSeconds,
-            transcript: transcript, people: people)
-        note.sourceKey = sourceKey
-        return note
     }
 }

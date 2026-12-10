@@ -21,17 +21,12 @@ actor SpeakerPass {
     /// Voices with less audio than this get no embedding.
     private static let minEmbeddingSamples = rate
 
-    private let diarizer: Nemotron3Diarizer
+    private let backend: MLInferenceBackend
     private let registry: SpeakerRegistry
-    /// Recovers word timings for segments saved without them.
-    private let transcriber: Transcriber
-    /// Decoded audio of the conversation going on now, which is diarized again every minute.
-    private var audio: [UUID: [Float]] = [:]
 
-    init(models: Nemotron3Models, registry: SpeakerRegistry, transcriber: Transcriber) {
-        diarizer = Nemotron3Diarizer(config: .offline, models: models)
+    init(backend: MLInferenceBackend, registry: SpeakerRegistry) {
+        self.backend = backend
         self.registry = registry
-        self.transcriber = transcriber
     }
 
     /// What one run found in a chunk, before anyone decides who the voices are.
@@ -80,90 +75,30 @@ actor SpeakerPass {
     func label(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], learn: Bool, keepAudio: Bool) async -> Update {
         // The other side of a call can't be the owner.
         let excludingOwner = chunk.first?.track == .remote
-        let ids = Set(chunk.map(\.id))
-        audio = audio.filter { ids.contains($0.key) }
-        defer { if !keepAudio { audio = [:] } }
         guard let heard = await listen(chunk, audio: urls, keepAudio: keepAudio) else { return Update() }
         let speakers = await registry.resolve(heard.voices, learn: learn, excludingOwner: excludingOwner)
         return Update(turns: Self.turns(heard, speakers: speakers), words: heard.recovered)
     }
 
-    /// Diarizes a chunk and embeds each voice in it. `urls` has each segment's audio file.
+    /// Diarizes a chunk and embeds each voice in it in the short-lived
+    /// `speaker-worker` subprocess so Nemotron-3's GPU/IOSurface buffers and
+    /// joined audio never live in the main app process.
     func listen(_ chunk: [TranscriptSegment], audio urls: [UUID: URL], keepAudio: Bool = false) async -> Heard? {
+        let inputs: [MLSpeakerSegmentInput] = chunk.compactMap { segment in
+            guard let url = urls[segment.id] else { return nil }
+            return MLSpeakerSegmentInput(
+                id: segment.id, start: segment.start, end: segment.end,
+                text: segment.text, audioPath: url.path, words: segment.words)
+        }
+        guard !inputs.isEmpty, let output = await backend.speakerPassListen(inputs) else { return nil }
         var heard = Heard()
-        // Sized up front: grown by doubling, a 40-minute conversation's audio
-        // would briefly need twice its 150 MB.
-        var joined: [Float] = []
-        joined.reserveCapacity(chunk.reduce(0) { total, segment in
-            total + Int(segment.end.timeIntervalSince(segment.start) * 1.02 * Double(Self.rate)) + Self.joinSamples
-        })
-        var placed: [(segment: TranscriptSegment, offset: TimeInterval, words: [TimedWord])] = []
-        for segment in chunk {
-            guard let samples = audio[segment.id] ?? urls[segment.id].flatMap({ try? AudioConverter().resampleAudioFile($0) }),
-                !samples.isEmpty
-            else { continue }
-            if keepAudio { audio[segment.id] = samples }
-            var words = segment.words
-            if words == nil, let recognized = await transcriber.words(for: samples) {
-                let aligned = Self.align(segment.text, to: recognized, duration: Double(samples.count) / Double(Self.rate))
-                heard.recovered[segment.id] = aligned
-                words = aligned
-            }
-            placed.append((segment, Double(joined.count) / Double(Self.rate), words ?? []))
-            joined += samples
-            joined += [Float](repeating: 0, count: Self.joinSamples)
+        heard.voices = output.voices.map {
+            HeardVoice(embedding: $0.embedding, soloSeconds: $0.soloSeconds, date: $0.date)
         }
-        guard !placed.isEmpty, let (probabilities, frames) = try? diarizer.processComplete(joined) else { return nil }
-        let found = Nemotron3Diarizer.segments(probabilities: probabilities, frameCount: frames)
-            .map { (voice: $0.speakerIndex, start: Double($0.startSeconds), end: Double($0.endSeconds)) }
-
-        // One HeardVoice per Nemotron speaker, embedded from where it talks alone.
-        var voiceIndex: [Int: Int] = [:]
-        let lastDate = chunk.last?.end ?? Date()
-        for speaker in Set(found.map(\.voice)).sorted() {
-            let own = found.filter { $0.voice == speaker }
-            let others = found.filter { $0.voice != speaker }
-            // Pieces of `joined` rather than copies: a voice that talks
-            // through a long conversation would be over 100 MB copied, and
-            // only a minute of it is embedded.
-            var solo: [ArraySlice<Float>] = []
-            var all: [ArraySlice<Float>] = []
-            for span in own {
-                all.append(Self.slice(joined, span.start, span.end))
-                var cursor = span.start
-                for other in others where other.end > cursor && other.start < span.end {
-                    if other.start > cursor { solo.append(Self.slice(joined, cursor, other.start)) }
-                    cursor = max(cursor, other.end)
-                }
-                if cursor < span.end { solo.append(Self.slice(joined, cursor, span.end)) }
-            }
-            let soloCount = solo.reduce(0) { $0 + $1.count }
-            let allCount = all.reduce(0) { $0 + $1.count }
-            let clip = soloCount >= Self.minEmbeddingSamples ? solo : all
-            let clipCount = soloCount >= Self.minEmbeddingSamples ? soloCount : allCount
-            let embedding = clipCount >= Self.minEmbeddingSamples ? await registry.embedding(forSpeech: clip) : nil
-            voiceIndex[speaker] = heard.voices.count
-            heard.voices.append(
-                HeardVoice(embedding: embedding, soloSeconds: Double(soloCount) / Double(Self.rate), date: lastDate))
+        heard.words = output.words.mapValues { list in
+            list.map { ($0.word, $0.voice) }
         }
-
-        // Each word goes to the voice talking at its midpoint, or the nearest
-        // one inside the same utterance. Utterances Nemotron heard nobody in
-        // keep their old turns.
-        for item in placed where !item.words.isEmpty {
-            let start = item.offset
-            let end = item.offset + item.segment.end.timeIntervalSince(item.segment.start)
-            let mine = found.filter { $0.end > start && $0.start < end }
-            guard !mine.isEmpty else { continue }
-            heard.words[item.segment.id] = item.words.map { word in
-                let time = start + (word.start + word.end) / 2
-                let inside = mine.filter { $0.start <= time && time <= $0.end }
-                let span =
-                    inside.max { ($0.end - $0.start) < ($1.end - $1.start) }
-                    ?? mine.min { min(abs($0.start - time), abs($0.end - time)) < min(abs($1.start - time), abs($1.end - time)) }
-                return (word, span.flatMap { voiceIndex[$0.voice] })
-            }
-        }
+        heard.recovered = output.recovered
         return heard
     }
 

@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import CoreAudio
 import CoreML
+import Darwin
 import FluidAudio
 import Observation
 import ServiceManagement
@@ -101,19 +102,33 @@ final class AppModel {
     private(set) var topics: [Topic] = [] { didSet { libraryInputsChanged() } }
     /// Notes by topic ID.
     private(set) var notes: [Int: Note] = [:] { didSet { libraryInputsChanged() } }
-    /// Utterance ID to its topic assignment.
-    private(set) var topicAssignments: [UUID: TopicAssignment] = [:] { didSet { libraryInputsChanged() } }
+    /// Utterance ID to its compact topic assignment (kind + topic ID).
+    private(set) var topicAssignments: [UUID: CompactTopicAssignment] = [:] { didSet { libraryInputsChanged() } }
     /// Cuts the segmenter hasn't reached yet. Speech after one never shows
     /// as part of the note open before it.
     private(set) var pendingCuts: [Date] = [] { didSet { libraryInputsChanged() } }
-    /// Ticks every minute so "live" and "now" stay current.
-    private var minute = Date() { didSet { libraryInputsChanged() } }
+    /// Ticks every minute so "live" and "now" stay current while the window is open.
+    private var minute = Date() {
+        didSet {
+            guard keepsLibrary else { return }
+            if library.live != nil || !Calendar.current.isDate(minute, inSameDayAs: oldValue) {
+                libraryInputsChanged(bumpsSyncVersion: false)
+            }
+        }
+    }
     /// The threads of the last library, so only changed ones are built again.
     /// Only the library build running at the time uses it, and there's only
     /// ever one, so it's never touched from two threads at once.
     @ObservationIgnored private let libraryThreads = Library.Cache()
     /// Goes up each time a new library is published, so search knows when to index again.
     @ObservationIgnored private(set) var libraryVersion = 0
+    /// Goes up whenever the data a library is built from changes (not minute ticks),
+    /// so background sync skips rebuilding the library on idle ticks.
+    @ObservationIgnored private(set) var libraryInputVersion = 0
+    /// Whether the main window is open and keeping `library` warm. When false,
+    /// `library` is built only on demand (sync/agent calls) and released afterwards.
+    @ObservationIgnored private var keepsLibrary = false
+    @ObservationIgnored private var libraryReleaseTask: Task<Void, Never>?
     /// Builds the library off the main thread and publishes it to `library`.
     @ObservationIgnored private let libraryBuilds = LatestBuild(Library())
     @ObservationIgnored private var todayCache: (day: Date, lines: [TranscriptLine])?
@@ -126,6 +141,8 @@ final class AppModel {
 
     private let store = TranscriptStore()
     private let capture = AudioCapture(chunkSize: Transcriber.chunkSize)
+    /// Out-of-process ML worker manager so the main process loads zero CoreML models.
+    @ObservationIgnored private let mlWorker = MLWorkerClient()
     private var transcriber: Transcriber?
     /// The two sides of a call: the microphone is always the owner, and the
     /// call's audio is everyone else.
@@ -286,7 +303,180 @@ final class AppModel {
             }
             if DebugRun.isOffline { return }
         #endif
-        ContactsBook.shared.start()
+        // Contacts and their thumbnails (~3.6 MB) load lazily when the main
+        // window or speaker editor opens, rather than at hidden menu bar launch.
+    }
+
+    /// Called by `MainWindowController` when the main window opens or tears down.
+    func setWindowOpen(_ open: Bool) {
+        keepsLibrary = open
+        libraryReleaseTask?.cancel()
+        libraryReleaseTask = nil
+        if open {
+            #if DEBUG
+                if ProcessInfo.processInfo.environment["HOBOLA_FAKE_CONTACTS"] == nil && !DebugRun.isOffline {
+                    ContactsBook.shared.start()
+                }
+            #else
+                ContactsBook.shared.start()
+            #endif
+            sharing.ensureCopiesLoaded()
+            if !hasLoadedNotes {
+                Task { [weak self] in
+                    await self?.ensureNotesLoaded()
+                    self?.libraryBuilds.startIfNeeded()
+                }
+            } else {
+                libraryBuilds.startIfNeeded()
+            }
+        } else {
+            releaseLibraryNow()
+            ContactsBook.shared.releasePhotos()
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    private func releaseLibraryNow() {
+        guard !keepsLibrary else { return }
+        if hasLoadedNotes {
+            snapshotIdleTopicSummary()
+            suppressSyncVersionBump = true
+            defer { suppressSyncVersionBump = false }
+            if !topics.isEmpty { topics = [] }
+            if !notes.isEmpty { notes = [:] }
+            if !topicAssignments.isEmpty { topicAssignments = [:] }
+            if !pendingCuts.isEmpty { pendingCuts = [] }
+            hasLoadedNotes = false
+        }
+        library = Library()
+        hasBuiltLibrary = false
+        libraryThreads.clear()
+        libraryBuilds.release()
+        todayCache = nil
+        sharing.releaseCopies()
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
+    func scheduleLibraryReleaseIfIdle() {
+        if !keepsLibrary { scheduleLibraryRelease() }
+    }
+
+    private func scheduleLibraryRelease() {
+        guard !keepsLibrary else { return }
+        libraryReleaseTask?.cancel()
+        libraryReleaseTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            self?.releaseLibraryNow()
+        }
+    }
+
+    private struct IdleTopicSummary {
+        let openTopicId: Int?
+        let openTopicTitle: String?
+        let openFirstLineAt: Date?
+        let openLastLineAt: Date?
+        let openIsCall: Bool
+        let latestSegmentId: UUID?
+        let latestTopicTitle: String?
+        let todayNoiseIds: Set<UUID>
+        let pendingCuts: [Date]
+        let lastAssignedNonCallStart: Date?
+    }
+
+    @ObservationIgnored private var idleTopicSummary: IdleTopicSummary?
+    private var idleSummaryVersion = 0
+    @ObservationIgnored private var isRefreshingIdleSummary = false
+
+    /// Refreshes the tiny (~200 B) menu bar summary on first popover open
+    /// after a cold launch without retaining topics/notes/assignments in RAM.
+    func refreshIdleSummaryIfNeeded() {
+        guard !hasLoadedNotes, idleTopicSummary == nil, !isRefreshingIdleSummary else { return }
+        let startOfDay = Calendar.current.startOfDay(for: Date())
+        guard let last = segments.last, last.start >= startOfDay || Date().timeIntervalSince(last.end) < Library.liveWindow else {
+            return
+        }
+        let todayIds = Set(segments.filter { $0.start >= startOfDay }.map(\.id))
+        let latestSeg = segments.last
+        let recentNonCall = segments.suffix(200).filter { $0.callId == nil }.map { ($0.id, $0.start) }
+        isRefreshingIdleSummary = true
+        Task { [weak self] in
+            let summary: IdleTopicSummary = await Task.detached(priority: .userInitiated) {
+                let compact = TopicStore.readCompact()
+                let noteTitles = Dictionary(
+                    NoteStore.read().notes.map { ($0.topicId, $0.title) }, uniquingKeysWith: { _, last in last })
+                var todayNoise = Set<UUID>()
+                for id in todayIds where compact.assignments[id]?.kind == .noise {
+                    todayNoise.insert(id)
+                }
+                let open = compact.topics.last(where: { !$0.isClosed })
+                let openTitle = open.map { noteTitles[$0.id] ?? $0.title }
+                let latestTitle: String? = latestSeg.flatMap { seg in
+                    guard let tid = compact.assignments[seg.id]?.topic,
+                        let topic = compact.topics.first(where: { $0.id == tid })
+                    else { return nil }
+                    return noteTitles[topic.id] ?? topic.title
+                }
+                var lastAssignedNonCall: Date?
+                for (id, start) in recentNonCall.reversed() where compact.assignments[id] != nil {
+                    lastAssignedNonCall = start
+                    break
+                }
+                return IdleTopicSummary(
+                    openTopicId: open?.id,
+                    openTopicTitle: openTitle,
+                    openFirstLineAt: open?.firstLineAt,
+                    openLastLineAt: open?.lastLineAt,
+                    openIsCall: open?.callId != nil,
+                    latestSegmentId: latestSeg?.id,
+                    latestTopicTitle: latestTitle,
+                    todayNoiseIds: todayNoise,
+                    pendingCuts: compact.cuts,
+                    lastAssignedNonCallStart: lastAssignedNonCall)
+            }.value
+            malloc_zone_pressure_relief(nil, 0)
+            guard let self else { return }
+            self.isRefreshingIdleSummary = false
+            if !self.hasLoadedNotes {
+                self.idleTopicSummary = summary
+                self.idleSummaryVersion += 1
+            }
+        }
+    }
+
+    private func snapshotIdleTopicSummary() {
+        let startOfDay = Calendar.current.startOfDay(for: Date())
+        var todayNoise = Set<UUID>()
+        for seg in segments where seg.start >= startOfDay {
+            if topicAssignments[seg.id]?.kind == .noise { todayNoise.insert(seg.id) }
+        }
+        let open = topics.last(where: { !$0.isClosed })
+        let openTitle = open.map { notes[$0.id]?.title ?? $0.title }
+        let latest = segments.last
+        let latestTitle: String? = latest.flatMap { seg in
+            guard let tid = topicAssignments[seg.id]?.topic,
+                let topic = topics.first(where: { $0.id == tid })
+            else { return nil }
+            return notes[topic.id]?.title ?? topic.title
+        }
+        var lastAssignedNonCall: Date?
+        for seg in segments.reversed() where seg.callId == nil {
+            if topicAssignments[seg.id] != nil {
+                lastAssignedNonCall = seg.start
+                break
+            }
+        }
+        idleTopicSummary = IdleTopicSummary(
+            openTopicId: open?.id,
+            openTopicTitle: openTitle,
+            openFirstLineAt: open?.firstLineAt,
+            openLastLineAt: open?.lastLineAt,
+            openIsCall: open?.callId != nil,
+            latestSegmentId: latest?.id,
+            latestTopicTitle: latestTitle,
+            todayNoiseIds: todayNoise,
+            pendingCuts: pendingCuts,
+            lastAssignedNonCallStart: lastAssignedNonCall)
     }
 
     static let pauseWhenLockedKey = "pauseWhenLocked"
@@ -306,14 +496,26 @@ final class AppModel {
     /// lines as they are right now, such as sending notes after Forget, uses
     /// `currentLibrary()`.
     private(set) var library = Library()
+    /// True once `library` has been populated for the currently open window.
+    private(set) var hasBuiltLibrary = false
     /// Set once launch has read every line, topic and note from disk, so an
     /// empty library means there's nothing to show rather than nothing read yet.
     @ObservationIgnored private(set) var hasLoaded = false
 
+    /// True while the window is open and the first library build after launch
+    /// or idle teardown is still in flight, so empty views don't flash "No notes yet".
+    var isLoadingLibrary: Bool {
+        keepsLibrary && (!hasLoaded || !hasLoadedNotes || !hasBuiltLibrary)
+    }
+
+    @ObservationIgnored private var suppressSyncVersionBump = false
+    @ObservationIgnored private var lastAppliedNotesStamps: (FileStamp?, FileStamp?) = (nil, nil)
+
     /// Builds the library off the main thread after each change to what
-    /// it's built from. See `LatestBuild` for the order builds run and publish in.
-    private func libraryInputsChanged() {
-        libraryBuilds.changed()
+    /// it's built from. Only runs automatically while the main window is open.
+    private func libraryInputsChanged(bumpsSyncVersion: Bool = true) {
+        if bumpsSyncVersion && !suppressSyncVersionBump { libraryInputVersion += 1 }
+        libraryBuilds.changed(buildNow: keepsLibrary)
     }
 
     private func setUpLibraryBuilds() {
@@ -327,21 +529,120 @@ final class AppModel {
                 let started = DispatchTime.now().uptimeNanoseconds
                 defer { HangWatch.markIfSlow("library build (background)", since: started) }
                 return Library(
-                    segments: segments, topics: topics, notes: notes, assignments: assignments, cuts: cuts,
+                    segments: segments, topics: topics, notes: notes, compactAssignments: assignments, cuts: cuts,
                     isListening: isListening, now: Date(), cache: cache,
                     speaker: { Self.speaker(for: $0, in: speakers) })
             }
         }
         libraryBuilds.publish = { [weak self] built in
-            self?.library = built
-            self?.libraryVersion += 1
+            guard let self else { return }
+            if self.keepsLibrary {
+                self.library = built
+                self.hasBuiltLibrary = true
+                self.libraryVersion += 1
+            }
         }
     }
 
     /// The library built from everything as it was when this was called,
     /// waiting for a build if anything changed since the last one.
     func currentLibrary() async -> Library {
-        await libraryBuilds.current()
+        await ensureNotesLoaded()
+        let built = await libraryBuilds.current()
+        if !keepsLibrary { scheduleLibraryRelease() }
+        return built
+    }
+
+    /// How much speech was heard today, computed directly from today's segments
+    /// so the menu bar panel never has to build the full historical library.
+    var todaySeconds: TimeInterval {
+        _ = (segments, topicAssignments, topics, idleSummaryVersion)
+        let now = Date()
+        let startOfDay = Calendar.current.startOfDay(for: now)
+        let loaded = hasLoadedNotes
+        let idleNoise = idleTopicSummary?.todayNoiseIds
+        let today = segments.filter { seg in
+            guard seg.start >= startOfDay else { return false }
+            if loaded {
+                if let assignment = topicAssignments[seg.id], assignment.kind == .noise { return false }
+            } else if let idleNoise, idleNoise.contains(seg.id) {
+                return false
+            }
+            return true
+        }
+        guard !today.isEmpty else { return 0 }
+        var total: TimeInterval = 0
+        var convStart = today[0].start
+        var convEnd = today[0].end
+        for seg in today.dropFirst() {
+            if seg.start.timeIntervalSince(convEnd) > Library.conversationGap {
+                total += max(convEnd.timeIntervalSince(convStart), 60)
+                convStart = seg.start
+                convEnd = seg.end
+            } else {
+                convEnd = max(convEnd, seg.end)
+            }
+        }
+        total += max(convEnd.timeIntervalSince(convStart), 60)
+        return total
+    }
+
+    struct LiveBanner {
+        let title: String
+        let startedAt: Date
+        let isUnsorted: Bool
+    }
+
+    /// Current live conversation info for the menu bar panel without building
+    /// the full historical library.
+    var liveBanner: LiveBanner? {
+        _ = (segments, topics, notes, topicAssignments, pendingCuts, isListening, idleSummaryVersion)
+        guard isListening, let latest = segments.last, Date().timeIntervalSince(latest.end) < Library.liveWindow else {
+            return nil
+        }
+        // Walk back through the current conversation (gap <= conversationGap).
+        var convStart = latest.start
+        var prevStart = latest.start
+        for seg in segments.reversed().dropFirst() {
+            if prevStart.timeIntervalSince(seg.end) > Library.conversationGap { break }
+            convStart = seg.start
+            prevStart = seg.start
+        }
+        if !hasLoadedNotes {
+            if let summary = idleTopicSummary {
+                if summary.latestSegmentId == latest.id, let title = summary.latestTopicTitle {
+                    return LiveBanner(title: title, startedAt: convStart, isUnsorted: false)
+                }
+                if let title = summary.openTopicTitle,
+                    let openFirst = summary.openFirstLineAt,
+                    let openLast = summary.openLastLineAt
+                {
+                    let cut = summary.pendingCuts.filter { $0 > openFirst }.min() ?? .distantFuture
+                    if latest.start > openLast && latest.start < cut
+                        && latest.start.timeIntervalSince(openLast) < Library.attachGap
+                    {
+                        return LiveBanner(title: title, startedAt: convStart, isUnsorted: false)
+                    }
+                }
+            }
+            return LiveBanner(title: "Not sorted yet", startedAt: convStart, isUnsorted: true)
+        }
+        let open = topics.last(where: { !$0.isClosed })
+        let assignment = topicAssignments[latest.id]
+        if let topicId = assignment?.topic, let topic = topics.first(where: { $0.id == topicId }) {
+            let title = notes[topic.id]?.title ?? topic.title
+            return LiveBanner(title: title, startedAt: convStart, isUnsorted: false)
+        }
+        if assignment == nil, let open {
+            let cut = pendingCuts.filter { $0 > open.firstLineAt }.min() ?? .distantFuture
+            if latest.start > open.lastLineAt && latest.start < cut
+                && latest.start.timeIntervalSince(open.lastLineAt) < Library.attachGap
+            {
+                let title = notes[open.id]?.title ?? open.title
+                return LiveBanner(title: title, startedAt: convStart, isUnsorted: false)
+            }
+        }
+        return LiveBanner(title: "Not sorted yet", startedAt: convStart, isUnsorted: true)
     }
 
     /// What the library and today's lines show of a voice.
@@ -578,6 +879,16 @@ final class AppModel {
     /// the notes and words made from them, the copies the agents were
     /// given to read, and the published copy of any note left with nothing.
     private func finishRemoving(_ removal: Removal) async {
+        var removal = removal
+        if !hasLoadedNotes {
+            let (compact, storedNotes) = await Task.detached(priority: .userInitiated) {
+                (TopicStore.readCompact(), NoteStore.read())
+            }.value
+            let filed = Set(removal.ids.compactMap { compact.assignments[$0]?.topic })
+            let noteIds = Set(storedNotes.notes.map(\.topicId))
+            removal.filed.formUnion(filed)
+            removal.written.formUnion(filed.filter { noteIds.contains($0) })
+        }
         // A passage being read now may have these lines in it.
         await lineReviewer.forgot()
         do {
@@ -674,10 +985,24 @@ final class AppModel {
 
     // MARK: - Pipeline
 
+    private func scheduleLaunchMemoryRelief() {
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(2))
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
     private func start() async {
+        defer { scheduleLaunchMemoryRelief() }
         segments = await store.loadAllSegments()
         await finishInterruptedCalls()
-        await reloadNotes()
+        if keepsLibrary {
+            await reloadNotes()
+        } else {
+            // Defer decoding topics.json and notes.json (~3.3 MB + malloc
+            // fragmentation) until the main window opens or sync/agents need them.
+            lastNotesStamps = (FileStamp.of(path: TopicStore.fileURL.path), FileStamp.of(path: NoteStore.fileURL.path))
+        }
         hasLoaded = true
         AgentSocket.start(self)
         // Briefs on people are gone. Remove what an older version wrote.
@@ -691,9 +1016,9 @@ final class AppModel {
                 // With a copy of the data, speakers can be named and merged
                 // without the models that recognise them.
                 if ProcessInfo.processInfo.environment["HOBOLA_DATA_DIR"] != nil {
-                    let registry = SpeakerRegistry(sortformer: OfflineSortformerDiarizer(), embeddingModels: nil)
-                    await registry.setOnChange { profiles in
-                        Task { @MainActor [weak self] in
+                    let registry = SpeakerRegistry(backend: nil)
+                    await registry.setOnChange { [weak self] profiles in
+                        Task { @MainActor in
                             self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
                         }
                     }
@@ -709,6 +1034,7 @@ final class AppModel {
                     sharing.relay.model = self
                     sharing.relay.start(sharing)
                 }
+                malloc_zone_pressure_relief(nil, 0)
                 return
             }
         #endif
@@ -720,39 +1046,29 @@ final class AppModel {
         }
 
         do {
-            let vad = try await VadManager()
-            let models = try await AsrModels.downloadAndLoad(version: .ultra) { progress in
-                Task { @MainActor [weak self] in
-                    self?.status = .loadingModels(progress: progress.fractionCompleted)
+            // Download models in the worker only on first install; when already
+            // cached on disk this returns immediately without spawning anything.
+            try await mlWorker.prepareModels { [weak self] progress in
+                Task { @MainActor in
+                    self?.status = .loadingModels(progress: progress)
                 }
             }
-            let asr = AsrManager()
-            try await asr.loadModels(models)
-
-            // Both speaker models run on the Neural Engine. Left to choose, Core ML
-            // also puts them on the GPU, which keeps about 100 MB of buffers for as
-            // long as Hobola runs. On 60 saved utterances the Neural Engine gave the
-            // same voices (embeddings at cosine 0.9999995 or closer, the same
-            // speakers on 99.99% of frames) at the same speed. The conversation
-            // model stays as it is: its output does change there.
-            let sortformer = OfflineSortformerDiarizer()
-            try await sortformer.initializeFromHuggingFace(computeUnits: .cpuAndNeuralEngine)
-            let embeddingConfiguration = MLModelConfiguration()
-            embeddingConfiguration.computeUnits = .cpuAndNeuralEngine
-            let registry = SpeakerRegistry(
-                sortformer: sortformer,
-                embeddingModels: try await DiarizerModels.downloadIfNeeded(configuration: embeddingConfiguration))
-            await registry.setOnChange { profiles in
-                Task { @MainActor [weak self] in
+            let registry = SpeakerRegistry(backend: mlWorker)
+            await registry.setOnChange { [weak self] profiles in
+                Task { @MainActor in
                     self?.speakers = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
                 }
             }
             self.registry = registry
-            transcriber = await Transcriber(vad: vad, asr: asr, speakers: registry)
-            callMicTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, speakerMode: .owner)
-            callRemoteTranscriber = await Transcriber(
-                vad: vad, asr: asr, speakers: registry, emitsPartials: false, speakerMode: .othersThanOwner)
-            recordingTranscriber = await Transcriber(vad: vad, asr: asr, speakers: registry, emitsPartials: false)
+            transcriber = Transcriber(
+                streamId: "inPerson", backend: mlWorker, speakers: registry, usesAcousticGate: true)
+            callMicTranscriber = Transcriber(
+                streamId: "callMic", backend: mlWorker, speakers: registry, speakerMode: .owner)
+            callRemoteTranscriber = Transcriber(
+                streamId: "callRemote", backend: mlWorker, speakers: registry, emitsPartials: false,
+                speakerMode: .othersThanOwner)
+            recordingTranscriber = Transcriber(
+                streamId: "recording", backend: mlWorker, speakers: registry, emitsPartials: false)
         } catch {
             status = .failed("Couldn't load models: \(error.localizedDescription)")
             return
@@ -762,10 +1078,16 @@ final class AppModel {
         await reconcileCapture()
         await backfillSpeakers()
         await reloadNotes()
+        malloc_zone_pressure_relief(nil, 0)
         startSegmenting()
         startSpeakerPasses()
         startLanguagePasses()
         startLineReviews()
+    }
+
+    func shutdownWorkers() {
+        let worker = mlWorker
+        Task.detached { await worker.shutdownAll() }
     }
 
     /// Labels speakers in utterances saved before speaker detection existed,
@@ -827,20 +1149,33 @@ final class AppModel {
     /// older read can never land after a newer one, and a caller that awaits
     /// this sees the files as they were when it asked or later. What hasn't
     /// changed is left alone, so the library isn't rebuilt for nothing.
-    func reloadNotes() async {
+    func ensureNotesLoaded() async {
+        guard !hasLoadedNotes else { return }
+        await reloadNotes(force: true)
+    }
+
+    func reloadNotes(force: Bool = false) async {
         HangWatch.mark("reload notes")
         await reloads.run { [weak self] in
             guard let self else { return }
             let stamps = (FileStamp.of(path: TopicStore.fileURL.path), FileStamp.of(path: NoteStore.fileURL.path))
-            if self.hasLoadedNotes, stamps.0 == self.lastNotesStamps.0, stamps.1 == self.lastNotesStamps.1 {
+            if !force, stamps.0 == self.lastNotesStamps.0, stamps.1 == self.lastNotesStamps.1,
+                self.hasLoadedNotes || !self.keepsLibrary
+            {
                 return
             }
             let (topicData, noteData) = await Task.detached(priority: .userInitiated) {
-                (TopicStore.read(), NoteStore.read())
+                (TopicStore.readCompact(), NoteStore.read())
             }.value
+            let unchangedFromApplied = self.lastAppliedNotesStamps.0 != nil
+                && stamps.0 == self.lastAppliedNotesStamps.0 && stamps.1 == self.lastAppliedNotesStamps.1
             self.lastNotesStamps = stamps
+            self.lastAppliedNotesStamps = stamps
             self.hasLoadedNotes = true
+            self.suppressSyncVersionBump = unchangedFromApplied
             self.apply(topicData, noteData)
+            self.suppressSyncVersionBump = false
+            if !self.keepsLibrary { self.scheduleLibraryRelease() }
         }
     }
 
@@ -848,16 +1183,13 @@ final class AppModel {
     @ObservationIgnored private var hasLoadedNotes = false
     @ObservationIgnored private var lastNotesStamps: (FileStamp?, FileStamp?) = (nil, nil)
 
-    private func apply(_ topicData: TopicStore.Stored, _ noteData: NoteStore.Stored) {
+    private func apply(_ topicData: TopicStore.CompactStored, _ noteData: NoteStore.Stored) {
         if topics != topicData.topics { topics = topicData.topics }
         let newNotes = Dictionary(noteData.notes.map { ($0.topicId, $0) }, uniquingKeysWith: { _, last in last })
         if notes != newNotes { notes = newNotes }
-        let newAssignments = Dictionary(
-            topicData.assignments.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
-            uniquingKeysWith: { first, _ in first })
-        if topicAssignments != newAssignments { topicAssignments = newAssignments }
-        let cuts = topicData.cuts ?? []
-        if pendingCuts != cuts { pendingCuts = cuts }
+        if topicAssignments != topicData.assignments { topicAssignments = topicData.assignments }
+        if pendingCuts != topicData.cuts { pendingCuts = topicData.cuts }
+        snapshotIdleTopicSummary()
     }
 
     // MARK: - Calls
@@ -886,6 +1218,7 @@ final class AppModel {
     /// cut go back to be sorted again. False when there's nothing to cut.
     @discardableResult
     func cut(at time: Date = Date()) async -> Bool {
+        await ensureNotesLoaded()
         guard canCut(at: time) else { return false }
         let times = Dictionary(
             segments.lazy.filter { $0.callId == nil }.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first })
@@ -944,6 +1277,18 @@ final class AppModel {
     /// go: past every note that's already closed, and after the open note's
     /// first line. Calls are notes of their own and are never cut.
     func canCut(at time: Date) -> Bool {
+        if !hasLoadedNotes {
+            if let summary = idleTopicSummary {
+                if !summary.openIsCall, let openFirst = summary.openFirstLineAt, openFirst < time {
+                    return true
+                }
+                if let lastAssigned = summary.lastAssignedNonCallStart {
+                    return segments.reversed().contains { $0.callId == nil && $0.start > lastAssigned && $0.start < time }
+                }
+            }
+            let startOfDay = Calendar.current.startOfDay(for: time)
+            return segments.reversed().contains { $0.callId == nil && $0.start >= startOfDay && $0.start < time }
+        }
         let open = topics.last { !$0.isClosed }.flatMap { $0.callId == nil ? $0 : nil }
         var hasUnsorted = false
         for segment in segments.reversed() where segment.callId == nil {
@@ -972,7 +1317,8 @@ final class AppModel {
     @discardableResult
     func renameNoteNow(_ id: Int, to title: String) async -> Bool {
         let title = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, id != Library.unsortedId, library.thread(id)?.title != title else { return false }
+        let current = await currentLibrary()
+        guard !title.isEmpty, id != Library.unsortedId, current.thread(id)?.title != title else { return false }
         var saved = true
         do {
             try await segmenter.topics.rename(id, to: title)
@@ -996,7 +1342,8 @@ final class AppModel {
     /// `deleteNote`, finished when everything is gone. False when there's no such note.
     @discardableResult
     func deleteNoteNow(_ id: Int) async -> Bool {
-        guard id != Library.unsortedId, let thread = library.thread(id) else { return false }
+        let current = await currentLibrary()
+        guard id != Library.unsortedId, let thread = current.thread(id) else { return false }
         // Its lines as its page shows them, which for the open topic
         // includes speech that hasn't been sorted yet.
         var ids = Set(thread.lines.map(\.segmentId))
@@ -1178,6 +1525,7 @@ final class AppModel {
         }
 
         var added = 0
+        var addedSegments: [TranscriptSegment] = []
         func keep(_ events: [TranscriberEvent]) async throws {
             for case .utterance(let utterance) in events
             where !alreadyHeard(utterance, recordingId: id) && !wasForgotten(utterance) {
@@ -1189,6 +1537,7 @@ final class AppModel {
                 }
                 let index = segments.firstIndex { $0.start > segment.start } ?? segments.endIndex
                 segments.insert(segment, at: index)
+                addedSegments.append(segment)
                 added += 1
             }
         }
@@ -1207,6 +1556,11 @@ final class AppModel {
         }
         try await keep(await recordingTranscriber.flush())
         if added > 0 {
+            if let earliest = addedSegments.map(\.end).min(), earliest < languageJudgedThrough {
+                let late = addedSegments
+                let found = await Task.detached(priority: .utility) { LanguagePass.suspectIds(late) }.value
+                suspectLineIds.formUnion(found)
+            }
             await relabelSpeakers(from: startedAt, to: startedAt.addingTimeInterval(Double(offset) / AudioCapture.sampleRate))
         }
         return added
@@ -1403,17 +1757,9 @@ final class AppModel {
     /// minutes is labelled a last time and teaches them. The segmenter reads
     /// lines an hour after they are said, so it sees the final labels.
     private func startSpeakerPasses() {
-        guard speakerPassTask == nil, let registry, let recordingTranscriber else { return }
+        guard speakerPassTask == nil, let registry else { return }
+        speakerPass = SpeakerPass(backend: mlWorker, registry: registry)
         speakerPassTask = Task { [weak self] in
-            // Loaded after capture starts, so a first download doesn't hold up listening.
-            do {
-                let models = try await Nemotron3Models.loadFromHuggingFace(config: .offline)
-                self?.speakerPass = SpeakerPass(models: models, registry: registry, transcriber: recordingTranscriber)
-            } catch {
-                // Live labels still work; they just aren't checked against the whole conversation.
-                print("Couldn't load the conversation speaker model: \(error)")
-                return
-            }
             if UserDefaults.standard.object(forKey: Self.speakerPassKey) == nil, let self {
                 // First run: start from the latest conversation. Older ones keep
                 // their labels until Recheck.
@@ -1439,9 +1785,9 @@ final class AppModel {
                 // Notes already written name the old speakers, so they are written
                 // again, and so is one being written now, which read the old labels.
                 let staleStarted = DispatchTime.now().uptimeNanoseconds
-                let stale = Set(
-                    self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
-                        .compactMap { self.topicAssignments[$0.id]?.topic })
+                let changedSegs = self.segments.filter { segment in before[segment.id].map { $0 != segment.turns } ?? false }
+                if !changedSegs.isEmpty { await self.ensureNotesLoaded() }
+                let stale = Set(changedSegs.compactMap { self.topicAssignments[$0.id]?.topic })
                 HangWatch.markIfSlow("call relabel: changed lines", since: staleStarted)
                 if !stale.isEmpty {
                     await self.noteWriter.forgot()
@@ -1463,8 +1809,15 @@ final class AppModel {
 
     private let languagePass = LanguagePass()
     private var languagePassTask: Task<Void, Never>?
-    /// Whether each line still to be checked looks like it wasn't English.
-    @ObservationIgnored private var suspectLines: [UUID: Bool] = [:]
+    /// IDs of unchecked lines that looked like they weren't English. Only
+    /// suspects are stored (typically a handful), avoiding a 34k-entry map.
+    @ObservationIgnored private var suspectLineIds: Set<UUID> = []
+    /// Segments ending before this timestamp have already been judged by
+    /// `NLLanguageRecognizer`, so idle ticks skip re-scanning all history.
+    @ObservationIgnored private var languageJudgedThrough: Date = .distantPast
+    @ObservationIgnored private var lastIdleLanguageCheckVersion = -1
+    @ObservationIgnored private var lastIdleLineReviewVersion = -1
+    @ObservationIgnored private var lastIdleSpeakerPassState: (version: Int, hasOpen: Bool) = (-1, true)
 
     /// Every minute, transcribes again the lines that didn't come out as
     /// English, and the lines near them, a few at a time, oldest first. Lines
@@ -1486,22 +1839,29 @@ final class AppModel {
     private static let languageRewriteWindow: TimeInterval = 3 * 24 * 3600
 
     private func runLanguagePass(limit: Int = 20) async {
-        HangWatch.mark("language pass")
-        // A line is left for a moment so the pass never races its saving.
+        // Skip O(N) history scan when nothing changed and last check had nothing due.
         let settled = Date().addingTimeInterval(-20)
-        // Whether a line reads as English is worked out once per line and off
-        // the main thread: the system's language detector takes a few
-        // milliseconds a line, which over every saved line froze the app.
-        let unjudged = segments.filter { $0.language == nil && $0.end < settled && suspectLines[$0.id] == nil }
+        if lastIdleLanguageCheckVersion == segmentChanges && languageJudgedThrough >= (segments.last?.end ?? .distantPast) {
+            return
+        }
+        HangWatch.mark("language pass")
+        // Judge only lines ending since our last watermark.
+        let watermark = languageJudgedThrough
+        let unjudged = segments.filter { $0.language == nil && $0.end >= watermark && $0.end < settled }
         if !unjudged.isEmpty {
             let judgeStarted = Date()
-            let verdicts = await Task.detached(priority: .utility) { LanguagePass.suspects(unjudged) }.value
-            suspectLines.merge(verdicts) { _, new in new }
+            let found = await Task.detached(priority: .utility) { LanguagePass.suspectIds(unjudged) }.value
+            suspectLineIds.formUnion(found)
             HangWatch.mark(
                 "language pass: judged \(unjudged.count) lines in \(Int(Date().timeIntervalSince(judgeStarted) * 1000)) ms, "
-                    + "\(verdicts.values.filter { $0 }.count) may not be English")
+                    + "\(found.count) may not be English")
         }
-        guard !LanguagePass.due(segments, suspects: suspectLines, settled: settled).isEmpty else { return }
+        languageJudgedThrough = max(languageJudgedThrough, settled)
+        let dueNow = LanguagePass.due(segments, suspectIds: suspectLineIds, settled: settled)
+        guard !dueNow.isEmpty else {
+            lastIdleLanguageCheckVersion = segmentChanges
+            return
+        }
         // Speaker passes rewrite the same lines, so the two take turns. The
         // lines are picked after the wait, as a speaker pass may change them.
         while isSpeakerPassRunning { try? await Task.sleep(for: .seconds(1)) }
@@ -1509,8 +1869,12 @@ final class AppModel {
         defer { isSpeakerPassRunning = false }
 
         var outcomes: [UUID: LanguagePass.Outcome] = [:]
-        for segment in LanguagePass.due(segments, suspects: suspectLines, settled: settled).prefix(limit) {
+        for segment in LanguagePass.due(segments, suspectIds: suspectLineIds, settled: settled).prefix(limit) {
             outcomes[segment.id] = await languagePass.check(store.audioURL(for: segment))
+        }
+        for (id, outcome) in outcomes {
+            if case .unavailable = outcome { continue }
+            suspectLineIds.remove(id)
         }
 
         // Applied to each line as it is now: a speaker given by hand while
@@ -1542,6 +1906,9 @@ final class AppModel {
             } catch {
                 print("Failed to save rewritten lines: \(error)")
                 continue
+            }
+            if daySegments.contains(where: { $0.heardAs != nil }) {
+                await ensureNotesLoaded()
             }
             let positions = Dictionary(segments.indices.map { (segments[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
             for segment in daySegments {
@@ -1600,17 +1967,25 @@ final class AppModel {
 
     private func runLineReviews(rounds: Int = 4) async {
         if let failed = lineReviewFailedAt, Date().timeIntervalSince(failed) < Self.lineReviewRetryDelay { return }
+        if lastIdleLineReviewVersion == segmentChanges { return }
         for _ in 0..<rounds {
             let now = Date()
             // Lines the language pass hasn't judged or is still going to
             // transcribe again wait for it. Before macOS 26 it never can.
             var pending: Set<UUID> = []
             if #available(macOS 26.0, *) {
-                pending = Set(segments.lazy.filter { $0.language == nil && self.suspectLines[$0.id] == nil }.map(\.id))
-                pending.formUnion(LanguagePass.due(segments, suspects: suspectLines, settled: now).map(\.id))
+                let watermark = languageJudgedThrough
+                pending = Set(segments.lazy.filter { $0.language == nil && $0.end >= watermark }.map(\.id))
+                pending.formUnion(LanguagePass.due(segments, suspectIds: suspectLineIds, settled: now).map(\.id))
             }
             let ready = LineReview.chunks(segments, pending: pending, now: now).filter(\.isReady)
-            guard !ready.isEmpty else { return }
+            guard !ready.isEmpty else {
+                // Only cache idle state when no unreviewed segments are waiting to settle.
+                if pending.isEmpty && !segments.contains(where: { $0.reviewed == nil }) {
+                    lastIdleLineReviewVersion = segmentChanges
+                }
+                return
+            }
             let batch = Array(ready.suffix(Self.lineReviewParallel).reversed())
             let speakers = SpeakerDirectory.load()
             HangWatch.mark("line review: \(batch.count) of \(ready.count) passages")
@@ -1730,6 +2105,7 @@ final class AppModel {
 
     private func runSpeakerPasses() async {
         guard let speakerPass, speakerRecheckProgress == nil, !isSpeakerPassRunning else { return }
+        if !lastIdleSpeakerPassState.hasOpen && lastIdleSpeakerPassState.version == segmentChanges { return }
         HangWatch.mark("speaker pass")
         isSpeakerPassRunning = true
         defer { isSpeakerPassRunning = false }
@@ -1738,6 +2114,11 @@ final class AppModel {
         let chunksStarted = DispatchTime.now().uptimeNanoseconds
         let chunks = SpeakerPass.chunks(segments.filter { $0.end > finished && $0.track != .mic })
         HangWatch.markIfSlow("speaker chunks: pass", since: chunksStarted)
+        if chunks.isEmpty {
+            lastIdleSpeakerPassState = (segmentChanges, false)
+            return
+        }
+        var sawOpen = false
         let now = Date()
         for (index, chunk) in chunks.enumerated() {
             guard let last = chunk.last else { continue }
@@ -1746,6 +2127,7 @@ final class AppModel {
             let isOpen = index == chunks.count - 1 && now.timeIntervalSince(last.end) < SpeakerPass.conversationGap
                 && !callEnded
             if isOpen {
+                sawOpen = true
                 guard last.end > lastOpenPassThrough, now.timeIntervalSince(lastOpenPassAt) >= 120 else { continue }
                 await applySpeakers(await speakerPass.label(chunk, audio: audioURLs(chunk), learn: false, keepAudio: true))
                 lastOpenPassThrough = last.end
@@ -1755,6 +2137,7 @@ final class AppModel {
                 speakerPassFinishedThrough = last.end
             }
         }
+        lastIdleSpeakerPassState = (segmentChanges, sawOpen)
     }
 
     /// Labels the conversations around a time range again, for an iPhone

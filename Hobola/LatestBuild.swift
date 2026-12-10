@@ -16,6 +16,7 @@ final class LatestBuild<Value: Sendable> {
     var publish: (Value) -> Void = { _ in }
 
     private(set) var value: Value
+    private let empty: Value
     /// Changes so far, and the last change the published value includes.
     private var changes = 0
     private var includes = 0
@@ -24,13 +25,29 @@ final class LatestBuild<Value: Sendable> {
 
     init(_ initial: Value, snapshot: @escaping () -> @Sendable () -> Value = { { fatalError("No snapshot set") } }) {
         value = initial
+        empty = initial
         self.snapshot = snapshot
     }
 
-    /// Something the value is built from changed.
-    func changed() {
+    /// Something the value is built from changed. When `buildNow` is false,
+    /// the change is recorded and built lazily the next time `startIfNeeded()`
+    /// or `current()` is called.
+    func changed(buildNow: Bool = true) {
         changes += 1
+        if buildNow { start() }
+    }
+
+    /// Starts a build if changes arrived while background building was paused.
+    func startIfNeeded() {
+        guard includes < changes else { return }
         start()
+    }
+
+    /// Drops the cached value when no consumer needs it, marking it dirty so the
+    /// next consumer builds fresh.
+    func release() {
+        value = empty
+        if includes == changes { changes += 1 }
     }
 
     /// The value built from everything as it was when this was called,

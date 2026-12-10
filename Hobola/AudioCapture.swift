@@ -181,8 +181,9 @@ final class AudioCapture: @unchecked Sendable {
         size = UInt32(MemoryLayout<UInt32>.size)
         AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, &size)
 
+        let batchFrames = max(Int((hardware.mSampleRate * Double(chunkSize) / AudioCapture.sampleRate).rounded(.up)), Int(max(maxFrames, 8192)))
         let reader = Unmanaged.passRetained(
-            Reader(unit: unit, capacity: max(maxFrames, 8192), resampler: resampler))
+            Reader(unit: unit, capacity: max(maxFrames, 8192), batchTarget: batchFrames, resampler: resampler))
         var callback = AURenderCallbackStruct(inputProc: inputCallback, inputProcRefCon: reader.toOpaque())
         do {
             try check(
@@ -216,8 +217,12 @@ final class AudioCapture: @unchecked Sendable {
                 AudioComponentInstanceDispose(unit)
             }
             unit = nil
-            reader?.takeUnretainedValue().resampler.finish()
-            reader?.release()
+            if let reader {
+                let r = reader.takeUnretainedValue()
+                r.flush()
+                r.resampler.finish()
+                reader.release()
+            }
             reader = nil
             #if DEBUG
                 feed?.stop()
@@ -307,8 +312,8 @@ private func check(_ status: OSStatus, _ failure: String) throws {
     guard status == noErr else { throw AudioCapture.CaptureError.failed("\(failure) (\(status))") }
 }
 
-/// Runs on Core Audio's real-time thread, so it only renders into the buffer
-/// allocated up front and hands a copy to the reader's queue.
+/// Runs on Core Audio's real-time thread, so it renders into the preallocated
+/// buffer and batches ~256 ms of frames before waking the resampler queue.
 private let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
     let reader = Unmanaged<Reader>.fromOpaque(refCon).takeUnretainedValue()
     guard frames <= reader.capacity else { return kAudioUnitErr_TooManyFramesToProcess }
@@ -319,28 +324,55 @@ private let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, f
             mData: UnsafeMutableRawPointer(reader.samples)))
     let status = AudioUnitRender(reader.unit, flags, timeStamp, bus, frames, &list)
     guard status == noErr else { return status }
-    let samples = Array(UnsafeBufferPointer(start: reader.samples, count: Int(frames)))
-    reader.resampler.receive(samples)
+    reader.append(frames: Int(frames))
     return noErr
 }
 
-/// The audio unit and the buffer it renders into. `samples` is only touched
-/// on Core Audio's thread.
+/// The audio unit and the buffers it renders into. `samples` and the batch
+/// accumulator are only touched on Core Audio's thread (and on `queue` after
+/// the unit has stopped).
 private final class Reader {
     let unit: AudioUnit
     let capacity: UInt32
     let samples: UnsafeMutablePointer<Float>
     let resampler: ChunkResampler
 
-    init(unit: AudioUnit, capacity: UInt32, resampler: ChunkResampler) {
+    private let batchCapacity: Int
+    private let batchTarget: Int
+    private let batch: UnsafeMutablePointer<Float>
+    private var batchCount = 0
+
+    init(unit: AudioUnit, capacity: UInt32, batchTarget: Int, resampler: ChunkResampler) {
         self.unit = unit
         self.capacity = capacity
         samples = .allocate(capacity: Int(capacity))
+        self.batchTarget = batchTarget
+        self.batchCapacity = batchTarget + Int(capacity)
+        self.batch = .allocate(capacity: batchCapacity)
         self.resampler = resampler
+    }
+
+    func append(frames: Int) {
+        if batchCount + frames > batchCapacity {
+            flush()
+        }
+        (batch + batchCount).update(from: samples, count: frames)
+        batchCount += frames
+        if batchCount >= batchTarget {
+            flush()
+        }
+    }
+
+    func flush() {
+        guard batchCount > 0 else { return }
+        let copy = Array(UnsafeBufferPointer(start: batch, count: batchCount))
+        batchCount = 0
+        resampler.receive(copy)
     }
 
     deinit {
         samples.deallocate()
+        batch.deallocate()
     }
 }
 
@@ -349,6 +381,8 @@ private final class Reader {
 final class ChunkResampler: @unchecked Sendable {
     let queue = DispatchQueue(label: "dev.moulik.hobola.capture", qos: .userInitiated)
     private var converter: AVAudioConverter
+    private var inputBuffer: AVAudioPCMBuffer?
+    private var outputBuffer: AVAudioPCMBuffer?
     private let chunkSize: Int
     private let continuation: AsyncStream<[Float]>.Continuation
     private var pending: [Float] = []
@@ -384,7 +418,11 @@ final class ChunkResampler: @unchecked Sendable {
     func setInputRate(_ rate: Double) -> Bool {
         guard rate != queue.sync(execute: { converter.inputFormat.sampleRate }) else { return true }
         guard let converter = Self.converter(from: rate) else { return false }
-        queue.async { self.converter = converter }
+        queue.async {
+            self.converter = converter
+            self.inputBuffer = nil
+            self.outputBuffer = nil
+        }
         return true
     }
 
@@ -418,19 +456,32 @@ final class ChunkResampler: @unchecked Sendable {
     }
 
     private func convert(_ input: [Float]) -> [Float]? {
-        guard
-            let buffer = AVAudioPCMBuffer(
-                pcmFormat: converter.inputFormat, frameCapacity: AVAudioFrameCount(input.count)),
-            let channel = buffer.floatChannelData?[0]
-        else { return nil }
-        buffer.frameLength = AVAudioFrameCount(input.count)
+        let neededIn = AVAudioFrameCount(input.count)
+        let buffer: AVAudioPCMBuffer
+        if let existing = inputBuffer, existing.frameCapacity >= neededIn {
+            buffer = existing
+        } else {
+            guard let made = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: max(neededIn, 16_384))
+            else { return nil }
+            inputBuffer = made
+            buffer = made
+        }
+        guard let channel = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = neededIn
         input.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: input.count) }
 
         let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
-        let capacity = AVAudioFrameCount((Double(input.count) * ratio).rounded(.up)) + 32
-        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
-            return nil
+        let neededOut = AVAudioFrameCount((Double(input.count) * ratio).rounded(.up)) + 32
+        let output: AVAudioPCMBuffer
+        if let existing = outputBuffer, existing.frameCapacity >= neededOut {
+            output = existing
+        } else {
+            guard let made = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: max(neededOut, 8192))
+            else { return nil }
+            outputBuffer = made
+            output = made
         }
+        output.frameLength = 0
         var consumed = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, outStatus in

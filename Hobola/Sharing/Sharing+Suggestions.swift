@@ -79,7 +79,8 @@ extension Sharing {
     }
 
     private func suggest(_ model: AppModel) async {
-        guard let me else { return }
+        guard let me, !me.spaces.isEmpty else { return }
+        defer { model.scheduleLibraryReleaseIfIdle() }
         let now = Date()
         // Long past the point of being looked at again, whatever came of them.
         // Done first, so they go even when there's nothing to ask about.
@@ -88,8 +89,22 @@ extension Sharing {
             suggestions = kept
             FolderSuggestion.save(suggestions)
         }
+        ensureCopiesLoaded()
         // Nothing to offer: no need to build the library.
-        guard !FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values)).isEmpty else { return }
+        guard FolderSuggester.hasEligibleFolders(spaces: me.spaces, notes: Array(copies.values)) else { return }
+        await model.ensureNotesLoaded()
+
+        // Cheap pre-check before building the full historical library: are there
+        // any recent written private notes that haven't been decided yet?
+        let hasCandidate = model.topics.contains { topic in
+            guard model.notes[topic.id] != nil,
+                let entry = published[topic.id], entry.spaceId == nil,
+                now.timeIntervalSince(topic.lastLineAt) < FolderSuggester.recent
+            else { return false }
+            guard let known = suggestions[topic.id] else { return true }
+            return known.state == .none
+        }
+        guard hasCandidate else { return }
 
         // `currentLibrary()` only includes changes made before it was called,
         // so a Forget made while it waited sends it round again: the agent
@@ -114,7 +129,9 @@ extension Sharing {
         }
         guard let me = self.me else { return }
         var folders = FolderSuggester.folders(spaces: me.spaces, notes: Array(copies.values)) { copy in
-            guard let threadId = own[copy.id] else { return FolderSuggester.example(copy) }
+            guard let threadId = own[copy.id] else {
+                return WorkspaceCopy.loadNote(copy.id).flatMap(FolderSuggester.example)
+            }
             guard let thread = library.thread(threadId), thread.parts.last?.note != nil else { return nil }
             let note = written(thread)
             return FolderSuggester.Example(

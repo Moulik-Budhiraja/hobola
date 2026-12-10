@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 import SwiftUI
@@ -90,7 +91,7 @@ struct SearchSource {
         let faces: [UUID: FaceStack.Face]
         let titles: [Int: String]
         let mine: Set<String>
-        let copies: [SharedNote]
+        let sharedNoteIds: [String]
     }
 
     @MainActor
@@ -102,9 +103,11 @@ struct SearchSource {
         }
         var titles: [Int: String] = [:]
         for topic in model.topics { titles[topic.id] = model.notes[topic.id]?.title ?? topic.title }
+        let mine = Set(model.sharing.published.values.map(\.id))
+        let sharedIds = model.sharing.copies.keys.filter { !mine.contains($0) }
         return Snapshot(
             library: library, speakers: model.speakers, faces: faces, titles: titles,
-            mine: Set(model.sharing.published.values.map(\.id)), copies: Array(model.sharing.copies.values))
+            mine: mine, sharedNoteIds: sharedIds)
     }
 
     init(_ snapshot: Snapshot) {
@@ -143,7 +146,9 @@ struct SearchSource {
         }
 
         // Notes from the workspace, without this Mac's own, which are above.
-        for note in snapshot.copies where !snapshot.mine.contains(note.id) {
+        // Loaded from disk on demand so full transcripts aren't kept in RAM.
+        for id in snapshot.sharedNoteIds {
+            guard let note = WorkspaceCopy.loadNote(id) else { continue }
             let people = note.people.filter { $0.handle.hasPrefix("S") }
             // Whole handles in one pass, so @S1 never eats the start of @S10.
             let body = note.body.replacing(#/@(S\d+|U-[0-9a-f]{4})/#) { match in
@@ -262,6 +267,7 @@ actor SearchEngine {
         notes = nil
         lines = nil
         alternatives = [:]
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     func search(_ query: String, filter: SearchFilter = SearchFilter()) -> SearchResults {

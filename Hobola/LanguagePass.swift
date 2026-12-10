@@ -80,6 +80,13 @@ actor LanguagePass {
     nonisolated static func due(_ segments: [TranscriptSegment], suspects: [UUID: Bool], settled: Date)
         -> [TranscriptSegment]
     {
+        let ids = Set(suspects.compactMap { $0.value ? $0.key : nil })
+        return due(segments, suspectIds: ids, settled: settled)
+    }
+
+    nonisolated static func due(_ segments: [TranscriptSegment], suspectIds: Set<UUID>, settled: Date)
+        -> [TranscriptSegment]
+    {
         let found = segments.filter { $0.language == "hi" || $0.language == "zh" }.map(\.start).sorted()
         func isNear(_ segment: TranscriptSegment) -> Bool {
             guard !found.isEmpty else { return false }
@@ -95,7 +102,7 @@ actor LanguagePass {
             return min(after, before) <= neighbourhood
         }
         return segments.filter { segment in
-            segment.language == nil && segment.end < settled && (suspects[segment.id] == true || isNear(segment))
+            segment.language == nil && segment.end < settled && (suspectIds.contains(segment.id) || isNear(segment))
         }
     }
 
@@ -104,6 +111,17 @@ actor LanguagePass {
         let recognizer = NLLanguageRecognizer()
         var out: [UUID: Bool] = [:]
         for segment in segments { out[segment.id] = isSuspect(segment, recognizer: recognizer) }
+        return out
+    }
+
+    /// Only returns IDs of lines that look suspect, avoiding retaining a 34k-entry
+    /// dictionary of `false` verdicts in memory.
+    nonisolated static func suspectIds(_ segments: [TranscriptSegment]) -> Set<UUID> {
+        let recognizer = NLLanguageRecognizer()
+        var out: Set<UUID> = []
+        for segment in segments where isSuspect(segment, recognizer: recognizer) {
+            out.insert(segment.id)
+        }
         return out
     }
 

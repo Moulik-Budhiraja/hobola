@@ -60,16 +60,35 @@ actor NoteWriter {
         return outcomes
     }
 
+    private var lastTopicsStamp: FileStamp?
+    private var lastNotesStamp: FileStamp?
+    private var lastIdleHadNoDue = false
+
     private func writeBatch(now: Date, limit: Int) async -> [Outcome] {
-        // A fresh read, since the segmenter saves topics from its own store.
-        let topics = await TopicStore().data
+        // Fast path: if neither topics.json nor notes.json changed since our last
+        // check found nothing due (and no failures are retrying), skip parsing.
+        let tStamp = FileStamp.of(path: TopicStore.fileURL.path)
+        let nStamp = FileStamp.of(path: NoteStore.fileURL.path)
+        if lastIdleHadNoDue && failures.isEmpty && tStamp == lastTopicsStamp && nStamp == lastNotesStamp {
+            return []
+        }
+        // Check topics via compact read first so idle checks don't allocate
+        // 34k UUID strings when nothing is due.
+        let compact = TopicStore.readCompact()
         var due: [Topic] = []
-        for topic in topics.topics where topic.isClosed {
+        for topic in compact.topics where topic.isClosed {
             if await notes.note(for: topic.id) != nil { continue }
             if let failed = failures[topic.id], now.timeIntervalSince(failed) < Self.retryDelay { continue }
             due.append(topic)
         }
-        guard !due.isEmpty else { return [] }
+        guard !due.isEmpty else {
+            lastTopicsStamp = tStamp
+            lastNotesStamp = nStamp
+            lastIdleHadNoDue = true
+            return []
+        }
+        lastIdleHadNoDue = false
+        let topics = TopicStore.read()
 
         let segments = await loadSegments()
         let waiting = Self.awaitingReview(due, topics: topics, segments: segments, now: now)

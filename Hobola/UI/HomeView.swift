@@ -20,7 +20,7 @@ struct HomeView: View {
                 if showsPeople {
                     PeopleContent(model: model, library: library)
                 } else {
-                    NoteList(threads: library.threads)
+                    NoteList(threads: library.threads, isLoading: model.isLoadingLibrary)
                 }
             }
             .padding(.top, 24)
@@ -56,7 +56,7 @@ struct SpaceView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 48)
 
-            NoteList(threads: library.threads)
+            NoteList(threads: library.threads, isLoading: model.isLoadingLibrary)
                 .padding(.top, 48)
         }
     }
@@ -88,6 +88,7 @@ private struct TabPill: View {
 /// under who was there (see `Library.Session`).
 struct NoteList: View {
     let threads: [Library.Thread]
+    var isLoading: Bool = false
 
     var body: some View {
         let days = Dictionary(grouping: threads) { Calendar.current.startOfDay(for: $0.lastStarted) }
@@ -97,7 +98,7 @@ struct NoteList: View {
         // Building a row for every note took a third of a second each time
         // a page with this list opened or closed.
         LazyVStack(alignment: .leading, spacing: 4) {
-            if threads.isEmpty {
+            if threads.isEmpty && !isLoading {
                 Text("No notes yet")
                     .font(Theme.body)
                     .foregroundStyle(.secondary)

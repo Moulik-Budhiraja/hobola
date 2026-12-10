@@ -131,6 +131,43 @@ enum FolderSuggester {
         }
     }
 
+    static func folders(
+        spaces: [ServerSpace], notes: [SharedNoteMeta], example: (SharedNoteMeta) -> Example?
+    ) -> [Folder] {
+        var all: [Folder] = []
+        for space in spaces {
+            let inSpace = notes.filter { $0.spaceId == space.id }
+            let places: [(id: String?, path: String)] =
+                [(nil, "\(space.name) (top of the space, in no folder)")]
+                + space.folders.map { ($0.id, space.path(to: $0.id)) }
+            for place in places {
+                let inside = inSpace.filter { $0.folderId == place.id }.sorted { $0.startedAt > $1.startedAt }
+                guard inside.count >= minimumNotes else { continue }
+                all.append(
+                    Folder(
+                        label: "", spaceId: space.id, folderId: place.id, path: place.path, noteCount: inside.count,
+                        examples: Array(inside.lazy.compactMap(example).prefix(examples))))
+            }
+        }
+        let kept = all.sorted { ($0.noteCount, $1.key) > ($1.noteCount, $0.key) }.prefix(maximumFolders)
+        return kept.enumerated().map { index, folder in
+            var folder = folder
+            folder.label = "F\(index + 1)"
+            return folder
+        }
+    }
+
+    static func hasEligibleFolders(spaces: [ServerSpace], notes: [SharedNoteMeta]) -> Bool {
+        for space in spaces {
+            let inSpace = notes.filter { $0.spaceId == space.id }
+            if inSpace.filter({ $0.folderId == nil }).count >= minimumNotes { return true }
+            for folder in space.folders where inSpace.filter({ $0.folderId == folder.id }).count >= minimumNotes {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Changes when the folders there are to choose from do.
     static func fingerprint(_ folders: [Folder]) -> String {
         folders.map(\.key).sorted().joined(separator: ",")

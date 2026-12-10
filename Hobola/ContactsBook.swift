@@ -34,13 +34,21 @@ final class ContactsBook {
 
     /// Loads the contacts if access was given before, and keeps them current.
     func start() {
-        guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(
-            forName: .CNContactStoreDidChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.load() }
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(
+                forName: .CNContactStoreDidChange, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.load() }
+            }
         }
-        load()
+        if people.isEmpty || photoData.isEmpty { load() }
+    }
+
+    /// Drops cached contact thumbnails and decoded images while the window is
+    /// shut, saving several megabytes when running in the menu bar.
+    func releasePhotos() {
+        photoData.removeAll(keepingCapacity: false)
+        images.removeAll(keepingCapacity: false)
     }
 
     /// Asks for access the first time someone is being named.

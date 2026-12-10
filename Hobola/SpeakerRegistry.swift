@@ -123,27 +123,23 @@ actor SpeakerRegistry {
 
     static let fileURL = TranscriptStore.dataURL.appendingPathComponent("speakers.json")
 
-    /// Who spoke when. One pass covers a whole utterance (up to ~30 s), and it
-    /// separates quick back-and-forth and overlapping speech far better than
-    /// the pyannote diarizer, which works in 10 s windows.
-    private let sortformer: OfflineSortformerDiarizer
-    /// Only used to embed voices (WeSpeaker), not to diarize.
-    private let diarizer: DiarizerManager
+    /// Out-of-process CoreML backend for Sortformer diarization and WeSpeaker
+    /// embeddings. Nil in offline test runs that only edit saved speakers.
+    private let backend: MLInferenceBackend?
+    private let storageURL: URL
     private var profiles: [UUID: SpeakerProfile] = [:]
     private var nextNumber = 1
 
     /// Called with the full profile list after every change.
     private var onChange: (@Sendable ([SpeakerProfile]) -> Void)?
 
-    /// Without `embeddingModels` the registry can only edit speakers, not
+    /// Without `backend` the registry can only edit speakers, not
     /// recognise them, which is all an offline test run needs.
-    init(sortformer: OfflineSortformerDiarizer, embeddingModels: DiarizerModels?) {
-        self.sortformer = sortformer
-        let diarizer = DiarizerManager()
-        if let embeddingModels { diarizer.initialize(models: embeddingModels) }
-        self.diarizer = diarizer
+    init(backend: MLInferenceBackend?, fileURL: URL = SpeakerRegistry.fileURL) {
+        self.backend = backend
+        self.storageURL = fileURL
 
-        if let stored = Self.loadStored() {
+        if let stored = Self.loadStored(from: fileURL) {
             nextNumber = stored.nextNumber
             profiles = Dictionary(uniqueKeysWithValues: stored.profiles.map { ($0.id, $0) })
         }
@@ -161,19 +157,16 @@ actor SpeakerRegistry {
 
     /// `excludingOwner` keeps the owner out of the matches, for the other
     /// side of a call, where the owner can't be.
-    func identify(_ samples: [Float], at date: Date, excludingOwner: Bool = false) -> [SpeakerSpan] {
-        guard let timeline = try? sortformer.processComplete(samples) else { return [] }
-        let voices = timeline.speakers.values
-            .map { $0.finalizedSegments.map { (start: Double($0.startTime), end: Double($0.endTime), activity: $0.activity) } }
-            .filter { segments in segments.reduce(0) { $0 + $1.end - $1.start } >= Self.minVoiceSeconds }
+    func identify(_ samples: [Float], at date: Date, excludingOwner: Bool = false) async -> [SpeakerSpan] {
+        guard let backend else { return [] }
+        let voices = await backend.diarizeUtterance(samples)
+        guard !voices.isEmpty else { return [] }
 
         var spans: [SpeakerSpan] = []
-        for (index, segments) in voices.enumerated() {
-            let others = voices.enumerated().filter { $0.offset != index }.flatMap(\.element)
-            let seconds = segments.reduce(0) { $0 + $1.end - $1.start }
-            let id = embedding(for: Self.soloAudio(segments, excluding: others, in: samples))
-                .flatMap { match($0, seconds: seconds, at: date, excludingOwner: excludingOwner) }
-            spans += segments.map { SpeakerSpan(speakerId: id, start: $0.start, end: $0.end, activity: $0.activity) }
+        for voice in voices {
+            let seconds = voice.segments.reduce(0) { $0 + $1.end - $1.start }
+            let id = voice.embedding.flatMap { match($0, seconds: seconds, at: date, excludingOwner: excludingOwner) }
+            spans += voice.segments.map { SpeakerSpan(speakerId: id, start: $0.start, end: $0.end, activity: $0.activity) }
         }
         save()
         return spans.sorted { $0.start < $1.start }
@@ -182,7 +175,7 @@ actor SpeakerRegistry {
     /// The audio where this voice talks and nobody else does, so overlapping
     /// speech does not blur its embedding. Falls back to all of its audio when
     /// it never talks alone.
-    private static func soloAudio(
+    static func soloAudio(
         _ segments: [(start: Double, end: Double, activity: Float)],
         excluding others: [(start: Double, end: Double, activity: Float)],
         in samples: [Float]
@@ -254,16 +247,16 @@ actor SpeakerRegistry {
     /// Embedding for a long stretch of one voice, given as the pieces of
     /// audio it's made of, laid end to end: the mean of up to six 10 s
     /// windows spread across it.
-    func embedding(forSpeech parts: [ArraySlice<Float>]) -> [Float]? {
+    func embedding(forSpeech parts: [ArraySlice<Float>]) async -> [Float]? {
         let total = parts.reduce(0) { $0 + $1.count }
         let window = Self.maxEmbeddingSamples
-        guard total > window else { return embedding(for: Self.samples(0..<total, of: parts)) }
+        guard total > window else { return await embedding(for: Self.samples(0..<total, of: parts)) }
         let count = min(Self.maxEmbeddingWindows, total / window)
         let step = (total - window) / max(count - 1, 1)
         var sum: [Float]?
         for index in 0..<count {
             let start = index * step
-            guard let vector = embedding(for: Self.samples(start..<start + window, of: parts)) else { continue }
+            guard let vector = await embedding(for: Self.samples(start..<start + window, of: parts)) else { continue }
             sum = sum.map { zip($0, vector).map(+) } ?? vector
         }
         return sum.map(normalized)
@@ -503,11 +496,9 @@ actor SpeakerRegistry {
     // MARK: - Editing
 
     /// Voice embedding for a clip of one person talking, or nil if it is too short.
-    func embedding(for clip: [Float]) -> [Float]? {
-        guard clip.count >= VadManager.sampleRate / 2,
-            let embedding = try? diarizer.extractSpeakerEmbedding(from: clip.prefix(Self.maxEmbeddingSamples))
-        else { return nil }
-        return normalized(embedding)
+    func embedding(for clip: [Float]) async -> [Float]? {
+        guard let backend, clip.count >= VadManager.sampleRate / 2 else { return nil }
+        return await backend.extractEmbedding(Array(clip.prefix(Self.maxEmbeddingSamples)))
     }
 
     /// Moves a line's speech from one speaker to another after the user
@@ -748,8 +739,8 @@ actor SpeakerRegistry {
         loadStored()?.profiles ?? []
     }
 
-    private static func loadStored() -> Stored? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    private static func loadStored(from url: URL = fileURL) -> Stored? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Stored.self, from: data)
     }
 
@@ -757,8 +748,8 @@ actor SpeakerRegistry {
         let stored = Stored(nextNumber: nextNumber, profiles: Array(profiles.values))
         do {
             try FileManager.default.createDirectory(
-                at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(stored).write(to: Self.fileURL, options: .atomic)
+                at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(stored).write(to: storageURL, options: .atomic)
         } catch {
             print("Failed to save speakers: \(error)")
         }
