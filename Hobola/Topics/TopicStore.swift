@@ -39,7 +39,12 @@ actor TopicStore {
             loaded = fresh
             return fresh
         }
-        set { loaded = newValue }
+        _modify {
+            var current = loaded ?? Self.read()
+            loaded = nil
+            defer { loaded = current }
+            yield &current
+        }
     }
     /// Incremented whenever this store changes `data`, so readers can tell
     /// whether their cached view of assignments and topics is still current.

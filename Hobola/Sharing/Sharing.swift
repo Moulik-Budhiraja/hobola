@@ -47,7 +47,19 @@ final class Sharing {
     private(set) var isSignedIn = ServerToken.load() != nil
     private(set) var isSigningIn = false
     /// Thread IDs to their published copies.
-    private(set) var published: [Int: Published] = [:]
+    private(set) var published: [Int: Published] = [:] {
+        didSet {
+            if oldValue.count != published.count
+                || oldValue.contains(where: { key, old in
+                    guard let now = published[key] else { return true }
+                    return now.id != old.id || now.spaceId != old.spaceId || now.folderId != old.folderId
+                })
+            {
+                publishedMappingVersion += 1
+            }
+        }
+    }
+    @ObservationIgnored private var publishedMappingVersion = 0
     private(set) var lastError: String?
     /// Where the agent thinks each private note belongs, by thread ID, and
     /// what the owner said to that. Changed only in `Sharing+Suggestions`.
@@ -283,15 +295,16 @@ final class Sharing {
     ///
     /// Nothing is stamped or built while a merge or rename can still be
     /// undone for free, so its notes don't go out twice.
-    @ObservationIgnored private var lastSyncedVersion: (inputs: Int, ownerId: String?, publishedCount: Int)?
+    @ObservationIgnored private var lastSyncedVersion: (inputs: Int, ownerId: String?, publishedVersion: Int)?
 
     private func syncNotes(_ server: NotesServer) async {
         guard let model, !model.speakers.isEmpty else { return }
         guard await waitOutHoldOff(model) != nil else { return }
-        let version = (model.libraryInputVersion, me?.user.id, published.count)
+        let version = (model.libraryInputVersion, me?.user.id, publishedMappingVersion)
         if let last = lastSyncedVersion, last == version { return }
         await unpublishSorted(model)
         var syncedInputs = model.libraryInputVersion
+        var syncedPublished = publishedMappingVersion
         var changed = await changedNotes(model)
         var stamped = false
         var allSent = true
@@ -302,6 +315,7 @@ final class Sharing {
             guard let waited = await waitOutHoldOff(model) else { return }
             if waited {
                 syncedInputs = model.libraryInputVersion
+                syncedPublished = publishedMappingVersion
                 changed = await changedNotes(model)
                 continue
             }
@@ -335,9 +349,14 @@ final class Sharing {
         }
         if stamped { save() }
         // Only cache the version that was actually stamped and uploaded; if any
-        // input changed during the pass, leave the next sync due.
-        if allSent && !skipped && model.libraryInputVersion == syncedInputs && me?.user.id == version.1 {
-            lastSyncedVersion = (syncedInputs, me?.user.id, published.count)
+        // input or published-ID mapping changed during the pass, leave another
+        // sync due so linked notes get their updated targets.
+        if allSent && !skipped
+            && model.libraryInputVersion == syncedInputs
+            && publishedMappingVersion == syncedPublished
+            && me?.user.id == version.1
+        {
+            lastSyncedVersion = (syncedInputs, me?.user.id, syncedPublished)
         }
     }
 
