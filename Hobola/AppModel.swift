@@ -862,6 +862,10 @@ final class AppModel {
         /// The topics they were filed in, and the ones of those with a note.
         var filed: Set<Int>
         var written: Set<Int>
+        /// True when `takeOut` ran while notes/assignments were unloaded, so
+        /// `finishRemoving` must resolve `filed`/`written` from disk regardless
+        /// of whether notes loaded in between.
+        let needsMetadataLookup: Bool
     }
 
     /// Takes lines off every page at once. `finishRemoving` deletes them.
@@ -871,10 +875,11 @@ final class AppModel {
 
     private func takeOut(ids: Set<UUID>, days: [Date]) -> Removal {
         // Notes already written from these lines are written again without them.
+        let unloaded = !hasLoadedNotes
         let filed = Set(ids.compactMap { topicAssignments[$0]?.topic })
         let written = filed.filter { notes[$0] != nil }
         segments.removeAll { ids.contains($0.id) }
-        return Removal(ids: ids, days: days, filed: filed, written: written)
+        return Removal(ids: ids, days: days, filed: filed, written: written, needsMetadataLookup: unloaded)
     }
 
     /// Deletes lines that were taken out: their audio, where they were filed,
@@ -882,7 +887,7 @@ final class AppModel {
     /// given to read, and the published copy of any note left with nothing.
     private func finishRemoving(_ removal: Removal) async {
         var removal = removal
-        if !hasLoadedNotes {
+        if removal.needsMetadataLookup {
             let (compact, storedNotes) = await Task.detached(priority: .userInitiated) {
                 (TopicStore.readCompact(), NoteStore.read())
             }.value
