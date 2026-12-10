@@ -291,14 +291,17 @@ final class Sharing {
         let version = (model.libraryInputVersion, me?.user.id, published.count)
         if let last = lastSyncedVersion, last == version { return }
         await unpublishSorted(model)
+        var syncedInputs = model.libraryInputVersion
         var changed = await changedNotes(model)
         var stamped = false
         var allSent = true
+        var skipped = false
         while let id = changed.first {
             // A change made while the last note was being sent waits too, and
             // the list is made again: a rename can change notes it left out.
             guard let waited = await waitOutHoldOff(model) else { return }
             if waited {
+                syncedInputs = model.libraryInputVersion
                 changed = await changedNotes(model)
                 continue
             }
@@ -315,7 +318,10 @@ final class Sharing {
                 continue
             }
             // Moved while it was being built: the next sync sends it where it is now.
-            guard published[id]?.spaceId == entry?.spaceId, published[id]?.folderId == entry?.folderId else { continue }
+            guard published[id]?.spaceId == entry?.spaceId, published[id]?.folderId == entry?.folderId else {
+                skipped = true
+                continue
+            }
             if let entry, entry.stamp == built.stamp { continue }
             if built.payload.contentHash == entry?.contentHash {
                 published[id]?.stamp = built.stamp
@@ -328,8 +334,10 @@ final class Sharing {
             }
         }
         if stamped { save() }
-        if allSent {
-            lastSyncedVersion = (model.libraryInputVersion, me?.user.id, published.count)
+        // Only cache the version that was actually stamped and uploaded; if any
+        // input changed during the pass, leave the next sync due.
+        if allSent && !skipped && model.libraryInputVersion == syncedInputs && me?.user.id == version.1 {
+            lastSyncedVersion = (syncedInputs, me?.user.id, published.count)
         }
     }
 

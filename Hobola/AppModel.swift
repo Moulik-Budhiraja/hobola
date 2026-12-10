@@ -119,7 +119,7 @@ final class AppModel {
     /// The threads of the last library, so only changed ones are built again.
     /// Only the library build running at the time uses it, and there's only
     /// ever one, so it's never touched from two threads at once.
-    @ObservationIgnored private let libraryThreads = Library.Cache()
+    @ObservationIgnored private var libraryThreads = Library.Cache()
     /// Goes up each time a new library is published, so search knows when to index again.
     @ObservationIgnored private(set) var libraryVersion = 0
     /// Goes up whenever the data a library is built from changes (not minute ticks),
@@ -350,7 +350,9 @@ final class AppModel {
         }
         library = Library()
         hasBuiltLibrary = false
-        libraryThreads.clear()
+        // Swap in a fresh cache instead of mutating in place so any in-flight
+        // detached library build can finish safely on its captured cache.
+        libraryThreads = Library.Cache()
         libraryBuilds.release()
         todayCache = nil
         sharing.releaseCopies()
