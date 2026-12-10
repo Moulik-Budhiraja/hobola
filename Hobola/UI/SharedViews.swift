@@ -403,7 +403,9 @@ struct SharedNoteView: View {
             }
             do {
                 fetched = try await model.sharing.note(noteId)
+                error = nil
             } catch {
+                fetched = nil
                 self.error = error.localizedDescription
             }
         }
