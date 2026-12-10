@@ -48,10 +48,16 @@ struct CallApp: Hashable, Sendable {
     /// The call app a process belongs to. `appBundleID` is the app responsible
     /// for the process, such as Safari for its shared WebKit audio process,
     /// and wins over the process's own bundle ID.
-    static func matching(bundleID: String, appBundleID: String? = nil, extra: [String] = extraBundleIDs()) -> CallApp? {
-        let catalog = all(extra: extra)
+    static func matching(bundleID: String, appBundleID: String? = nil, extra: [String]? = nil) -> CallApp? {
         for candidate in [appBundleID, bundleID].compactMap({ $0 }) where !candidate.isEmpty {
             if let app = catalog.first(where: { $0.matches(candidate) }) { return app }
+        }
+        let custom = extra ?? extraBundleIDs()
+        guard !custom.isEmpty else { return nil }
+        for candidate in [appBundleID, bundleID].compactMap({ $0 }) where !candidate.isEmpty {
+            if let id = custom.first(where: { candidate == $0 || candidate.hasPrefix($0 + ".") }) {
+                return CallApp(id: "custom:\(id)", name: id, kind: .app, bundleIDs: [id])
+            }
         }
         return nil
     }

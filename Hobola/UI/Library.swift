@@ -7,18 +7,73 @@ import Foundation
 /// pages joined by a link. Speech the segmenter hasn't reached yet shows as
 /// "Not sorted yet", or as part of the open topic when it follows straight on.
 struct Library {
+    /// Reference box for a speaker profile so tens of thousands of `Line`s share
+    /// an 8-byte pointer instead of embedding a ~170-byte struct by value.
+    fileprivate final class SpeakerBox: @unchecked Sendable {
+        let profile: SpeakerProfile
+        init(_ profile: SpeakerProfile) { self.profile = profile }
+    }
+
     /// One speaker's words inside a saved utterance.
     struct Line: Identifiable, Hashable {
         let segmentId: UUID
         let turnIndex: Int
         let start: Date
         let end: Date
-        /// After following merges. Nil when nobody could be determined.
-        let speaker: SpeakerProfile?
+        private let speakerBox: SpeakerBox?
         let text: String
         let isAside: Bool
 
+        /// After following merges. Nil when nobody could be determined.
+        var speaker: SpeakerProfile? { speakerBox?.profile }
+
         var id: String { "\(segmentId.uuidString)-\(turnIndex)" }
+
+        init(
+            segmentId: UUID, turnIndex: Int, start: Date, end: Date,
+            speaker: SpeakerProfile?, text: String, isAside: Bool
+        ) {
+            self.segmentId = segmentId
+            self.turnIndex = turnIndex
+            self.start = start
+            self.end = end
+            self.speakerBox = speaker.map(SpeakerBox.init)
+            self.text = text
+            self.isAside = isAside
+        }
+
+        fileprivate init(
+            segmentId: UUID, turnIndex: Int, start: Date, end: Date,
+            speakerBox: SpeakerBox?, text: String, isAside: Bool
+        ) {
+            self.segmentId = segmentId
+            self.turnIndex = turnIndex
+            self.start = start
+            self.end = end
+            self.speakerBox = speakerBox
+            self.text = text
+            self.isAside = isAside
+        }
+
+        static func == (lhs: Line, rhs: Line) -> Bool {
+            lhs.segmentId == rhs.segmentId
+                && lhs.turnIndex == rhs.turnIndex
+                && lhs.start == rhs.start
+                && lhs.end == rhs.end
+                && lhs.text == rhs.text
+                && lhs.isAside == rhs.isAside
+                && (lhs.speakerBox === rhs.speakerBox || lhs.speakerBox?.profile == rhs.speakerBox?.profile)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(segmentId)
+            hasher.combine(turnIndex)
+            hasher.combine(start)
+            hasher.combine(end)
+            hasher.combine(speakerBox?.profile)
+            hasher.combine(text)
+            hasher.combine(isAside)
+        }
     }
 
     /// Lines with no long silence between them.
@@ -143,11 +198,37 @@ struct Library {
             let people: [UUID: PersonStats]
         }
         fileprivate var entries: [Int: Entry] = [:]
+
+        func clear() {
+            entries.removeAll(keepingCapacity: false)
+        }
     }
 
     init(
         segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
         assignments: [UUID: TopicAssignment], cuts: [Date] = [],
+        isListening: Bool, now: Date, cache: Cache? = nil, speaker: (UUID?) -> SpeakerProfile?
+    ) {
+        self.init(
+            segments: segments, topics: topics, notes: notes,
+            assignmentLookup: { assignments[$0].map { ($0.kind, $0.topic) } },
+            cuts: cuts, isListening: isListening, now: now, cache: cache, speaker: speaker)
+    }
+
+    init(
+        segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
+        compactAssignments: [UUID: CompactTopicAssignment], cuts: [Date] = [],
+        isListening: Bool, now: Date, cache: Cache? = nil, speaker: (UUID?) -> SpeakerProfile?
+    ) {
+        self.init(
+            segments: segments, topics: topics, notes: notes,
+            assignmentLookup: { compactAssignments[$0].map { ($0.kind, $0.topic) } },
+            cuts: cuts, isListening: isListening, now: now, cache: cache, speaker: speaker)
+    }
+
+    private init(
+        segments: [TranscriptSegment], topics: [Topic], notes: [Int: Note],
+        assignmentLookup: (UUID) -> (kind: TopicAssignment.Kind, topic: Int?)?, cuts: [Date] = [],
         isListening: Bool, now: Date, cache: Cache? = nil, speaker: (UUID?) -> SpeakerProfile?
     ) {
         var topicsById: [Int: Topic] = [:]
@@ -156,10 +237,10 @@ struct Library {
             topicsById[topic.id] = topic
         }
 
-        // Each voice is looked up once, with a number that changes when
-        // anything shown about that speaker does.
-        var resolved: [UUID: (profile: SpeakerProfile?, stamp: Int)] = [:]
-        func resolve(_ id: UUID?) -> (profile: SpeakerProfile?, stamp: Int) {
+        // Each voice is looked up once, with a shared reference box and a number
+        // that changes when anything shown about that speaker does.
+        var resolved: [UUID: (box: SpeakerBox?, stamp: Int)] = [:]
+        func resolve(_ id: UUID?) -> (box: SpeakerBox?, stamp: Int) {
             guard let id else { return (nil, 0) }
             if let known = resolved[id] { return known }
             let profile = speaker(id)
@@ -171,7 +252,7 @@ struct Library {
             hasher.combine(profile?.isDiscarded)
             hasher.combine(profile?.memberId)
             hasher.combine(profile?.contactId)
-            let entry = (profile, hasher.finalize())
+            let entry = (profile.map(SpeakerBox.init), hasher.finalize())
             resolved[id] = entry
             return entry
         }
@@ -189,20 +270,21 @@ struct Library {
             break
         }
         for segment in isOrdered ? segments : segments.sorted(by: { $0.start < $1.start }) {
-            guard let assignment = assignments[segment.id] else {
+            guard let assignment = assignmentLookup(segment.id) else {
                 unassigned.append(segment)
                 continue
             }
             guard assignment.kind != .noise, let topic = assignment.topic, let thread = threadIdByTopic[topic] else {
                 // Not shown anywhere, but its voices can still be heard on the People page.
                 for (index, turn) in (segment.turns ?? []).enumerated() where turn.end - turn.start >= 2 {
-                    guard let profile = resolve(turn.speakerId).profile else { continue }
+                    guard let box = resolve(turn.speakerId).box else { continue }
+                    let profile = box.profile
                     // The longest thing they said, up to what a sample plays.
                     let length = min(turn.end - turn.start, Self.sampleSeconds)
                     if let known = samples[profile.id], known.end.timeIntervalSince(known.start) >= length { continue }
                     samples[profile.id] = Line(
                         segmentId: segment.id, turnIndex: index, start: segment.start.addingTimeInterval(turn.start),
-                        end: segment.start.addingTimeInterval(turn.start + length), speaker: profile, text: turn.text,
+                        end: segment.start.addingTimeInterval(turn.start + length), speakerBox: box, text: turn.text,
                         isAside: false)
                 }
                 continue
@@ -260,7 +342,7 @@ struct Library {
                 entries[id] = known
             } else {
                 entries[id] = Self.entry(
-                    id: id, members: members, topic: topic, note: note, stamp: stamp, speaker: { resolve($0).profile })
+                    id: id, members: members, topic: topic, note: note, stamp: stamp, speaker: { resolve($0).box })
             }
         }
         cache?.entries = entries
@@ -301,7 +383,7 @@ struct Library {
     /// One thread built from its utterances.
     private static func entry(
         id: Int, members: [(segment: TranscriptSegment, isAside: Bool)], topic: Topic?, note: Note?, stamp: Int,
-        speaker: (UUID?) -> SpeakerProfile?
+        speaker: (UUID?) -> SpeakerBox?
     ) -> Cache.Entry {
         var lines: [Line] = []
         for (segment, isAside) in members {
@@ -309,7 +391,7 @@ struct Library {
                 lines.append(
                     Line(
                         segmentId: segment.id, turnIndex: 0, start: segment.start, end: segment.end,
-                        speaker: nil, text: segment.text, isAside: isAside))
+                        speakerBox: nil, text: segment.text, isAside: isAside))
                 continue
             }
             for (index, turn) in turns.enumerated() {
@@ -318,7 +400,7 @@ struct Library {
                         segmentId: segment.id, turnIndex: index,
                         start: segment.start.addingTimeInterval(turn.start),
                         end: segment.start.addingTimeInterval(max(turn.end, turn.start)),
-                        speaker: speaker(turn.speakerId), text: turn.text, isAside: isAside))
+                        speakerBox: speaker(turn.speakerId), text: turn.text, isAside: isAside))
             }
         }
         lines.sort { $0.start < $1.start }

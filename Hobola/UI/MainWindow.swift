@@ -9,6 +9,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private(set) var window: NSWindow?
     private(set) var navigation: Navigation?
+    private weak var activeModel: AppModel?
     /// Escape, swipes and the mouse's side buttons, for moving between pages.
     private var input: NavigationInput?
     /// What had the keyboard before the palette opened, to give it back.
@@ -60,6 +61,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func show(_ model: AppModel, route: Route? = nil) {
         teardown?.cancel()
         teardown = nil
+        activeModel = model
+        model.setWindowOpen(true)
         let window = self.window ?? makeWindow(model)
         self.window = window
         if let route {
@@ -293,6 +296,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window?.setFrameAutosaveName("")
         window?.contentView = nil
         window = nil
+        activeModel?.setWindowOpen(false)
+        activeModel = nil
     }
 }
 
@@ -505,6 +510,8 @@ struct MainView: View {
             if let thread = library.thread(id) {
                 NoteView(model: model, library: library, thread: thread)
                     .id(id)
+            } else if model.isLoadingLibrary {
+                Color.clear
             } else {
                 HomeView(model: model, library: library)
             }

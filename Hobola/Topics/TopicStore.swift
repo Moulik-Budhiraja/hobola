@@ -21,42 +21,78 @@ actor TopicStore {
         var lastCut: Date? = nil
     }
 
-    /// Read on first use, on the store's own executor rather than whichever
-    /// thread made the store: stores are made on the main thread at launch.
-    private(set) lazy var data: Stored = Self.read()
+    /// Compact snapshot for `AppModel` and idle checks: avoids retaining a
+    /// duplicate `[String: TopicAssignment]` dictionary and 34k UUID strings.
+    struct CompactStored: Sendable {
+        var topics: [Topic] = []
+        var assignments: [UUID: CompactTopicAssignment] = [:]
+        var cuts: [Date] = []
+    }
+
+    /// Loaded on demand and droppable when idle so `Segmenter`'s actor doesn't
+    /// pin a full `[String: TopicAssignment]` copy in memory between runs.
+    private var loaded: Stored?
+    var data: Stored {
+        get {
+            if let loaded { return loaded }
+            let fresh = Self.read()
+            loaded = fresh
+            return fresh
+        }
+        _modify {
+            var current = loaded ?? Self.read()
+            loaded = nil
+            defer { loaded = current }
+            yield &current
+        }
+    }
     /// Incremented whenever this store changes `data`, so readers can tell
     /// whether their cached view of assignments and topics is still current.
     private(set) var revision = 0
     private var cachedAssignedIds: Set<UUID>?
 
-    private static let readCacheLock = NSLock()
-    nonisolated(unsafe) private static var readCache: (stamp: FileStamp, stored: Stored, assignedIds: Set<UUID>?)?
-
     init() {}
 
+    /// Releases the in-memory `Stored` copy and `Set<UUID>` when the segmenter
+    /// finishes an idle or active run.
+    func unload() {
+        loaded = nil
+        cachedAssignedIds = nil
+    }
+
     /// What's saved, read straight from disk. Slow with a lot of topics, so
-    /// it's for background threads. Cached by file stamp so idle ticks skip
-    /// re-decoding an unchanged `topics.json`.
+    /// it's for background threads.
     nonisolated static func read() -> Stored {
         readWithIds().stored
     }
 
+    /// Reads topics, compact assignments, and cuts directly from `topics.json`
+    /// without allocating 36-byte UUID strings or `TopicAssignment.note` strings.
+    nonisolated static func readCompact() -> CompactStored {
+        if let compact = parseFastCompact(path: fileURL.path) {
+            return compact
+        }
+        let stored = read()
+        var assignments: [UUID: CompactTopicAssignment] = [:]
+        assignments.reserveCapacity(stored.assignments.count)
+        for (key, value) in stored.assignments {
+            if let uuid = UUID(uuidString: key) {
+                assignments[uuid] = CompactTopicAssignment(value)
+            }
+        }
+        return CompactStored(topics: stored.topics, assignments: assignments, cuts: stored.cuts ?? [])
+    }
+
     nonisolated private static func readWithIds() -> (stored: Stored, assignedIds: Set<UUID>?) {
-        guard let stamp = FileStamp.of(path: fileURL.path) else {
-            readCacheLock.withLock { readCache = nil }
+        guard FileStamp.of(path: fileURL.path) != nil else {
             return (Stored(), nil)
         }
-        if let cached = readCacheLock.withLock({ readCache }), cached.stamp == stamp {
-            return (cached.stored, cached.assignedIds)
-        }
         if let parsed = parseFast(path: fileURL.path) {
-            readCacheLock.withLock { readCache = (stamp, parsed.stored, parsed.assignedIds) }
             return parsed
         }
         guard let raw = try? Data(contentsOf: fileURL), let stored = try? decoder.decode(Stored.self, from: raw) else {
             return (Stored(), nil)
         }
-        readCacheLock.withLock { readCache = (stamp, stored, nil) }
         return (stored, nil)
     }
 
@@ -71,15 +107,13 @@ actor TopicStore {
     /// Every segment ID currently present in `data.assignments`, cached across ticks.
     func assignedUUIDs() -> Set<UUID> {
         if let cachedAssignedIds { return cachedAssignedIds }
-        // Touch `data` first so lazy loading runs; then reuse the UUID set built
-        // during fast parsing if available.
-        _ = data
-        if revision == 0, let stamp = FileStamp.of(path: Self.fileURL.path),
-            let cached = Self.readCacheLock.withLock({ Self.readCache }),
-            cached.stamp == stamp, let ids = cached.assignedIds
-        {
-            cachedAssignedIds = ids
-            return ids
+        if loaded == nil {
+            let parsed = Self.readWithIds()
+            loaded = parsed.stored
+            if let ids = parsed.assignedIds {
+                cachedAssignedIds = ids
+                return ids
+            }
         }
         var ids = Set<UUID>()
         ids.reserveCapacity(data.assignments.count)
@@ -295,9 +329,6 @@ actor TopicStore {
         try FileManager.default.createDirectory(
             at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Self.encoder.encode(data).write(to: Self.fileURL, options: .atomic)
-        if let stamp = FileStamp.of(path: Self.fileURL.path) {
-            Self.readCacheLock.withLock { Self.readCache = (stamp, data, nil) }
-        }
     }
 
     static let encoder: JSONEncoder = {
@@ -328,6 +359,21 @@ actor TopicStore {
         let bytes = UnsafeBufferPointer(start: raw.assumingMemoryBound(to: UInt8.self), count: length)
         var parser = TopicJSONParser(bytes: bytes)
         return parser.parseStored()
+    }
+
+    nonisolated static func parseFastCompact(path: String) -> CompactStored? {
+        let fd = Darwin.open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size > 0 else { return nil }
+        let length = Int(st.st_size)
+        let mapped = Darwin.mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0)
+        guard mapped != MAP_FAILED, let raw = mapped else { return nil }
+        defer { Darwin.munmap(raw, length) }
+        let bytes = UnsafeBufferPointer(start: raw.assumingMemoryBound(to: UInt8.self), count: length)
+        var parser = TopicJSONParser(bytes: bytes)
+        return parser.parseCompactStored()
     }
 }
 
@@ -443,6 +489,165 @@ private struct TopicJSONParser {
         skipWS()
         guard pos == bytes.count, hasNextTopicId, hasTopics, hasAssignments else { return nil }
         return (stored, assignedIds)
+    }
+
+    mutating func parseCompactStored() -> TopicStore.CompactStored? {
+        skipWS()
+        guard consume(0x7B) else { return nil }
+        var compact = TopicStore.CompactStored()
+        var hasNextTopicId = false
+        var hasTopics = false
+        var hasAssignments = false
+
+        skipWS()
+        if !consume(0x7D) {
+            while true {
+                skipWS()
+                guard let key = readSimpleSpan() else { return nil }
+                skipWS()
+                guard consume(0x3A) else { return nil }
+                skipWS()
+                switch key.count {
+                case 4 where key.equals("cuts"):
+                    if consumeNull() {
+                        compact.cuts = []
+                    } else {
+                        guard consume(0x5B) else { return nil }
+                        var list: [Date] = []
+                        skipWS()
+                        if !consume(0x5D) {
+                            while true {
+                                skipWS()
+                                guard let d = readISO8601() else { return nil }
+                                list.append(d)
+                                skipWS()
+                                if consume(0x2C) { continue }
+                                guard consume(0x5D) else { return nil }
+                                break
+                            }
+                        }
+                        compact.cuts = list
+                    }
+                case 6 where key.equals("topics"):
+                    guard consume(0x5B) else { return nil }
+                    var list: [Topic] = []
+                    skipWS()
+                    if !consume(0x5D) {
+                        while true {
+                            skipWS()
+                            guard let t = readTopic() else { return nil }
+                            list.append(t)
+                            skipWS()
+                            if consume(0x2C) { continue }
+                            guard consume(0x5D) else { return nil }
+                            break
+                        }
+                    }
+                    compact.topics = list
+                    hasTopics = true
+                case 7 where key.equals("lastCut"):
+                    if !consumeNull() {
+                        guard readISO8601() != nil else { return nil }
+                    }
+                case 11 where key.equals("nextTopicId"):
+                    guard readInt() != nil else { return nil }
+                    hasNextTopicId = true
+                case 11 where key.equals("assignments"):
+                    guard consume(0x7B) else { return nil }
+                    let estimated = max(64, (bytes.count - pos) / 100)
+                    var map: [UUID: CompactTopicAssignment] = [:]
+                    map.reserveCapacity(estimated)
+                    skipWS()
+                    if !consume(0x7D) {
+                        while true {
+                            skipWS()
+                            guard let idSpan = readSimpleSpan() else { return nil }
+                            let uuid = parseUUID(idSpan)
+                            skipWS()
+                            guard consume(0x3A) else { return nil }
+                            skipWS()
+                            guard let assignment = readCompactAssignment() else { return nil }
+                            if let uuid { map[uuid] = assignment }
+                            skipWS()
+                            if consume(0x2C) { continue }
+                            guard consume(0x7D) else { return nil }
+                            break
+                        }
+                    }
+                    compact.assignments = map
+                    hasAssignments = true
+                default:
+                    return nil
+                }
+                skipWS()
+                if consume(0x2C) { continue }
+                guard consume(0x7D) else { return nil }
+                break
+            }
+        }
+        skipWS()
+        guard pos == bytes.count, hasNextTopicId, hasTopics, hasAssignments else { return nil }
+        return compact
+    }
+
+    private mutating func readCompactAssignment() -> CompactTopicAssignment? {
+        guard consume(0x7B) else { return nil }
+        var kind: TopicAssignment.Kind?
+        var topic: Int?
+        skipWS()
+        if !consume(0x7D) {
+            while true {
+                skipWS()
+                guard let key = readSimpleSpan() else { return nil }
+                skipWS()
+                guard consume(0x3A) else { return nil }
+                skipWS()
+                switch key.count {
+                case 4 where key.equals("kind"):
+                    guard let v = readSimpleSpan() else { return nil }
+                    if v.equals("topic") { kind = .topic }
+                    else if v.equals("aside") { kind = .aside }
+                    else if v.equals("noise") { kind = .noise }
+                    else { return nil }
+                case 4 where key.equals("note"):
+                    if !consumeNull() { guard skipString() else { return nil } }
+                case 5 where key.equals("topic"):
+                    if !consumeNull() {
+                        guard let v = readInt() else { return nil }
+                        topic = v
+                    }
+                case 8 where key.equals("isManual"):
+                    if !consumeNull() { guard readBool() != nil else { return nil } }
+                default:
+                    return nil
+                }
+                skipWS()
+                if consume(0x2C) { continue }
+                guard consume(0x7D) else { return nil }
+                break
+            }
+        }
+        guard let kind else { return nil }
+        return CompactTopicAssignment(kind: kind, topic: topic)
+    }
+
+    private mutating func skipString() -> Bool {
+        guard pos < bytes.count && bytes[pos] == 0x22 else { return false }
+        pos += 1
+        while pos < bytes.count {
+            let c = bytes[pos]
+            if c == 0x22 {
+                pos += 1
+                return true
+            }
+            if c == 0x5C {
+                pos += 2
+                continue
+            }
+            if c < 0x20 { return false }
+            pos += 1
+        }
+        return false
     }
 
     private mutating func readTopic() -> Topic? {

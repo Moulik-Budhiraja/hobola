@@ -44,6 +44,40 @@ struct TopicAssignment: Codable, Hashable {
     var isManual: Bool? = nil
 }
 
+/// Compact 8-byte representation of a `TopicAssignment`'s routing fields
+/// (`kind` and `topic`) kept in `AppModel` for every saved utterance.
+struct CompactTopicAssignment: Hashable, Sendable {
+    private let raw: UInt64
+
+    init(kind: TopicAssignment.Kind, topic: Int?) {
+        let kindBits: UInt64 = switch kind {
+        case .topic: 0
+        case .aside: 1
+        case .noise: 2
+        }
+        let hasTopic: UInt64 = topic != nil ? (1 << 2) : 0
+        let topicBits = UInt64(bitPattern: Int64(Int32(topic ?? 0))) & 0xFFFF_FFFF
+        raw = kindBits | hasTopic | (topicBits << 32)
+    }
+
+    init(_ assignment: TopicAssignment) {
+        self.init(kind: assignment.kind, topic: assignment.topic)
+    }
+
+    var kind: TopicAssignment.Kind {
+        switch raw & 0b11 {
+        case 1: .aside
+        case 2: .noise
+        default: .topic
+        }
+    }
+
+    var topic: Int? {
+        guard (raw & (1 << 2)) != 0 else { return nil }
+        return Int(Int32(truncatingIfNeeded: raw >> 32))
+    }
+}
+
 /// Rules shared by the `topics` command the agent runs and the app's final check.
 enum TopicRules {
     /// Silence longer than this always starts a new topic.

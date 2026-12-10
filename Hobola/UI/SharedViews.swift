@@ -349,8 +349,9 @@ struct SharedNoteView: View {
     @State private var error: String?
 
     var body: some View {
-        // The kept copy, so the page follows changes made elsewhere.
-        let note = model.sharing.copies[noteId] ?? fetched
+        // Watch `copiesVersion` so updates from sync reload the note from disk.
+        let _ = model.sharing.copiesVersion
+        let note = fetched
         HStack(spacing: 0) {
             Page(showsBack: true, backTitle: navigation.backTitle(model.library, model), centered: true) {
                 if let note {
@@ -394,11 +395,17 @@ struct SharedNoteView: View {
                     .frame(width: 380)
             }
         }
-        .task(id: noteId) {
-            guard model.sharing.copies[noteId] == nil else { return }
+        .task(id: "\(noteId)-\(model.sharing.copiesVersion)") {
+            if let local = model.sharing.localNote(noteId) {
+                fetched = local
+                error = nil
+                return
+            }
             do {
                 fetched = try await model.sharing.note(noteId)
+                error = nil
             } catch {
+                fetched = nil
                 self.error = error.localizedDescription
             }
         }

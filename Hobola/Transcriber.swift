@@ -47,8 +47,10 @@ actor Transcriber {
     static let chunkSize = VadManager.chunkSize
     private static let sampleRate = VadManager.sampleRate
 
-    /// Audio kept before a speech start so the VAD's look-back padding is covered.
+    /// Audio kept before a speech start so the VAD's look-back padding and
+    /// acoustic gate's 3 s preroll are always covered.
     private static let prerollSamples = sampleRate
+    private static let gatePrerollSamples = 13 * chunkSize
     /// Utterances shorter than this are VAD blips and get dropped.
     private static let minUtteranceSamples = sampleRate / 2
     /// Past this length, cut the utterance at the next quiet chunk.
@@ -57,45 +59,58 @@ actor Transcriber {
     private static let hardMaxSamples = 20 * sampleRate
     private static let partialIntervalSamples = sampleRate * 3 / 2
 
-    private let vad: VadManager
-    private let asr: AsrManager
+    private let streamId: String
+    private let backend: MLInferenceBackend
     private let speakers: SpeakerRegistry
     /// Live capture shows what's being said as it's said. Recordings
     /// transcribed after the fact skip that.
     private let emitsPartials: Bool
     private let speakerMode: Speakers
-    private let segmentation = VadSegmentationConfig(
-        minSpeechDuration: 0.25, minSilenceDuration: 0.8, speechPadding: 0.2)
+    /// Live in-person capture gates silent rooms in pure DSP so the ML worker
+    /// process isn't even spawned while nobody is speaking.
+    private let usesAcousticGate: Bool
+    private var gate = AcousticGate()
+    private let minSpeechDuration: Double = 0.25
+    private let minSilenceDuration: Double = 0.8
+    private let speechPadding: Double = 0.2
 
-    private var vadState: VadStreamState
     private var streamStartDate = Date()
     private var buffer: [Float] = []
     private var bufferStart = 0
     private var processed = 0
+    /// Absolute stream sample position corresponding to sample 0 of the
+    /// worker's current `VadStreamState`.
+    private var vadBaseSample = 0
     private var speechStart: Int?
     private var lastPartialAt = 0
     /// Where the last finished utterance ended.
     private var lastFinished = 0
 
     init(
-        vad: VadManager, asr: AsrManager, speakers: SpeakerRegistry, emitsPartials: Bool = true,
-        speakerMode: Speakers = .anyone
-    ) async {
-        self.vad = vad
-        self.asr = asr
+        streamId: String,
+        backend: MLInferenceBackend,
+        speakers: SpeakerRegistry,
+        emitsPartials: Bool = true,
+        speakerMode: Speakers = .anyone,
+        usesAcousticGate: Bool = false
+    ) {
+        self.streamId = streamId
+        self.backend = backend
         self.speakers = speakers
         self.emitsPartials = emitsPartials
         self.speakerMode = speakerMode
-        self.vadState = await vad.makeStreamState()
+        self.usesAcousticGate = usesAcousticGate
     }
 
     /// Call at the start of every capture stream.
     func reset(streamStartDate: Date) async {
-        vadState = await vad.makeStreamState()
+        await backend.vadReset(streamId: streamId)
+        gate.reset()
         self.streamStartDate = streamStartDate
-        buffer.removeAll(keepingCapacity: true)
+        buffer.removeAll(keepingCapacity: false)
         bufferStart = 0
         processed = 0
+        vadBaseSample = 0
         speechStart = nil
         lastPartialAt = 0
         lastFinished = 0
@@ -105,44 +120,81 @@ actor Transcriber {
         buffer.append(contentsOf: chunk)
         processed += chunk.count
 
-        let result: VadStreamResult
-        do {
-            result = try await vad.processStreamingChunk(chunk, state: vadState, config: segmentation)
-        } catch {
-            return []
+        if usesAcousticGate {
+            switch gate.process(chunk, forceOpen: speechStart != nil) {
+            case .silent:
+                trimBuffer()
+                return []
+            case .closed:
+                await backend.markStreamQuiet(streamId: streamId)
+                trimBuffer()
+                return []
+            case .opened(let preroll, let current):
+                // Reset VAD state for the newly opened burst and anchor
+                // `vadBaseSample` to the start of the preroll we're about to replay.
+                let burstChunks = preroll + [current]
+                let burstSamples = burstChunks.reduce(0) { $0 + $1.count }
+                vadBaseSample = processed - burstSamples
+                await backend.vadReset(streamId: streamId)
+                var events: [TranscriberEvent] = []
+                var cursor = vadBaseSample
+                for piece in burstChunks {
+                    cursor += piece.count
+                    events += await processThroughVad(piece, streamPosition: cursor)
+                }
+                trimBuffer()
+                return events
+            case .active(let current):
+                let events = await processThroughVad(current, streamPosition: processed)
+                trimBuffer()
+                return events
+            }
         }
-        vadState = result.state
+
+        let events = await processThroughVad(chunk, streamPosition: processed)
+        trimBuffer()
+        return events
+    }
+
+    private func processThroughVad(_ chunk: [Float], streamPosition: Int) async -> [TranscriberEvent] {
+        guard let result = await backend.vadProcess(
+            streamId: streamId, chunk: chunk,
+            minSpeech: minSpeechDuration, minSilence: minSilenceDuration, padding: speechPadding)
+        else { return [] }
+
+        if result.wasReset {
+            vadBaseSample = streamPosition - chunk.count
+        }
 
         var events: [TranscriberEvent] = []
 
         if let event = result.event {
+            let absoluteIndex = vadBaseSample + event.sampleIndex
             switch event.kind {
             case .speechStart:
-                speechStart = max(event.sampleIndex, bufferStart)
-                lastPartialAt = processed
+                speechStart = max(absoluteIndex, bufferStart)
+                lastPartialAt = streamPosition
                 events.append(.speechStarted)
             case .speechEnd:
                 if let start = speechStart {
-                    events += await finish(from: start, to: min(event.sampleIndex, processed))
+                    events += await finish(from: start, to: min(absoluteIndex, streamPosition))
                 }
                 speechStart = nil
                 events.append(.speechEnded)
             }
         } else if let start = speechStart {
-            let length = processed - start
+            let length = streamPosition - start
             if length >= Self.hardMaxSamples || (length >= Self.softMaxSamples && result.probability < 0.5) {
-                events += await finish(from: start, to: processed)
-                speechStart = processed
-                lastPartialAt = processed
-            } else if emitsPartials, processed - lastPartialAt >= Self.partialIntervalSamples {
-                lastPartialAt = processed
-                if let text = await transcribe(slice(start, processed))?.text, !text.isEmpty {
+                events += await finish(from: start, to: streamPosition)
+                speechStart = streamPosition
+                lastPartialAt = streamPosition
+            } else if emitsPartials, streamPosition - lastPartialAt >= Self.partialIntervalSamples {
+                lastPartialAt = streamPosition
+                if let text = await transcribe(slice(start, streamPosition))?.text, !text.isEmpty {
                     events.append(.partial(text))
                 }
             }
         }
-
-        trimBuffer()
         return events
     }
 
@@ -180,7 +232,7 @@ actor Transcriber {
                     start: startDate, end: date(at: end), samples: samples,
                     text: text, confidence: result.confidence,
                     turns: await speakerTurns(for: samples, result: result, at: startDate),
-                    words: Self.timedWords(result)))
+                    words: result.words))
         ]
     }
 
@@ -188,13 +240,7 @@ actor Transcriber {
     /// before words were kept.
     func words(for samples: [Float]) async -> [TimedWord]? {
         guard let result = await transcribe(samples) else { return nil }
-        return Self.timedWords(result)
-    }
-
-    private static func timedWords(_ result: ASRResult) -> [TimedWord] {
-        buildWordTimings(from: result.tokenTimings ?? []).map {
-            TimedWord(text: $0.word, start: $0.startTime, end: $0.endTime)
-        }
+        return result.words
     }
 
     /// Transcribes and labels speakers in audio that was recorded earlier.
@@ -203,7 +249,7 @@ actor Transcriber {
         return await speakerTurns(for: samples, result: result, at: date)
     }
 
-    private func speakerTurns(for samples: [Float], result: ASRResult, at date: Date) async -> [SpeakerTurn] {
+    private func speakerTurns(for samples: [Float], result: MLTranscription, at date: Date) async -> [SpeakerTurn] {
         let duration = Double(samples.count) / Double(Self.sampleRate)
         let spans: [SpeakerSpan]
         switch speakerMode {
@@ -213,7 +259,7 @@ actor Transcriber {
             let owner = await speakers.ensureOwner(at: date)
             spans = [SpeakerSpan(speakerId: owner, start: 0, end: duration, activity: 1)]
         }
-        let words = buildWordTimings(from: result.tokenTimings ?? [])
+        let words = result.words.map { WordTiming(word: $0.text, startTime: $0.start, endTime: $0.end) }
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return Self.turns(words: words, spans: spans, text: text, duration: duration)
     }
@@ -264,13 +310,8 @@ actor Transcriber {
         return turns
     }
 
-    private func transcribe(_ samples: [Float]) async -> ASRResult? {
-        do {
-            var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-            return try await asr.transcribe(samples, decoderState: &state)
-        } catch {
-            return nil
-        }
+    private func transcribe(_ samples: [Float]) async -> MLTranscription? {
+        await backend.transcribe(samples)
     }
 
     private func slice(_ start: Int, _ end: Int) -> [Float] {
@@ -281,7 +322,8 @@ actor Transcriber {
     }
 
     private func trimBuffer() {
-        let keepFrom = (speechStart ?? processed) - Self.prerollSamples
+        let keepMargin = usesAcousticGate ? Self.gatePrerollSamples : Self.prerollSamples
+        let keepFrom = (speechStart ?? processed) - keepMargin
         let drop = keepFrom - bufferStart
         guard drop > 0 else { return }
         buffer.removeFirst(min(drop, buffer.count))

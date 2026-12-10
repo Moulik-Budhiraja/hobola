@@ -146,3 +146,238 @@ final class RecordingReaderTests: XCTestCase {
         XCTAssertThrowsError(try RecordingReader(url: url))
     }
 }
+
+final class AcousticGateTests: XCTestCase {
+    private func chunk(amplitude: Float, count: Int = Transcriber.chunkSize) -> [Float] {
+        (0..<count).map { i in amplitude * sin(Float(i) * 0.1) }
+    }
+
+    func testSilenceStaysClosedAndBuffersPreroll() {
+        var gate = AcousticGate(prerollChunks: 4, hangoverChunks: 3, minThreshold: 0.01)
+        for _ in 0..<10 {
+            if case .silent = gate.process(chunk(amplitude: 0.0001)) {
+                // expected
+            } else {
+                XCTFail("Expected silent")
+            }
+        }
+        XCTAssertFalse(gate.opened)
+
+        // Loud speech opens the gate and replays all 4 preroll chunks.
+        let loud = chunk(amplitude: 0.2)
+        if case .opened(let preroll, let current) = gate.process(loud) {
+            XCTAssertEqual(preroll.count, 4)
+            XCTAssertEqual(current.count, loud.count)
+        } else {
+            XCTFail("Expected gate to open with preroll")
+        }
+        XCTAssertTrue(gate.opened)
+    }
+
+    func testHangoverAndForceOpenPreventCuttingMidUtterance() {
+        var gate = AcousticGate(prerollChunks: 2, hangoverChunks: 2, minThreshold: 0.01)
+        _ = gate.process(chunk(amplitude: 0.2))
+        XCTAssertTrue(gate.opened)
+
+        // While forceOpen is true (VAD says speaking), silence never closes the gate.
+        for _ in 0..<5 {
+            if case .active = gate.process(chunk(amplitude: 0.0), forceOpen: true) {
+                // expected
+            } else {
+                XCTFail("Expected active while forceOpen is true")
+            }
+        }
+
+        // Once forceOpen is false, hangover keeps 2 chunks active then closes on the 3rd.
+        for _ in 0..<2 {
+            if case .active = gate.process(chunk(amplitude: 0.0), forceOpen: false) {} else {
+                XCTFail("Expected active during hangover")
+            }
+        }
+        if case .closed = gate.process(chunk(amplitude: 0.0), forceOpen: false) {} else {
+            XCTFail("Expected gate to close after hangover")
+        }
+        XCTAssertFalse(gate.opened)
+    }
+}
+
+final class CompactStorageTests: XCTestCase {
+    func testLibraryLineIsCompact() {
+        // SpeakerProfile is boxed behind an 8-byte reference so each Line stays small.
+        XCTAssertLessThanOrEqual(MemoryLayout<Library.Line>.stride, 80)
+    }
+
+    func testCompactTopicAssignmentRoundTrips() {
+        let cases: [(TopicAssignment.Kind, Int?)] = [
+            (.topic, 42), (.aside, 7), (.noise, nil), (.topic, 0), (.aside, 999_999),
+        ]
+        for (kind, topic) in cases {
+            let compact = CompactTopicAssignment(kind: kind, topic: topic)
+            XCTAssertEqual(compact.kind, kind)
+            XCTAssertEqual(compact.topic, topic)
+        }
+        XCTAssertEqual(MemoryLayout<CompactTopicAssignment>.stride, 8)
+    }
+
+    func testFastCompactTopicParserMatchesStandardDecoder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("compact-topics-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let t0 = Date(timeIntervalSince1970: 1_796_455_772)
+        let id1 = UUID()
+        let id2 = UUID()
+        let id3 = UUID()
+        let stored = TopicStore.Stored(
+            nextTopicId: 3,
+            topics: [
+                Topic(
+                    id: 1, title: "Standup", description: "Daily sync",
+                    continues: nil, isClosed: true, firstLineAt: t0, lastLineAt: t0.addingTimeInterval(300),
+                    createdAt: t0, updatedAt: t0),
+            ],
+            assignments: [
+                id1.uuidString: TopicAssignment(kind: .topic, topic: 1, note: nil, isManual: true),
+                id2.uuidString: TopicAssignment(kind: .aside, topic: 1, note: "Escaped \"quote\" \\ here", isManual: false),
+                id3.uuidString: TopicAssignment(kind: .noise, topic: nil, note: "Background", isManual: nil),
+            ],
+            cuts: [t0.addingTimeInterval(100)],
+            lastCut: t0.addingTimeInterval(100))
+
+        let url = dir.appendingPathComponent("topics.json")
+        try TopicStore.encoder.encode(stored).write(to: url, options: .atomic)
+
+        let compact = try XCTUnwrap(TopicStore.parseFastCompact(path: url.path))
+        XCTAssertEqual(compact.topics, stored.topics)
+        XCTAssertEqual(compact.cuts, stored.cuts ?? [])
+        XCTAssertEqual(compact.assignments.count, 3)
+        XCTAssertEqual(compact.assignments[id1]?.kind, .topic)
+        XCTAssertEqual(compact.assignments[id1]?.topic, 1)
+        XCTAssertEqual(compact.assignments[id2]?.kind, .aside)
+        XCTAssertEqual(compact.assignments[id2]?.topic, 1)
+        XCTAssertEqual(compact.assignments[id3]?.kind, .noise)
+        XCTAssertNil(compact.assignments[id3]?.topic)
+    }
+
+    func testMLWorkerSpawnsProcessesVadAndExitsOnIdle() async throws {
+        // Only run when local FluidAudio VAD model is cached on disk.
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let vadPath = support.appendingPathComponent(
+            "FluidAudio/Models/silero-vad/silero-vad-unified-256ms-v6.2.1.mlmodelc").path
+        guard FileManager.default.fileExists(atPath: vadPath) else {
+            throw XCTSkip("Silero VAD model not cached locally")
+        }
+
+        setenv("HOBOLA_WORKER_IDLE_SECONDS", "2", 1)
+        defer { unsetenv("HOBOLA_WORKER_IDLE_SECONDS") }
+
+        let client = MLWorkerClient()
+        let silence = [Float](repeating: 0, count: Transcriber.chunkSize)
+        let result = await client.vadProcess(
+            streamId: "test", chunk: silence, minSpeech: 0.25, minSilence: 0.8, padding: 0.2)
+        XCTAssertNotNil(result)
+        XCTAssertEqual(result?.wasReset, true)
+        XCTAssertLessThan(result?.probability ?? 1, 0.5)
+        let runningNow = await client.isLiveWorkerRunning
+        XCTAssertTrue(runningNow)
+
+        // Wait past the 2-second idle timeout and verify the worker exits automatically.
+        try await Task.sleep(for: .seconds(3))
+        let runningAfterIdle = await client.isLiveWorkerRunning
+        XCTAssertFalse(runningAfterIdle)
+    }
+
+    func testEndToEndSpeechTranscriptionAndSpeakerPassViaWorkers() async throws {
+        guard MLWorkerClient.hasLocalLiveModels() else {
+            throw XCTSkip("Local FluidAudio live models not cached on disk")
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("e2e-worker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Synthesize a deterministic English speech clip with macOS `say` and convert to 16 kHz mono Float32 WAV.
+        let aiffURL = dir.appendingPathComponent("speech.aiff")
+        let wavURL = dir.appendingPathComponent("speech.wav")
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-o", aiffURL.path, "Hello world, this is a clear voice test for Hobola transcription."]
+        try say.run()
+        say.waitUntilExit()
+        guard say.terminationStatus == 0 else { throw XCTSkip("macOS say command unavailable") }
+
+        let convert = Process()
+        convert.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+        convert.arguments = ["-f", "WAVE", "-d", "LEF32@16000", "-c", "1", aiffURL.path, wavURL.path]
+        try convert.run()
+        convert.waitUntilExit()
+        XCTAssertEqual(convert.terminationStatus, 0)
+
+        let speechSamples = try AudioConverter().resampleAudioFile(wavURL)
+        XCTAssertGreaterThan(speechSamples.count, 16_000)
+
+        setenv("HOBOLA_WORKER_IDLE_SECONDS", "3", 1)
+        setenv("HOBOLA_SPEAKER_WORKER_IDLE_SECONDS", "3", 1)
+        defer {
+            unsetenv("HOBOLA_WORKER_IDLE_SECONDS")
+            unsetenv("HOBOLA_SPEAKER_WORKER_IDLE_SECONDS")
+        }
+
+        let client = MLWorkerClient()
+        let registry = SpeakerRegistry(backend: client, fileURL: dir.appendingPathComponent("speakers.json"))
+        let transcriber = Transcriber(
+            streamId: "e2e", backend: client, speakers: registry, emitsPartials: false, usesAcousticGate: true)
+        await transcriber.reset(streamStartDate: Date())
+
+        // 1. Feed 3 seconds of silence: acoustic gate must stay closed and NEVER spawn ml-worker.
+        let silenceChunk = [Float](repeating: 0, count: Transcriber.chunkSize)
+        for _ in 0..<12 {
+            let events = await transcriber.process(silenceChunk)
+            XCTAssertTrue(events.isEmpty)
+        }
+        let runningDuringSilence = await client.isLiveWorkerRunning
+        XCTAssertFalse(runningDuringSilence, "ml-worker must not spawn during silence")
+
+        // 2. Feed real speech + 2 seconds of trailing silence so VAD closes the utterance.
+        var utterances: [Utterance] = []
+        let paddedSpeech = speechSamples + [Float](repeating: 0, count: 32_000)
+        var offset = 0
+        while offset < paddedSpeech.count {
+            let end = min(offset + Transcriber.chunkSize, paddedSpeech.count)
+            let events = await transcriber.process(Array(paddedSpeech[offset..<end]))
+            for event in events {
+                if case .utterance(let u) = event { utterances.append(u) }
+            }
+            offset = end
+        }
+        let flushed = await transcriber.flush()
+        for event in flushed {
+            if case .utterance(let u) = event { utterances.append(u) }
+        }
+
+        let combinedText = utterances.map(\.text).joined(separator: " ").lowercased()
+        XCTAssertFalse(utterances.isEmpty, "Expected at least one transcribed utterance from speech audio")
+        XCTAssertTrue(
+            combinedText.contains("hello") || combinedText.contains("world") || combinedText.contains("voice"),
+            "Unexpected transcription output: \(combinedText)")
+
+        // 3. Wait past the 3-second idle timeout and verify ml-worker exits cleanly.
+        try await Task.sleep(for: .seconds(4))
+        let runningAfterSpeechIdle = await client.isLiveWorkerRunning
+        XCTAssertFalse(runningAfterSpeechIdle, "ml-worker should exit after idle timeout")
+
+        // 4. Verify SpeakerPass runs in speaker-worker and exits cleanly after idle timeout.
+        let pass = SpeakerPass(backend: client, registry: registry)
+        let seg = TranscriptSegment(
+            id: UUID(), start: Date().addingTimeInterval(-5), end: Date(),
+            text: combinedText, confidence: 0.9, audioFile: wavURL.lastPathComponent,
+            words: utterances.first?.words)
+        let heard = await pass.listen([seg], audio: [seg.id: wavURL])
+        XCTAssertNotNil(heard, "speaker-worker should return diarization output")
+        XCTAssertFalse(heard?.voices.isEmpty ?? true, "Expected at least one voice from SpeakerPass")
+
+        try await Task.sleep(for: .seconds(4))
+        let speakerRunningAfterIdle = await client.isSpeakerWorkerRunning
+        XCTAssertFalse(speakerRunningAfterIdle, "speaker-worker should exit after idle timeout")
+    }
+}

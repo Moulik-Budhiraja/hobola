@@ -56,6 +56,8 @@ actor Segmenter {
         let dayStamps: [DayStamp]
         let topicsRevision: Int
         let firstUnsorted: Date?
+        let openTopicLastLineAt: Date?
+        let nextCut: Date?
     }
 
     private struct DayStamp: Equatable {
@@ -77,7 +79,10 @@ actor Segmenter {
             return []
         }
         isRunning = true
-        defer { isRunning = false }
+        defer {
+            isRunning = false
+            Task { await self.topics.unload() }
+        }
         var outcomes: [Outcome] = []
         repeat {
             isAskedAgain = false
@@ -113,10 +118,17 @@ actor Segmenter {
 
     private func runOnce(now: Date) async -> Outcome {
         do {
-            try await topics.closeStaleTopic(now: now)
             let dayStamps = currentDayStamps()
             let topicsRevision = await topics.revision
             if let idle = lastIdleScan, idle.dayStamps == dayStamps, idle.topicsRevision == topicsRevision {
+                let isOpenStale = idle.openTopicLastLineAt.map { now.timeIntervalSince($0) > TopicRules.maxGap } ?? false
+                let hasFinishableCut = idle.nextCut.map { cut in idle.firstUnsorted.map { cut <= $0 } ?? true } ?? false
+                if !isOpenStale && !hasFinishableCut && !isDue(firstUnsorted: idle.firstUnsorted, cut: idle.nextCut, now: now) {
+                    return .notDue
+                }
+            }
+            try await topics.closeStaleTopic(now: now)
+            if let idle = lastIdleScan, idle.dayStamps == dayStamps, idle.topicsRevision == (await topics.revision) {
                 try await topics.finishCuts(firstUnsorted: idle.firstUnsorted, now: now)
                 if await topics.revision == topicsRevision {
                     let cut = await topics.nextCut
@@ -133,9 +145,12 @@ actor Segmenter {
             // Cuts with nothing before them left to sort end the note open at them.
             try await topics.finishCuts(firstUnsorted: firstUnsorted, now: now)
             let updatedRevision = await topics.revision
-            lastIdleScan = IdleScan(dayStamps: dayStamps, topicsRevision: updatedRevision, firstUnsorted: firstUnsorted)
-
             let cut = await topics.nextCut
+            let openLastLine = await topics.openTopic?.lastLineAt
+            lastIdleScan = IdleScan(
+                dayStamps: dayStamps, topicsRevision: updatedRevision, firstUnsorted: firstUnsorted,
+                openTopicLastLineAt: openLastLine, nextCut: cut)
+
             guard isDue(firstUnsorted: firstUnsorted, cut: cut, now: now),
                 let run = await makeRun(days: days, inPerson: inPerson, unassigned: unassigned, cut: cut, now: now)
             else { return .notDue }

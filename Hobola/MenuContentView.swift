@@ -31,6 +31,9 @@ struct MenuContentView: View {
         }
         return PanelContent(model: model, values: values)
             .background(PanelWindowWatcher(window: window))
+            .onChange(of: window.isShown) { _, isShown in
+                if isShown { model.refreshIdleSummaryIfNeeded() }
+            }
     }
 }
 
@@ -67,7 +70,7 @@ private struct PanelValues {
         // Only read while the transcript shows, so a hidden transcript doesn't update the panel.
         lines = showsTranscript ? model.todayLines : []
         partialText = showsTranscript ? model.partialText : nil
-        todaySeconds = model.library.todaySeconds
+        todaySeconds = model.todaySeconds
     }
 
     @MainActor
@@ -90,14 +93,13 @@ private struct PanelValues {
             let since = model.detectedCall.map { "Since \(Format.time($0.startedAt))" }
             return (Theme.live, "Recording \(title) call", since)
         case .listening, .hearingSpeech:
-            guard let live = model.library.live, let conversation = live.conversations.last else {
+            guard let live = model.liveBanner else {
                 return (Theme.live, "Listening", nil)
             }
             if live.isUnsorted {
-                return (Theme.live, "Listening", "Since \(Format.time(conversation.start))")
+                return (Theme.live, "Listening", "Since \(Format.time(live.startedAt))")
             }
-            let today = live.conversations.first { Calendar.current.isDateInToday($0.start) } ?? conversation
-            return (Theme.live, live.title, "Listening since \(Format.time(today.start))")
+            return (Theme.live, live.title, "Listening since \(Format.time(live.startedAt))")
         }
     }
 }
@@ -508,6 +510,7 @@ struct SpeakerEditor: View {
         .frame(width: 240)
         .onAppear {
             name = speaker.name ?? ""
+            ContactsBook.shared.start()
             ContactsBook.shared.requestAccess()
         }
         .onDisappear(perform: saveName)

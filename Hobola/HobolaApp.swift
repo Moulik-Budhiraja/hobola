@@ -25,6 +25,12 @@ enum Entry {
         // Log lines as they happen, even when output goes to a file.
         setlinebuf(stdout)
         let arguments = Array(CommandLine.arguments.dropFirst())
+        // On-demand ML worker subprocesses run before XCTest/AppKit setup so they
+        // never initialize NSApplication and exit cleanly to return 100% of CoreML RAM.
+        if let mode = arguments.first, mode == MLWorkerClient.liveWorkerArg || mode == MLWorkerClient.speakerWorkerArg {
+            let rest = Array(arguments.dropFirst())
+            runBlockingWithCode { await MLWorkerProcess.run(mode: mode, arguments: rest) }
+        }
         // Unit tests load into the app. Run nothing but the event loop, so
         // tests don't record or touch saved data.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
@@ -168,6 +174,18 @@ enum Entry {
         done.wait()
         exit(0)
     }
+
+    private static func runBlockingWithCode(_ work: @escaping @Sendable () async -> Int32) -> Never {
+        let done = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable { var code: Int32 = 0 }
+        let box = Box()
+        Task.detached {
+            box.code = await work()
+            done.signal()
+        }
+        done.wait()
+        exit(box.code)
+    }
 }
 
 struct HobolaApp: App {
@@ -279,6 +297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reply()
         }
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.shutdownWorkers()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

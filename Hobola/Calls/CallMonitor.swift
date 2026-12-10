@@ -71,25 +71,36 @@ final class CallMonitor {
         }
         // Core Audio doesn't always say when a process starts using the
         // microphone, such as a browser's audio service that was already
-        // playing. So the list is also read four times a second, which keeps
-        // a missed change from delaying a call's start. Like every read it
-        // happens off the main thread: with many audio processes a read takes
-        // long enough, this often, to make the app stutter. A poll that comes
-        // while a read is still waiting to begin joins it, so slow reads
-        // don't pile up.
+        // playing. Poll only call-app processes that Core Audio already knows
+        // about, and sleep longer when nothing is active (listeners wake us
+        // immediately when new audio processes appear).
         pollTask = Task { [weak self] in
             var lastTick = Date()
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
+                let intervalMs = self?.pollIntervalMilliseconds() ?? 2000
+                try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard let self else { return }
                 let now = Date()
-                if Self.debug, now.timeIntervalSince(lastTick) > 0.45 {
+                if Self.debug, now.timeIntervalSince(lastTick) > Double(intervalMs) / 1000.0 + 0.2 {
                     print("Poll ran \(Int(now.timeIntervalSince(lastTick) * 1000)) ms after the last one")
                 }
                 lastTick = now
-                self.reader.read(force: false)
+                self.reader.pollCallApps()
             }
         }
+    }
+
+    /// Adaptive poll cadence: fast while a call or call-app audio is active,
+    /// slow while a call app sits idle, and very slow when none is present
+    /// (Core Audio's process-list listener handles new processes immediately).
+    private func pollIntervalMilliseconds() -> Int {
+        if detection.call != nil || detection.nextDeadline != nil { return 500 }
+        var hasCallApp = false
+        for process in processes where process.pid != ownPID && process.callApp != nil {
+            hasCallApp = true
+            if process.isRunningInput || process.isRunningOutput { return 500 }
+        }
+        return hasCallApp ? 2000 : 10_000
     }
 
     func stop() {
@@ -302,6 +313,9 @@ final class CallMonitor {
         private var watched: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
         /// Each process's bundle ID and app, which don't change while it runs.
         private var identities: [pid_t: (bundleID: String, appBundleID: String?)] = [:]
+        /// Last delivered process list, used by lightweight call-app polls so
+        /// unchanged ticks do almost no Core Audio IPC and never wake main.
+        private var lastProcesses: [AudioProcess] = []
         private var reads = 0
 
         /// Starts listening, and reads the list for the first time.
@@ -364,6 +378,7 @@ final class CallMonitor {
                     rereads += 1
                 }
                 reads += 1
+                lastProcesses = processes
                 deliver(
                     Reading(
                         number: reads, processes: processes, force: force,
@@ -372,15 +387,49 @@ final class CallMonitor {
             }
         }
 
+        /// Lightweight poll that only re-reads `IsRunningInput`/`IsRunningOutput`
+        /// on known call-app processes. Avoids scanning all Core Audio processes
+        /// and avoids waking the main thread when nothing changed.
+        func pollCallApps() {
+            queue.async { [self] in
+                guard let deliver else { return }
+                // If we haven't seen any call apps yet, listeners notify us when
+                // new audio processes appear; do nothing on idle ticks.
+                let callIndices = lastProcesses.indices.filter { lastProcesses[$0].callApp != nil }
+                guard !callIndices.isEmpty else { return }
+                var changed = false
+                var updated = lastProcesses
+                let started = Date()
+                for idx in callIndices {
+                    let proc = lastProcesses[idx]
+                    let input = (CallMonitor.value(proc.objectID, kAudioProcessPropertyIsRunningInput) as UInt32? ?? 0) != 0
+                    let output = (CallMonitor.value(proc.objectID, kAudioProcessPropertyIsRunningOutput) as UInt32? ?? 0) != 0
+                    if input != proc.isRunningInput || output != proc.isRunningOutput {
+                        updated[idx] = AudioProcess(
+                            objectID: proc.objectID, pid: proc.pid, bundleID: proc.bundleID,
+                            appBundleID: proc.appBundleID, isRunningInput: input, isRunningOutput: output)
+                        changed = true
+                    }
+                }
+                guard changed else { return }
+                reads += 1
+                lastProcesses = updated
+                deliver(
+                    Reading(
+                        number: reads, processes: updated, force: false,
+                        duration: Date().timeIntervalSince(started)))
+            }
+        }
+
         private func listener() -> AudioObjectPropertyListenerBlock {
             { [weak self] _, _ in self?.read(force: true) }
         }
 
-        /// Each process says when it starts or stops using the microphone or
-        /// the speakers. Returns whether it started watching any new ones.
+        /// Watches only call-app processes for input/output changes so unrelated
+        /// apps playing audio don't wake CallMonitor.
         private func watch(_ processes: [AudioProcess]) -> Bool {
             var added = false
-            let ids = Set(processes.map(\.objectID))
+            let ids = Set(processes.lazy.filter { $0.callApp != nil }.map(\.objectID))
             for (id, block) in watched where !ids.contains(id) {
                 unwatch(id, block)
                 watched.removeValue(forKey: id)

@@ -413,9 +413,9 @@ private struct SharedPreview: View {
     let model: AppModel
     let note: PaletteItem.Shared
     var marks = SearchMarks()
+    @State private var copy: SharedNote?
 
     var body: some View {
-        let copy = model.sharing.copies[note.id]
         VStack(alignment: .leading, spacing: 16) {
             PreviewTitle(title: note.title, detail: Format.dayAndTime(note.date), marks: marks)
             if let copy {
@@ -429,6 +429,10 @@ private struct SharedPreview: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(note.id)-\(model.sharing.copiesVersion)") {
+            let id = note.id
+            copy = await Task.detached(priority: .userInitiated) { WorkspaceCopy.loadNote(id) }.value
+        }
     }
 }
 
