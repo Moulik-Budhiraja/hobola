@@ -260,7 +260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         print("Main window \(showWindow ? "shown" : "not shown") at launch")
         if showWindow {
-            MainWindowController.shared.show(model)
+            let pairing = CommandLine.arguments.contains("--server-settings")
+            MainWindowController.shared.show(model, route: pairing ? .settings(.account) : nil)
         }
     }
 

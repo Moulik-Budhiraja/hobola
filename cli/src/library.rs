@@ -1153,18 +1153,9 @@ fn snippets(db: &Connection, table: &str, query: &str, rowids: &[i64]) -> Sql<Ha
     rows.collect()
 }
 
-/// The notes website, or `HOBOLA_SERVER` in place of it.
+/// Use the server paired with this library.
 pub fn server_url(path: &str) -> String {
-    let base = std::env::var("HOBOLA_SERVER")
-        .unwrap_or_else(|_| option_env!("HOBOLA_SERVER_URL").unwrap_or("http://localhost:3000").into());
-    let origin = match base.find("://") {
-        Some(scheme) => match base[scheme + 3..].find('/') {
-            Some(slash) => &base[..scheme + 3 + slash],
-            None => base.as_str(),
-        },
-        None => base.as_str(),
-    };
-    format!("{}{}", origin, path)
+    format!("{}{}", crate::profile().server, path)
 }
 
 /// A folder's path the way the app prints it.

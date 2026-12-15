@@ -1,17 +1,21 @@
 import Foundation
 import Security
 
-/// The Mac and iPhone share a build setting. Tests can override it at launch.
+/// The Mac can pair with a different server after installation.
 struct NotesServer {
-    static let baseURL: URL = {
-        let value = ProcessInfo.processInfo.environment["HOBOLA_SERVER"]
-            ?? Bundle.main.object(forInfoDictionaryKey: "HobolaServerURL") as? String
-        guard let value, let url = URL(string: value), url.host != nil,
-            ["http", "https"].contains(url.scheme), url.user == nil, url.password == nil,
-            url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/"
-        else { preconditionFailure("Set HOBOLA_SERVER_URL to the notes server origin") }
-        return url
-    }()
+    #if os(macOS)
+        static let baseURL = ServerProfile.current.server
+    #else
+        static let baseURL: URL = {
+            let value = ProcessInfo.processInfo.environment["HOBOLA_SERVER"]
+                ?? Bundle.main.object(forInfoDictionaryKey: "HobolaServerURL") as? String
+            guard let value, let url = URL(string: value), url.host != nil,
+                ["http", "https"].contains(url.scheme), url.user == nil, url.password == nil,
+                url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/"
+            else { preconditionFailure("Set HOBOLA_SERVER_URL to the notes server origin") }
+            return url
+        }()
+    #endif
 
     // The phone has always used the Mac's service names in its own keychain.
     static var keychainPrefix: String {

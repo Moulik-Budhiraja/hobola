@@ -142,7 +142,7 @@ final class RecordingImports {
     static let folderURL = TranscriptStore.dataURL.appendingPathComponent("Imports", isDirectory: true)
 
     /// Recordings imported in full, by ID.
-    private static let doneKey = "importedRecordings"
+    private static let doneKey = ServerProfile.current.key("importedRecordings")
 
     /// When the recording started: when its file was made. A file made as
     /// the recording ended, or copied since, would run into the future, so

@@ -2,9 +2,21 @@
 
 Hobola records and transcribes conversations on a Mac. It uses the Codex CLI to group conversations and write notes. You can use the Mac app on its own. Run a notes server to share notes, connect an iPhone or Apple Watch, or give an AI app access over MCP.
 
-## Run the Mac app
+## Pair the Mac app
 
-Use an Apple silicon Mac with Xcode, XcodeGen and Rust with Cargo. Install the Codex CLI and sign in with your own account for automatic notes. Run these commands from the repository root.
+One signed, notarized copy of Hobola for Mac works with any Hobola server. If you have a build with the Notes server field, you can skip the build steps.
+
+1. Drag Hobola from the disk image into Applications and open it.
+2. In **Settings → Account**, enter your server address, such as `https://notes.example.org`. Choose **Switch & Reopen** if the address changed.
+3. Choose **Sign in with Google** and use an account your server accepts.
+
+Each server has its own notes, recordings, sign-in and sync history. Switching opens a separate library. Enter a previous address to return to its library, or choose **Use default** to return to the original one. The bundled command follows your selection. Updates still come from the publisher of your copy of Hobola.
+
+For automatic notes, install the Codex CLI and sign in with your own account.
+
+## Build the Mac app from source
+
+Use an Apple silicon Mac with Xcode, XcodeGen and Rust with Cargo. Run these commands from the repository root.
 
 ```sh
 xcodegen generate
@@ -46,9 +58,11 @@ Open [the site](http://localhost:3000) and sign in. Create a space and invite a 
 
 For a shared deployment, set `AUTH_URL` to the public HTTPS origin, for example `https://notes.example.org`. Register the matching `/api/auth/callback/google` URI with Google. Set `DATABASE_URL` to a persistent SQLite path such as `file:/data/hobola.db`. Run `bun run build`, `bun run db:migrate` and `bun run start` behind your HTTPS proxy. Check `/api/health`. The MCP endpoint is `/mcp`.
 
-## Connect the apps
+Local Mac builds default to `http://localhost:3000`. Use HTTPS for remote servers. To offer the same installer on your server’s Download page, set `MAC_DOWNLOAD_URL` to a signed DMG link or a publisher’s `https://downloads.example.org/releases/latest` URL. A release hosted on your own server takes precedence. You only need the [Mac release tools](deploy/README.md) if you want to publish your own builds.
 
-The Mac defaults to `http://localhost:3000`. For a hosted server, create `Hobola.local.xcconfig` beside `project.yml` and rebuild. Xcode treats a double slash as a comment, so keep the empty `$()` in the URL. Use an origin without a path or trailing slash.
+## Build for iPhone and Apple Watch
+
+To set the phone’s server and signing team, create `Hobola.local.xcconfig` beside `project.yml`. This also sets the default server for Mac builds from this checkout. Xcode treats a double slash as a comment, so keep the empty `$()` in the URL. Use an HTTPS origin without a path or trailing slash.
 
 ```xcconfig
 HOBOLA_SERVER_URL = https:/$()/notes.example.org
@@ -56,9 +70,7 @@ HOBOLA_BUNDLE_ID = org.example.hobola
 DEVELOPMENT_TEAM = YOURTEAMID
 ```
 
-Pick a unique bundle ID for your installation and keep it across updates. It determines which local library the Mac opens. Omit the team for a Debug Mac build. Sign in from the Mac app's settings to sync your notes and transcripts.
-
-For iPhone, use an HTTPS server the phone can reach. Enter your own Apple team and bundle ID above, run `xcodegen generate`, open `Hobola.xcodeproj`, and run the `HobolaPhone` scheme on your device. The Watch app, complication and Live Activity inherit the same team and bundle prefix. Sign in with the same account on the Mac and iPhone.
+Pick a unique bundle ID and keep it across updates. Enter your Apple team, run `xcodegen generate`, open `Hobola.xcodeproj`, and run the `HobolaPhone` scheme on your device. The Watch app, complication and Live Activity inherit the same team and bundle prefix. Sign in with the same account on the Mac and iPhone.
 
 ## Checks and releases
 

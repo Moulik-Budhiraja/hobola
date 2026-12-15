@@ -376,19 +376,7 @@ struct TimedWord: Codable, Hashable {
 ///     Recordings/2026-10-12/transcript.jsonl
 ///     Recordings/2026-10-12/audio/143205-<id>.m4a
 actor TranscriptStore {
-    /// Everything Hobola saves. `HOBOLA_DATA_DIR` overrides it, which keeps test runs out of real data.
-    static let dataURL: URL = {
-        if let override = ProcessInfo.processInfo.environment["HOBOLA_DATA_DIR"] {
-            return URL(fileURLWithPath: override, isDirectory: true)
-        }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        // Keep the original installation's folder. A fork with its own bundle
-        // ID starts with an empty library, as does its bundled command.
-        let id = Bundle.main.bundleIdentifier ?? "local.hobola"
-        let folder = id == "dev.moulik.hobola" ? "Hobola" : id
-        return support.appendingPathComponent(folder, isDirectory: true)
-    }()
-
+    static let dataURL = ServerProfile.current.dataURL
     static let rootURL = dataURL.appendingPathComponent("Recordings", isDirectory: true)
     static let cacheURL = TranscriptCache.cacheURL(in: dataURL)
 

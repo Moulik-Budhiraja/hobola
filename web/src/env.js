@@ -30,6 +30,7 @@ export const env = createEnv({
         "Expected comma-separated Google account addresses",
       )
       .optional(),
+    MAC_DOWNLOAD_URL: z.string().url().startsWith("https://").optional(),
     DATABASE_URL: z.string(),
     NODE_ENV: z
       .enum(["development", "test", "production"])
@@ -44,6 +45,7 @@ export const env = createEnv({
     AUTH_GOOGLE_SECRET: process.env.AUTH_GOOGLE_SECRET,
     ALLOWED_EMAIL_DOMAIN: process.env.ALLOWED_EMAIL_DOMAIN,
     ALLOWED_EMAILS: process.env.ALLOWED_EMAILS,
+    MAC_DOWNLOAD_URL: process.env.MAC_DOWNLOAD_URL,
     DATABASE_URL: process.env.DATABASE_URL,
     NODE_ENV: process.env.NODE_ENV,
   },

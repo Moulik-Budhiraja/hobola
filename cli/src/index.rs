@@ -680,7 +680,7 @@ fn import_speakers(tx: &Transaction, path: &Path) -> rusqlite::Result<()> {
 /// The app's `sharingInstallId`, which marks this Mac's own notes in the workspace.
 fn install_id(prefs: &Path) -> Option<String> {
     let value = plist::Value::from_file(prefs).ok()?;
-    value.as_dictionary()?.get("sharingInstallId")?.as_string().map(str::to_string)
+    value.as_dictionary()?.get(&crate::profile().install_key)?.as_string().map(str::to_string)
 }
 
 // MARK: Transcripts
