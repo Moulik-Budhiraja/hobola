@@ -1,7 +1,6 @@
 import "server-only";
 
 import { duration } from "~/app/_components/format";
-import { allowedDomain } from "~/server/domain";
 import type { NoteListItem, SpaceSummary } from "~/server/library";
 
 // Plain, compact text for AI apps to read: one line per thing, IDs they can
@@ -19,7 +18,7 @@ export function clock(date: Date | string) {
 
 export const accessLabels = {
   space: "people who can see where it's filed",
-  signedIn: `anyone signed in at ${allowedDomain}`,
+  signedIn: "anyone signed in to this server",
   public: "anyone with the link",
 } as const;
 

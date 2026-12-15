@@ -1,15 +1,32 @@
 import Foundation
 import Security
 
-/// The notes server at notes.proletic.co: its JSON API for the Mac and
-/// iPhone apps and what it sends back. `HOBOLA_SERVER` points a test run at another server.
+/// The Mac and iPhone share a build setting. Tests can override it at launch.
 struct NotesServer {
     static let baseURL: URL = {
-        if let override = ProcessInfo.processInfo.environment["HOBOLA_SERVER"], let url = URL(string: override) {
-            return url
-        }
-        return URL(string: "https://notes.proletic.co")!
+        let value = ProcessInfo.processInfo.environment["HOBOLA_SERVER"]
+            ?? Bundle.main.object(forInfoDictionaryKey: "HobolaServerURL") as? String
+        guard let value, let url = URL(string: value), url.host != nil,
+            ["http", "https"].contains(url.scheme), url.user == nil, url.password == nil,
+            url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/"
+        else { preconditionFailure("Set HOBOLA_SERVER_URL to the notes server origin") }
+        return url
     }()
+
+    // The phone has always used the Mac's service names in its own keychain.
+    static var keychainPrefix: String {
+        let identifier = Bundle.main.bundleIdentifier ?? "local.hobola"
+        #if os(iOS)
+            if identifier.hasSuffix(".ios") { return String(identifier.dropLast(4)) }
+        #endif
+        return identifier
+    }
+
+    // Keep the original account name for HTTPS on the standard port.
+    static var keychainAccount: String {
+        if baseURL.scheme == "https", baseURL.port == nil, let host = baseURL.host { return host }
+        return baseURL.absoluteString
+    }
 
     let token: String
 
@@ -214,7 +231,7 @@ struct ServerSpace: Codable, Hashable, Identifiable {
         return false
     }
 
-    /// "Proletic / Hobola / Design".
+    /// "Acme / Hobola / Design".
     func path(to folderId: String?) -> String {
         var names: [String] = []
         var next = folderId
@@ -364,8 +381,8 @@ struct SharedNote: Codable, Hashable {
 
 /// The device's server token, in the keychain.
 enum ServerToken {
-    private static let service = "dev.moulik.hobola.notes-server"
-    private static let account = NotesServer.baseURL.host ?? "notes"
+    private static let service = NotesServer.keychainPrefix + ".notes-server"
+    private static let account = NotesServer.keychainAccount
 
     #if DEBUG && os(macOS)
         // A debug build never touches the keychain. It is signed ad hoc, so

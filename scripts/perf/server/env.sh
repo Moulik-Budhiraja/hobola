@@ -18,7 +18,7 @@ export AUTH_GOOGLE_ID="local-dummy-google-id"
 export AUTH_GOOGLE_SECRET="local-dummy-google-secret"
 export AUTH_URL="http://$HOST:$PORT"
 export AUTH_TRUST_HOST=true
-export ALLOWED_EMAIL_DOMAIN=proletic.co
+export ALLOWED_EMAIL_DOMAIN=example.org
 export NEXT_TELEMETRY_DISABLED=1
 
 # The Dev Mac's bearer token. Fixed, so a reset gives the same one back.

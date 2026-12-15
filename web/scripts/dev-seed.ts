@@ -8,7 +8,10 @@ import { seed } from "./seed";
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set");
 const client = createClient({ url });
-const seeded = await seed(client);
+const seeded = await seed(
+  client,
+  process.env.ALLOWED_EMAIL_DOMAIN?.trim().toLowerCase() || undefined,
+);
 client.close();
 console.log("Seeded. To use the site as someone, open it, run their line in");
 console.log("the browser's console, then reload.\n");

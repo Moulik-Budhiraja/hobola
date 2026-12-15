@@ -410,7 +410,7 @@ Screens from that run are in `command-palette/phase-1/`.
 Built as specified, with these differences:
 
 - **Change Speaker…** shows "Changed to Archie Shou" with no Undo. Giving a line to someone else isn't one of the undoable changes yet.
-- **Copy Link** copies a link for the note's space when it is in one, and otherwise for anyone signed in at proletic.co. It never makes a public link; those stay in the Share menu.
+- **Copy Link** copies a link for the note's space when it is in one, and otherwise for anyone signed in to this server. It never makes a public link; those stay in the Share menu.
 - **Names** match by word start and initials. Aliases aren't matched: people have none yet.
 - **Forget the Last…** opens a step with nothing preselected, which is its confirmation.
 - **Settings** lists the five switches that work (Launch at login, Live transcript in menu bar, Record calls, Stop listening when locked, Let agents read notes) and the six pages of Settings. Return on a page opens it.

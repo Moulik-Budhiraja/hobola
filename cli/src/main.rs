@@ -47,7 +47,12 @@ pub fn data_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/Hobola")
+    // Match TranscriptStore, including the original installation's folder.
+    let folder = match index::APP_DOMAIN {
+        "dev.moulik.hobola" => "Hobola",
+        id => id,
+    };
+    home.join("Library/Application Support").join(folder)
 }
 
 /// `--name value`, `--name=value` and switches like `--transcripts`.

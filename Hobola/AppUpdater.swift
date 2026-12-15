@@ -54,7 +54,10 @@ final class AppUpdater {
             // update tests (HOBOLA_UPDATE_TEST=1), which run a feed of their own.
             if DebugRun.usesTestData && !Self.isUpdateTest { return }
         #endif
-        guard Self.isInstalled else { return }
+        guard Self.isInstalled,
+            let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+            !key.isEmpty
+        else { return }
         delegate.updater = self
         observation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
             let canCheck = updater.canCheckForUpdates

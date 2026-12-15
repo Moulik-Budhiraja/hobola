@@ -25,7 +25,7 @@ hobola people
 
 `recent` lists notes newest first, with each note's date, people and a one-line description. A conversation that is still going, or whose note hasn't been written yet, is listed with its description and no note.
 
-`show` prints one note in full: title, when it happened, who was there, its link, the notes it continues or is continued by, and the note body. Conversations recorded on this Mac are IDs like `T42`, with links like `hobola://note/42`. Workspace notes are IDs like `W-1a2b3c4d`, with links like `hobola://shared-note/<id>`, and their headings say whose note it is and which space and folder it's in, such as `Jeffrey's note in Proletic / Team meetings`. Every link opens the note in the Hobola app. `search` and `recent` print the link with each result too, and list both kinds together.
+`show` prints one note in full: title, when it happened, who was there, its link, the notes it continues or is continued by, and the note body. Conversations recorded on this Mac are IDs like `T42`, with links like `hobola://note/42`. Workspace notes are IDs like `W-1a2b3c4d`, with links like `hobola://shared-note/<id>`, and their headings say whose note it is and which space and folder it's in, such as `Jeffrey's note in Acme / Team meetings`. Every link opens the note in the Hobola app. `search` and `recent` print the link with each result too, and list both kinds together.
 
 `transcript` prints a note's transcript, one line per utterance with the time and speaker. Transcripts can run to thousands of lines, so use `--lines` with the line IDs that `search --transcripts` returns.
 
@@ -43,7 +43,7 @@ hobola run <tool> '{"key": "value"}'
 
 These go to the Hobola app, which must be running. Its tools use their own IDs: notes are `T42` (from `hobola run list_topics`), transcript lines are `L12` and conversations `C2` (from `hobola run get_transcript_lines note=T42`, which numbers one line per speaker turn, unlike `hobola transcript`), and voices are handles like `S2` or `U-3f2a`, a name, or `me` (from `hobola run list_speakers`).
 
-To file a note in a folder, `hobola run list_spaces` shows the spaces and their folders, and `hobola run move_note note=T42 folder="Proletic / Team meetings"` moves it there. `space="My notes"` takes it back so only the user sees it, and `new_folder=Hiring` makes a folder and files it in one step. Filing a note in a space shares it with everyone who can see that space or folder.
+To file a note in a folder, `hobola run list_spaces` shows the spaces and their folders, and `hobola run move_note note=T42 folder="Acme / Team meetings"` moves it there. `space="My notes"` takes it back so only the user sees it, and `new_folder=Hiring` makes a folder and files it in one step. Filing a note in a space shares it with everyone who can see that space or folder.
 
 Only change things the user asked you to change. Before merging two voices or naming one, check with `get_speaker` that the lines sound like the same person, and say what you found. `merge_speakers`, `rename_speaker`, `set_me` and `discard_speaker` can be taken back with `undo_agent_change`. `delete_note` and `forget_recent` can't be undone, so confirm with the user first unless they asked for exactly that.
 

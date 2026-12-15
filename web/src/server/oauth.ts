@@ -18,6 +18,7 @@ import {
 } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
+import { access } from "~/server/domain";
 import { db } from "~/server/db";
 import {
   connectors,
@@ -443,7 +444,7 @@ export async function connectorUser(
         isNull(connectors.revokedAt),
       ),
     );
-  if (!row) return null;
+  if (!row || !access.allowsEmail(row.user.email)) return null;
   // At most one write a minute per connection.
   const last = row.connector.lastUsedAt?.getTime() ?? 0;
   if (Date.now() - last > 60_000) {

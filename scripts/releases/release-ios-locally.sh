@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # Builds the iPhone app, with its Live Activity, watch app and complication,
-# on this Mac and publishes it for https://notes.proletic.co/download/ios,
+# on this Mac and publishes it for /download/ios,
 # where Safari on the phone installs it.
 #
 #   scripts/releases/release-ios-locally.sh <version>
 #
 # Signs with Xcode's automatic development signing, so this Mac's Xcode has to
 # be signed in to the team, and the app installs only on devices registered to
-# it. Uses `ssh rs`. The server has to be a version that serves .ipa files.
+# it. Uses `ssh $HOBOLA_DEPLOY_HOST`. The server has to be a version that serves .ipa files.
 # HOBOLA_BUILD_ONLY=1 stops before publishing and leaves the files in
 # .build/ios-release/publish.
 set -euo pipefail
 version=${1:?version}
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Expected an X.Y.Z version" >&2; exit 1; }
-team=242F463YCQ
+team=${HOBOLA_TEAM_ID:?}
 root=/root/hosting/production/hobola
-origin=https://notes.proletic.co
+origin=${HOBOLA_SERVER_URL:?}
 cd "$(git rev-parse --show-toplevel)"
+python3 scripts/releases/release.py check-origin "$origin"
+: "${HOBOLA_BUNDLE_ID:?}"
+if [[ ${HOBOLA_BUILD_ONLY:-0} != 1 ]]; then : "${HOBOLA_DEPLOY_HOST:?}"; fi
 [[ -z $(git status --porcelain) ]] || { echo "Commit first, so the release matches a commit" >&2; exit 1; }
 
 # iOS only needs the build to differ, so the time does.
@@ -29,6 +32,7 @@ xcodegen generate
 xcodebuild archive -project Hobola.xcodeproj -scheme HobolaPhone -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/Hobola.xcarchive" \
   -derivedDataPath "$work/DerivedData" -allowProvisioningUpdates \
+  DEVELOPMENT_TEAM="$team" HOBOLA_BUNDLE_ID="$HOBOLA_BUNDLE_ID" HOBOLA_SERVER_URL="$origin" \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
   | grep -E "error:|ARCHIVE" || true
 [[ -d $work/Hobola.xcarchive/Products/Applications/Hobola.app ]] || { echo "Archive failed" >&2; exit 1; }
@@ -92,12 +96,12 @@ fi
 public="$root/updates/public"
 stage="$root/incoming/local-ios-$version-$build"
 # shellcheck disable=SC2029
-ssh rs "mkdir -p '$stage' '$public/releases'"
-scp -q "$work/publish/$name.ipa" "$work/publish/$name.plist" "$work/publish/ios.json" "rs:$stage/"
+ssh "$HOBOLA_DEPLOY_HOST" "mkdir -p '$stage' '$public/releases'"
+scp -q "$work/publish/$name.ipa" "$work/publish/$name.plist" "$work/publish/ios.json" "$HOBOLA_DEPLOY_HOST:$stage/"
 # The page starts offering the new build when ios.json moves into place, and
 # older builds go once it has.
 # shellcheck disable=SC2029
-ssh rs "set -e
+ssh "$HOBOLA_DEPLOY_HOST" "set -e
   install -m 644 '$stage/$name.ipa' '$stage/$name.plist' '$public/releases/'
   install -m 644 '$stage/ios.json' '$public/.ios.json.new'
   mv '$public/.ios.json.new' '$public/ios.json'

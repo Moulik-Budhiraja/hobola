@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { type DefaultSession, type NextAuthConfig } from "next-auth";
 import Google from "next-auth/providers/google";
 
-import { allowedDomain } from "~/server/domain";
+import { access } from "~/server/domain";
 import { db } from "~/server/db";
 import {
   accounts,
@@ -37,32 +37,31 @@ export async function acceptInvites(userId: string, email: string) {
     .where(eq(spaceInvites.email, email.toLowerCase()));
 }
 
+const adapter = DrizzleAdapter(db, {
+  usersTable: users,
+  accountsTable: accounts,
+  sessionsTable: sessions,
+  verificationTokensTable: verificationTokens,
+});
+
 export const authConfig = {
   providers: [
-    Google({
-      // Shows the domain's accounts first in Google's account picker.
-      authorization: { params: { hd: allowedDomain } },
-    }),
+    Google(
+      access.workspace
+        ? { authorization: { params: { hd: access.workspace } } }
+        : {},
+    ),
   ],
   pages: { signIn: "/signin", error: "/signin" },
-  adapter: DrizzleAdapter(db, {
-    usersTable: users,
-    accountsTable: accounts,
-    sessionsTable: sessions,
-    verificationTokensTable: verificationTokens,
-  }),
-  callbacks: {
-    // Google's `hd` claim is only present for Workspace accounts, so a
-    // personal account with a lookalike address can't get in.
-    signIn: ({ profile }) => {
-      const domain = allowedDomain;
-      return (
-        profile?.email_verified === true &&
-        profile.hd === domain &&
-        typeof profile.email === "string" &&
-        profile.email.toLowerCase().endsWith(`@${domain}`)
-      );
+  adapter: {
+    ...adapter,
+    async getSessionAndUser(token) {
+      const session = await adapter.getSessionAndUser!(token);
+      return session && access.allowsEmail(session.user.email) ? session : null;
     },
+  },
+  callbacks: {
+    signIn: ({ profile }) => access.allowsGoogle(profile),
     session: ({ session, user }) => ({
       ...session,
       user: { ...session.user, id: user.id },

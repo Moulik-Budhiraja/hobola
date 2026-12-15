@@ -14,7 +14,12 @@ import xml.etree.ElementTree as ET
 
 SPARKLE = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
 ET.register_namespace('sparkle', SPARKLE)
-ORIGIN = 'https://notes.proletic.co'
+
+
+def check_origin(value):
+    if not re.fullmatch(r'https://[a-zA-Z0-9.-]+(:[0-9]+)?', value):
+        raise ValueError('Set HOBOLA_SERVER_URL to an HTTPS origin without a trailing slash')
+    return value
 
 
 def version(value):
@@ -129,7 +134,8 @@ def resume(plan, public):
         return saved['build']
 
 
-def publish(stage, public):
+def publish(stage, public, origin):
+    check_origin(origin)
     public.mkdir(parents=True, exist_ok=True)
     with (public / '.publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -156,7 +162,7 @@ def publish(stage, public):
                 raise ValueError('Rollback source does not match original release')
         source = stage / name
         enclosure = item.find('enclosure')
-        if enclosure is None or enclosure.get('url') != ORIGIN + '/releases/' + name:
+        if enclosure is None or enclosure.get('url') != origin + '/releases/' + name:
             raise ValueError('Unexpected download URL')
         if not enclosure.get('{' + SPARKLE + '}edSignature') or int(enclosure.get('length', '0')) != source.stat().st_size:
             raise ValueError('Missing signature or incorrect artifact length')
@@ -217,6 +223,7 @@ def publish(stage, public):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('check-origin').add_argument('origin')
     tag = commands.add_parser('check-tag')
     tag.add_argument('kind', choices=['app', 'server'])
     tag.add_argument('tag')
@@ -228,11 +235,13 @@ if __name__ == '__main__':
     upload = commands.add_parser('publish')
     upload.add_argument('stage', type=Path)
     upload.add_argument('public', type=Path)
+    upload.add_argument('origin')
     retry = commands.add_parser('resume')
     retry.add_argument('plan', type=Path)
     retry.add_argument('public', type=Path)
     args = parser.parse_args()
-    if args.command == 'check-tag':
+    if args.command == 'check-origin': check_origin(args.origin)
+    elif args.command == 'check-tag':
         plan = tag_plan(args.tag, args.kind)
         if args.output:
             args.output.write_text(json.dumps(plan))
@@ -240,4 +249,4 @@ if __name__ == '__main__':
         else: print(plan['version'])
     elif args.command == 'next-build': print(next_build(args.feed, args.version, args.rollback))
     elif args.command == 'resume': print(resume(args.plan, args.public))
-    else: publish(args.stage, args.public)
+    else: publish(args.stage, args.public, args.origin)

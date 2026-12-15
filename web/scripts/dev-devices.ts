@@ -7,9 +7,11 @@ const url = process.env.DATABASE_URL ?? "file:./db.sqlite";
 const client = createClient({ url });
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 const userId = "dev-user";
+const domain =
+  process.env.ALLOWED_EMAIL_DOMAIN?.trim().toLowerCase() || "example.org";
 await client.execute({
   sql: "INSERT OR IGNORE INTO hobola_user (id, name, email) VALUES (?, ?, ?)",
-  args: [userId, "Dev User", "dev@proletic.co"],
+  args: [userId, "Dev User", `dev@${domain}`],
 });
 const tokens: Record<string, string> = {};
 for (const [name, kind] of [

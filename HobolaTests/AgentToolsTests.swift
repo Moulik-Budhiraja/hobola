@@ -143,12 +143,13 @@ final class AgentToolsTests: XCTestCase {
         let (library, _) = library([profile(2, "Jeffrey"), profile(1, "Moulik", isMe: true)])
         let published = [4: "0a1b2c3d-4e5f-6789-abcd-ef0123456789"]
         for text in ["T4", "t4", "4", "hobola://note/4", "W-0a1b2c3d", "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
-            "https://notes.proletic.co/notes/0a1b2c3d-4e5f-6789-abcd-ef0123456789"]
+            NotesServer.url("/notes/0a1b2c3d-4e5f-6789-abcd-ef0123456789").absoluteString]
         {
             XCTAssertEqual(try AgentTools.thread(text, in: library, published: published).id, 4, text)
         }
         // A topic that continues another is a note of its own.
         XCTAssertEqual(try AgentTools.thread("T9", in: library, published: published).id, 9)
+        XCTAssertThrowsError(try AgentTools.thread("https://other.invalid/notes/0a1b2c3d-4e5f-6789-abcd-ef0123456789", in: library, published: published))
         XCTAssertThrowsError(try AgentTools.thread("T12", in: library, published: published))
         XCTAssertThrowsError(try AgentTools.thread("W-ffff", in: library, published: published))
     }
@@ -200,7 +201,7 @@ final class AgentToolsTests: XCTestCase {
 
     private let spaces = [
         ServerSpace(
-            id: "proletic", name: "Proletic", role: "owner", noteCount: 2,
+            id: "acme", name: "Acme", role: "owner", noteCount: 2,
             folders: [
                 ServerFolder(id: "meetings", name: "Team meetings", parentId: nil, restricted: nil, noteCount: 4),
                 ServerFolder(id: "weekly", name: "Weekly", parentId: "meetings", restricted: true, noteCount: 1),
@@ -218,12 +219,12 @@ final class AgentToolsTests: XCTestCase {
     }
 
     func testFoldersAreFoundByPathUniqueNameOrID() throws {
-        let meetings = AgentTools.Destination.folder(spaceId: "proletic", folderId: "meetings")
-        XCTAssertEqual(try destination(folder: "Proletic / Team meetings"), meetings)
+        let meetings = AgentTools.Destination.folder(spaceId: "acme", folderId: "meetings")
+        XCTAssertEqual(try destination(folder: "Acme / Team meetings"), meetings)
         XCTAssertEqual(try destination(folder: "team meetings"), meetings)
-        XCTAssertEqual(try destination(space: "proletic", folder: "Team meetings"), meetings)
+        XCTAssertEqual(try destination(space: "acme", folder: "Team meetings"), meetings)
         XCTAssertEqual(try destination(folder: "meetings"), meetings)
-        XCTAssertEqual(try destination(folder: "Team meetings/Weekly"), .folder(spaceId: "proletic", folderId: "weekly"))
+        XCTAssertEqual(try destination(folder: "Team meetings/Weekly"), .folder(spaceId: "acme", folderId: "weekly"))
         // Two spaces have a Weekly: the space or the path tells them apart.
         XCTAssertThrowsError(try destination(folder: "Weekly"))
         XCTAssertEqual(try destination(space: "Home", folder: "Weekly"), .folder(spaceId: "home", folderId: "home-weekly"))
@@ -232,22 +233,22 @@ final class AgentToolsTests: XCTestCase {
     }
 
     func testASpaceAloneIsItsTopAndMyNotesIsOnlyTheOwner() throws {
-        XCTAssertEqual(try destination(space: "Proletic"), .folder(spaceId: "proletic", folderId: nil))
+        XCTAssertEqual(try destination(space: "Acme"), .folder(spaceId: "acme", folderId: nil))
         XCTAssertEqual(try destination(space: "home"), .folder(spaceId: "home", folderId: nil))
         XCTAssertEqual(try destination(space: "My notes"), .myNotes)
         XCTAssertThrowsError(try destination(space: "My notes", folder: "Hiring"))
-        XCTAssertThrowsError(try destination(space: "Acme"))
+        XCTAssertThrowsError(try destination(space: "Unknown"))
         XCTAssertThrowsError(try destination())
     }
 
     func testANewFolderIsMadeOnlyWhenThereIsntOneWithThatName() throws {
         XCTAssertEqual(
-            try destination(space: "Proletic", newFolder: "Investors"),
-            .newFolder(spaceId: "proletic", parentId: nil, name: "Investors"))
+            try destination(space: "Acme", newFolder: "Investors"),
+            .newFolder(spaceId: "acme", parentId: nil, name: "Investors"))
         XCTAssertEqual(
             try destination(folder: "Team meetings", newFolder: "Standups"),
-            .newFolder(spaceId: "proletic", parentId: "meetings", name: "Standups"))
-        XCTAssertEqual(try destination(space: "Proletic", newFolder: "hiring"), .folder(spaceId: "proletic", folderId: "hiring"))
+            .newFolder(spaceId: "acme", parentId: "meetings", name: "Standups"))
+        XCTAssertEqual(try destination(space: "Acme", newFolder: "hiring"), .folder(spaceId: "acme", folderId: "hiring"))
         // With several spaces, a new folder needs to be told which.
         XCTAssertThrowsError(try destination(newFolder: "Investors"))
         XCTAssertEqual(
@@ -266,7 +267,7 @@ final class AgentToolsTests: XCTestCase {
 
     func testSpacesAreListedWithTheirFolderTrees() {
         let text = AgentTools.describe(spaces)
-        XCTAssertTrue(text.contains("## Proletic · id proletic · you own it · 2 notes at the top"), text)
+        XCTAssertTrue(text.contains("## Acme · id acme · you own it · 2 notes at the top"), text)
         XCTAssertTrue(text.contains("\n- Team meetings · id meetings · 4 notes\n  - Weekly · id weekly · 1 note · only some members see it"), text)
         XCTAssertTrue(text.contains("## Home · id home · you're a member"), text)
         XCTAssertTrue(AgentTools.describe([]).contains("No spaces yet"))

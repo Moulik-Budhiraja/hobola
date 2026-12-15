@@ -297,7 +297,7 @@ enum AgentTools {
                 "folder": [
                     "type": "string",
                     "description":
-                        "A folder by path (\"Proletic / Team meetings\" or \"Team meetings\"), by name when only one folder has it, or by ID. Leave out for the top of the space.",
+                        "A folder by path (\"Acme / Team meetings\" or \"Team meetings\"), by name when only one folder has it, or by ID. Leave out for the top of the space.",
                 ],
                 "new_folder": [
                     "type": "string",

@@ -3,23 +3,28 @@
 #
 #   APPLE_ISSUER_ID=<issuer id> scripts/releases/setup-github.sh
 #
-# It creates the GitHub "production" environment for Proletic/hobola, allowed
+# It creates the GitHub "production" environment for HOBOLA_REPO, allowed
 # to deploy only from app/ and server/ release tags, and fills its secrets from
-# the same sources predictive-test uses:
+# the local signing directory:
 #
-#   ~/.config/predictor-release/developer-id.p12, certificate-password,
+#   ~/.config/hobola-release/developer-id.p12, certificate-password,
 #   AuthKey_<key id>.p8, the Sparkle key in the login keychain (account
-#   hobola-github-actions), and a new deploy key for rs that only GitHub uses.
+#   hobola-github-actions), and a new deploy key for the deploy host that only GitHub uses.
 #
 # Nothing is printed. Rerunning it replaces the secrets.
 set -euo pipefail
-repo=Proletic/hobola
+repo=${HOBOLA_REPO:?Set HOBOLA_REPO to the destination owner/repo}
 env=production
-config=~/.config/predictor-release
+config=${HOBOLA_SIGNING_DIR:-$HOME/.config/hobola-release}
+: "${HOBOLA_DEPLOY_HOST:?}" "${HOBOLA_BUNDLE_ID:?}" "${HOBOLA_TEAM_ID:?}" "${HOBOLA_SPARKLE_KEY:?}"
+python3 "$(dirname "$0")/release.py" check-origin "${HOBOLA_SERVER_URL:?}"
 : "${APPLE_ISSUER_ID:?Set APPLE_ISSUER_ID (App Store Connect → Users and Access → Integrations → Keys)}"
-key_file=$(ls "$config"/AuthKey_*.p8 | head -1)
+keys=("$config"/AuthKey_*.p8)
+key_file=${keys[0]}
+[[ -f $key_file && ${#keys[@]} == 1 ]] || { echo "Expected one AuthKey_*.p8 in $config" >&2; exit 1; }
 key_id=$(basename "$key_file" .p8 | sed 's/^AuthKey_//')
-sparkle=$(find "$(git rev-parse --show-toplevel)/../../../build/SourcePackages/artifacts" "$(git rev-parse --show-toplevel)/build/SourcePackages/artifacts" \
+repo_root=$(git rev-parse --show-toplevel)
+sparkle=$(find "$repo_root/.build" "$repo_root/build" "$repo_root/../../../build/SourcePackages/artifacts" \
   -name generate_keys -type f -print -quit 2>/dev/null || true)
 [[ -n $sparkle ]] || { echo "Build the app once so Sparkle's generate_keys is downloaded" >&2; exit 1; }
 
@@ -33,15 +38,20 @@ for pattern in 'app/v*' 'app/rollback/*/to/v*' 'server/v*'; do
     -f name="$pattern" -f type=tag >/dev/null
 done
 
-echo "Adding a deploy key for rs"
-deploy_key=~/.config/hobola-release/deploy_ed25519
+echo "Adding a deploy key for the deploy host"
+deploy_key="$HOME/.config/hobola-release/${repo//\//-}/deploy_ed25519"
 mkdir -p "$(dirname "$deploy_key")"
 chmod 700 "$(dirname "$deploy_key")"
 [[ -f $deploy_key ]] || ssh-keygen -q -t ed25519 -N '' -C hobola-github-actions -f "$deploy_key"
 public=$(cat "$deploy_key.pub")
-ssh rs "grep -qF '$public' ~/.ssh/authorized_keys || echo 'restrict $public' >> ~/.ssh/authorized_keys"
-host=$(ssh -G rs | awk '/^hostname /{print $2}')
-user=$(ssh -G rs | awk '/^user /{print $2}')
+# shellcheck disable=SC2029
+ssh "$HOBOLA_DEPLOY_HOST" "grep -qF '$public' ~/.ssh/authorized_keys || echo 'restrict $public' >> ~/.ssh/authorized_keys"
+host=$(ssh -G "$HOBOLA_DEPLOY_HOST" | awk '/^hostname /{print $2}')
+user=$(ssh -G "$HOBOLA_DEPLOY_HOST" | awk '/^user /{print $2}')
+
+for variable in HOBOLA_SERVER_URL HOBOLA_BUNDLE_ID HOBOLA_TEAM_ID HOBOLA_SPARKLE_KEY; do
+  gh variable set "$variable" --repo "$repo" --body "${!variable}"
+done
 
 echo "Setting secrets"
 set_secret() { gh secret set "$1" --repo "$repo" --env "$env" >/dev/null; }

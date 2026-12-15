@@ -147,14 +147,14 @@ final class FolderSuggesterTests: XCTestCase {
     private func shared(_ id: String, space: String, folder: String?, daysAgo: Double = 0) -> SharedNote {
         SharedNote(
             id: id, title: "Note \(id)", body: "### Heading\n- @S2 said something", ownerId: "me", ownerName: "Me",
-            spaceId: space, spaceName: "Proletic", folderId: folder,
+            spaceId: space, spaceName: "Acme", folderId: folder,
             startedAt: Date(timeIntervalSinceReferenceDate: 800_000_000 - daysAgo * 86400), durationSeconds: 60,
             transcript: [],
             people: [SharedNote.Person(handle: "S2", name: "Archie", label: "Archie", isOwner: false, memberId: nil)])
     }
 
     private let space = ServerSpace(
-        id: "space", name: "Proletic", role: "owner", noteCount: 0,
+        id: "space", name: "Acme", role: "owner", noteCount: 0,
         folders: [
             ServerFolder(id: "hobola", name: "Hobola", parentId: nil, restricted: nil, noteCount: nil),
             ServerFolder(id: "design", name: "Design", parentId: "hobola", restricted: nil, noteCount: nil),
@@ -166,7 +166,7 @@ final class FolderSuggesterTests: XCTestCase {
         notes += (1...2).map { shared("d\($0)", space: "space", folder: "design") }
         notes += (1...3).map { shared("t\($0)", space: "space", folder: nil) }
         let folders = FolderSuggester.folders(spaces: [space], notes: notes)
-        XCTAssertEqual(folders.map(\.path), ["Proletic / Hobola", "Proletic (top of the space, in no folder)"])
+        XCTAssertEqual(folders.map(\.path), ["Acme / Hobola", "Acme (top of the space, in no folder)"])
         XCTAssertEqual(folders.map(\.label), ["F1", "F2"])
         XCTAssertEqual(folders[0].noteCount, 4)
         // Newest first, with handles written out as names.
@@ -219,7 +219,7 @@ final class FolderSuggesterTests: XCTestCase {
             label: "N1", threadId: 5, title: "Sync pill design", date: Date(), people: ["Archie", "Moulik"],
             body: "### Pill\n- Dashed outline")
         let prompt = FolderSuggester.prompt(folders: folders, notes: [candidate])
-        XCTAssertTrue(prompt.contains("#### F1: Proletic / Hobola (3 notes)"))
+        XCTAssertTrue(prompt.contains("#### F1: Acme / Hobola (3 notes)"))
         XCTAssertTrue(prompt.contains("The owner declined to move these here: \"Lunch plans\""))
         XCTAssertTrue(prompt.contains("#### N1: \"Sync pill design\""))
         XCTAssertTrue(prompt.contains("with Archie, Moulik"))

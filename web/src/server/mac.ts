@@ -6,6 +6,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
+import { access } from "~/server/domain";
 import { db } from "~/server/db";
 import { type DeviceKind, devices, users } from "~/server/db/schema";
 import { newToken } from "~/server/library";
@@ -53,7 +54,7 @@ export async function deviceUser(headers: Headers): Promise<MacUser | null> {
     .where(
       and(eq(devices.tokenHash, tokenHash(token)), isNull(devices.revokedAt)),
     );
-  if (!row) return null;
+  if (!row || !access.allowsEmail(row.user.email)) return null;
   // At most one write a minute per device.
   const last = row.device.lastUsedAt?.getTime() ?? 0;
   if (Date.now() - last > 60_000) {

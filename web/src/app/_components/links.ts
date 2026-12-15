@@ -8,7 +8,7 @@ import { useToast } from "./Toast";
 
 export const accessLabels = {
   space: "People who can see it",
-  signedIn: "Anyone at proletic.co",
+  signedIn: "Anyone signed in here",
   public: "Anyone with the link",
 } as const;
 

@@ -325,7 +325,7 @@ struct MembersView: View {
     }
 }
 
-/// Invite anyone who has signed in, or any proletic.co address.
+/// Invite anyone who has signed in, or any address allowed to sign in.
 private struct InviteSheet: View {
     let spaceId: String
     let joined: Set<String>

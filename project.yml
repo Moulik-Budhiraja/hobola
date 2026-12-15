@@ -1,6 +1,5 @@
 name: Hobola
 options:
-  bundleIdPrefix: dev.moulik
   deploymentTarget:
     # 14.4 for Core Audio process taps, which record the other side of calls.
     macOS: "14.4"
@@ -15,12 +14,15 @@ packages:
     url: https://github.com/sparkle-project/Sparkle
     from: 2.8.1
 
+configFiles:
+  Debug: Hobola.xcconfig
+  Release: Hobola.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    DEVELOPMENT_TEAM: 242F463YCQ
     CODE_SIGN_STYLE: Manual
-    CODE_SIGN_IDENTITY: Apple Development
+    CODE_SIGN_IDENTITY[sdk=macosx*]: "-"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 
@@ -56,10 +58,11 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        HobolaServerURL: $(HOBOLA_SERVER_URL)
         LSApplicationCategoryType: public.app-category.productivity
-        # Sparkle: releases at notes.proletic.co, checked hourly and installed on quit.
-        SUFeedURL: https://notes.proletic.co/appcast.xml
-        SUPublicEDKey: WPpI2NK4wdWrHWYOYDqxs4tKbpQv/nLmwwprlofOgO0=
+        # Sparkle only starts when the release supplies a public key.
+        SUFeedURL: $(HOBOLA_SERVER_URL)/appcast.xml
+        SUPublicEDKey: $(HOBOLA_SPARKLE_KEY)
         SUEnableAutomaticChecks: true
         SUAutomaticallyUpdate: true
         SUAllowsAutomaticUpdates: true
@@ -74,7 +77,7 @@ targets:
         NSBluetoothAlwaysUsageDescription: Ebola tells your iPhone and Apple Watch when this Mac is listening, so they don't record the same conversation.
         NSContactsUsageDescription: Ebola suggests your contacts when you name someone, and shows their pictures.
         CFBundleURLTypes:
-          - CFBundleURLName: dev.moulik.hobola
+          - CFBundleURLName: $(HOBOLA_BUNDLE_ID)
             CFBundleURLSchemes: [hobola]
     # The hobola command for coding agents, a Rust program in cli/.
     postCompileScripts:
@@ -86,12 +89,16 @@ targets:
         - HobolaTests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
         # cargo reads and writes all of cli/, which a sandboxed script can't.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+      configs:
+        Debug:
+          ENABLE_HARDENED_RUNTIME: NO
 
   # Unit tests run inside the app, which starts nothing while tests run.
   HobolaTests:
@@ -103,7 +110,7 @@ targets:
       - target: Hobola
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Hobola.app/Contents/MacOS/Hobola
         BUNDLE_LOADER: $(TEST_HOST)
@@ -127,6 +134,7 @@ targets:
         CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        HobolaServerURL: $(HOBOLA_SERVER_URL)
         LSApplicationCategoryType: public.app-category.productivity
         UILaunchScreen: {}
         UIApplicationSceneManifest:
@@ -143,14 +151,14 @@ targets:
         # recording. Sign-in's hobola://auth never comes this way: the
         # sign-in sheet takes it before the system looks for an app.
         CFBundleURLTypes:
-          - CFBundleURLName: dev.moulik.hobola.ios
+          - CFBundleURLName: $(HOBOLA_BUNDLE_ID).ios
             CFBundleURLSchemes: [hobola]
         # Lets debug builds talk to a notes server on this Mac (HOBOLA_SERVER).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID).ios
         PRODUCT_NAME: Hobola
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
@@ -168,6 +176,7 @@ targets:
     info:
       path: LiveActivity/Info.plist
       properties:
+        RecordControlKind: $(HOBOLA_BUNDLE_ID).ios.record
         CFBundleDisplayName: Ebola
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -175,7 +184,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.live
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID).ios.live
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
@@ -201,17 +210,17 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
-        WKCompanionAppBundleIdentifier: dev.moulik.hobola.ios
+        WKCompanionAppBundleIdentifier: $(HOBOLA_BUNDLE_ID).ios
         # Keeps recording with the wrist down.
         WKBackgroundModes: [audio]
         # hobola://record, from the complication.
         CFBundleURLTypes:
-          - CFBundleURLName: dev.moulik.hobola.ios.watchkitapp
+          - CFBundleURLName: $(HOBOLA_BUNDLE_ID).ios.watchkitapp
             CFBundleURLSchemes: [hobola]
         NSMicrophoneUsageDescription: Ebola records conversations so your Mac can turn them into notes.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID).ios.watchkitapp
         PRODUCT_NAME: Hobola
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -235,6 +244,6 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.moulik.hobola.ios.watchkitapp.widget
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOBOLA_BUNDLE_ID).ios.watchkitapp.widget
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO

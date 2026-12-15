@@ -237,7 +237,7 @@ struct Folder {
 }
 
 impl Space {
-    /// `Proletic / Hobola / Design`.
+    /// `Acme / Hobola / Design`.
     fn path(&self, folder: Option<&str>) -> String {
         let mut names: Vec<&str> = Vec::new();
         let mut next = folder;
@@ -965,7 +965,7 @@ impl<'a> Library<'a> {
         }
     }
 
-    /// `Jeffrey's note in Proletic / Team meetings`, or `your note in My notes`.
+    /// `Jeffrey's note in Acme / Team meetings`, or `your note in My notes`.
     fn place(&self, note: &Shared) -> String {
         let whose = if Some(note.owner_id.as_str()) == self.my_id() {
             "your note".to_string()
@@ -1155,7 +1155,8 @@ fn snippets(db: &Connection, table: &str, query: &str, rowids: &[i64]) -> Sql<Ha
 
 /// The notes website, or `HOBOLA_SERVER` in place of it.
 pub fn server_url(path: &str) -> String {
-    let base = std::env::var("HOBOLA_SERVER").unwrap_or_else(|_| "https://notes.proletic.co".into());
+    let base = std::env::var("HOBOLA_SERVER")
+        .unwrap_or_else(|_| option_env!("HOBOLA_SERVER_URL").unwrap_or("http://localhost:3000").into());
     let origin = match base.find("://") {
         Some(scheme) => match base[scheme + 3..].find('/') {
             Some(slash) => &base[..scheme + 3 + slash],

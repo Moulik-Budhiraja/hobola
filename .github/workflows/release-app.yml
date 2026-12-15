@@ -11,7 +11,7 @@ concurrency:
   group: release-app
   cancel-in-progress: false
 env:
-  ORIGIN: https://notes.proletic.co
+  HOBOLA_SERVER_URL: ${{ vars.HOBOLA_SERVER_URL }}
   ROOT: /root/hosting/production/hobola
 jobs:
   release:
@@ -27,6 +27,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          python3 scripts/releases/release.py check-origin "$HOBOLA_SERVER_URL"
           git fetch origin main
           python3 scripts/releases/release.py check-tag app "$RELEASE_TAG" --output release-plan.json >> "$GITHUB_OUTPUT"
       - name: Configure pinned SSH host
@@ -58,7 +59,7 @@ jobs:
           version=$(python3 -c 'import json; print(json.load(open("release-plan.json"))["version"])')
           rollback=$(python3 -c 'import json; print(json.load(open("release-plan.json"))["rollback"])')
           # The first release has no feed yet.
-          status=$(curl --silent --max-time 30 -o /tmp/previous-appcast.xml -w '%{http_code}' "$ORIGIN/appcast.xml")
+          status=$(curl --silent --max-time 30 -o /tmp/previous-appcast.xml -w '%{http_code}' "$HOBOLA_SERVER_URL/appcast.xml")
           if [[ $status == 404 ]]; then
             printf '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel></channel></rss>' > /tmp/previous-appcast.xml
           elif [[ $status != 200 ]]; then
@@ -94,6 +95,9 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_BUILD: ${{ steps.build.outputs.build }}
+          HOBOLA_BUNDLE_ID: ${{ vars.HOBOLA_BUNDLE_ID }}
+          HOBOLA_SPARKLE_KEY: ${{ vars.HOBOLA_SPARKLE_KEY }}
+          HOBOLA_TEAM_ID: ${{ vars.HOBOLA_TEAM_ID }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
@@ -117,12 +121,12 @@ jobs:
           ssh "$RS_HOST" "mkdir -p '$stage'"
           scp dist/*.dmg dist/appcast.xml dist/release.json scripts/releases/release.py "$RS_HOST:$stage/"
           # shellcheck disable=SC2029
-          ssh "$RS_HOST" "python3 '$stage/release.py' publish '$stage' '$ROOT/updates/public' && rm -rf '$stage'"
+          ssh "$RS_HOST" "python3 '$stage/release.py' publish '$stage' '$ROOT/updates/public' '$HOBOLA_SERVER_URL' && rm -rf '$stage'"
       - name: Verify published event
         env:
           RELEASE_BUILD: ${{ steps.resume.outputs.build || steps.build.outputs.build }}
         run: |
-          curl --fail --silent --show-error --max-time 30 "$ORIGIN/appcast.xml" -o /tmp/published-appcast.xml
+          curl --fail --silent --show-error --max-time 30 "$HOBOLA_SERVER_URL/appcast.xml" -o /tmp/published-appcast.xml
           python3 - <<'PYCODE'
           import os, sys
           sys.path.insert(0, 'scripts/releases')

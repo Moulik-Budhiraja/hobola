@@ -21,7 +21,10 @@ use crate::Failure;
 /// Bump when the tables change, to rebuild every index from scratch.
 const SCHEMA: i64 = 1;
 pub const FILE_NAME: &str = "hobola-index.sqlite";
-const APP_DOMAIN: &str = "dev.moulik.hobola";
+pub const APP_DOMAIN: &str = match option_env!("HOBOLA_APP_DOMAIN") {
+    Some(domain) => domain,
+    None => "local.hobola",
+};
 /// Swift's reference date, which `speakers.json` counts seconds from.
 const REFERENCE_DATE: f64 = 978_307_200.0;
 

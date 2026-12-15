@@ -27,7 +27,7 @@ final class Sharing {
         var title: String {
             switch self {
             case .space: "People Who Can See It"
-            case .signedIn: "Anyone at proletic.co"
+            case .signedIn: "Anyone signed in here"
             case .public: "Anyone with the Link"
             }
         }
@@ -642,7 +642,7 @@ final class Sharing {
         me?.spaces.first { $0.id == id }
     }
 
-    /// "Proletic / Hobola" for a note in a space.
+    /// "Acme / Hobola" for a note in a space.
     func location(of thread: Library.Thread) -> String? {
         guard let entry = published[thread.id], let spaceId = entry.spaceId, let space = space(spaceId) else { return nil }
         return space.path(to: entry.folderId)

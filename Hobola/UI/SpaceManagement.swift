@@ -338,7 +338,7 @@ struct MembersView: View {
             .prefix(6)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                TextField("name@proletic.co", text: $email)
+                TextField("name@example.org", text: $email)
                     .textFieldStyle(.plain)
                     .font(Theme.body)
                     .focused($isInviting)

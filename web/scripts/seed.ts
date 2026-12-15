@@ -56,7 +56,10 @@ export type Seeded = {
   notes: Record<string, string>;
 };
 
-export async function seed(client: Client): Promise<Seeded> {
+export async function seed(
+  client: Client,
+  domain = "example.org",
+): Promise<Seeded> {
   const run = (sql: string, args: (string | number | null)[]) =>
     client.execute({ sql, args });
   const now = seconds(new Date());
@@ -75,7 +78,7 @@ export async function seed(client: Client): Promise<Seeded> {
     await run("INSERT INTO hobola_user (id, name, email) VALUES (?, ?, ?)", [
       id,
       name,
-      `${key}@proletic.co`,
+      `${key}@${domain}`,
     ]);
     await run(
       "INSERT INTO hobola_device (id, userId, name, kind, home, tokenHash, createdAt) VALUES (?, ?, ?, 'mac', 1, ?, ?)",
@@ -123,8 +126,8 @@ export async function seed(client: Client): Promise<Seeded> {
     }
   }
   await run(
-    "INSERT INTO hobola_space_invite (spaceId, email, invitedById, createdAt) VALUES (?, 'erin@proletic.co', ?, ?)",
-    [spaces.product, users.ana.id, now],
+    "INSERT INTO hobola_space_invite (spaceId, email, invitedById, createdAt) VALUES (?, ?, ?, ?)",
+    [spaces.product, `erin@${domain}`, users.ana.id, now],
   );
 
   // Folders in Product. Finance is restricted to Ana and Ben. Hiring is

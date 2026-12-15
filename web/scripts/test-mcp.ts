@@ -624,7 +624,7 @@ await withServer(async ({ base, seeded, database }) => {
   check("create_space", !made.isError && !!spaceId, made.text);
   const invited = await tool(anaToken, "invite_to_space", {
     space: "Agents",
-    email: "dan@proletic.co",
+    email: "dan@example.org",
   });
   check(
     "invite_to_space adds Dan",
@@ -905,6 +905,17 @@ await withServer(async ({ base, seeded, database }) => {
     ).status === 200 &&
       (await rpc(anaToken, { jsonrpc: "2.0", id: 1, method: "ping" }))
         .status === 200,
+  );
+  await database.execute(
+    "UPDATE hobola_user SET email = 'ana@outside.example' WHERE id = 'seed-ana'",
+  );
+  check(
+    "A connector loses access when its owner is no longer allowed",
+    (await rpc(anaToken, { jsonrpc: "2.0", id: 1, method: "ping" })).status ===
+      401,
+  );
+  await database.execute(
+    "UPDATE hobola_user SET email = 'ana@example.org' WHERE id = 'seed-ana'",
   );
   await mutate(base, ana.token, "connectors.revoke", { id: apps.data![0]!.id });
   check(
