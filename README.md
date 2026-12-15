@@ -74,6 +74,6 @@ Pick a unique bundle ID and keep it across updates. Enter your Apple team, run `
 
 ## Checks and releases
 
-From `web/`, run `bun scripts/test-access.ts` to test sign-in rules, devices and invitations with a temporary database. It needs no Google credentials. Run `bun scripts/test-mcp.ts` to test the connector.
+From `web/`, run `bun scripts/test-access.ts` to test sign-in rules, devices and invitations with a temporary database. It needs no Google credentials. Run `bun scripts/test-pairing.ts` to check the Mac installer link and browser sign-in callback. Run `bun scripts/test-mcp.ts` to test the connector.
 
 Local builds skip automatic updates. See [deployment and signed releases](deploy/README.md) to publish updates from your own server.

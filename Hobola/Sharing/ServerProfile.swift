@@ -16,7 +16,8 @@ struct ServerProfile {
         }
         let configured = Bundle.main.object(forInfoDictionaryKey: "HobolaServerURL") as? String ?? ""
         guard let origin = origin(configured) else { preconditionFailure("Invalid HobolaServerURL") }
-        return ServerProfile(root: root, original: origin, override: env["HOBOLA_SERVER"])
+        return ServerProfile(
+            root: root, original: origin, override: env["HOBOLA_SERVER"], fixture: env["HOBOLA_DATA_DIR"] != nil)
     }()
 
     let root: URL
@@ -27,15 +28,15 @@ struct ServerProfile {
     var dataURL: URL { suffix.isEmpty ? root : root.appendingPathComponent("Servers/\(suffix)", isDirectory: true) }
     func key(_ name: String) -> String { suffix.isEmpty ? name : "\(name).\(suffix)" }
 
-    init(root: URL, original: URL, override: String? = nil) {
+    init(root: URL, original: URL, override: String? = nil, fixture: Bool = false) {
         self.root = root
         self.original = original
         isOverridden = override != nil
         if let override {
-            // Scripted runs supply both their own server and a fixture directory.
+            // Only an explicit test directory can pair fixture data with an arbitrary server.
             guard let url = Self.origin(override) else { preconditionFailure("Invalid HOBOLA_SERVER") }
             server = url
-            suffix = ""
+            suffix = fixture || url == original ? "" : Self.digest(url)
         } else if let value = try? String(contentsOf: root.appendingPathComponent("server.txt"), encoding: .utf8),
             let url = Self.origin(value), url != original
         {

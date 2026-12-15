@@ -46,7 +46,9 @@ final class ServerProfileTests: XCTestCase {
         XCTAssertTrue(offline)
         try open().save(other)
         XCTAssertEqual(open().dataURL, switched.dataURL)
-        let fixture = ServerProfile(root: root, original: original, override: "http://localhost:9876")
+        let forced = ServerProfile(root: root, original: original, override: other.absoluteString)
+        XCTAssertEqual(forced.dataURL, switched.dataURL)
+        let fixture = ServerProfile(root: root, original: original, override: "http://localhost:9876", fixture: true)
         XCTAssertEqual(fixture.server.absoluteString, "http://localhost:9876")
         XCTAssertEqual(fixture.dataURL, root)
     }

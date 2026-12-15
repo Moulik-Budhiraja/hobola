@@ -68,7 +68,17 @@ fn profile() -> &'static Profile {
         let root = data_root();
         let configured = option_env!("HOBOLA_SERVER_URL").unwrap_or("http://localhost:3000");
         if let Ok(server) = std::env::var("HOBOLA_SERVER") {
-            return Profile::new(root, &server, None);
+            if std::env::var_os("HOBOLA_DATA_DIR").is_some() {
+                return Profile::new(root, &server, None);
+            }
+            let server = server.trim().trim_end_matches('/').to_lowercase();
+            let server = if server.contains("://") { server } else { format!("https://{server}") };
+            let server = if server.starts_with("https://") {
+                server.strip_suffix(":443").unwrap_or(&server)
+            } else {
+                server.strip_suffix(":80").unwrap_or(&server)
+            };
+            return Profile::new(root, configured, Some(server));
         }
         let selected = std::fs::read_to_string(root.join("server.txt")).ok();
         Profile::new(root, configured, selected.as_deref())
