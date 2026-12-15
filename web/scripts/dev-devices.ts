@@ -3,16 +3,27 @@
 import { createClient } from "@libsql/client";
 import { createHash, randomBytes } from "node:crypto";
 
+import { devDomain } from "./dev-domain";
+
+const email = `dev@${devDomain(["dev"])}`;
 const url = process.env.DATABASE_URL ?? "file:./db.sqlite";
 const client = createClient({ url });
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 const userId = "dev-user";
-const domain =
-  process.env.ALLOWED_EMAIL_DOMAIN?.trim().toLowerCase() || "example.org";
 await client.execute({
   sql: "INSERT OR IGNORE INTO hobola_user (id, name, email) VALUES (?, ?, ?)",
-  args: [userId, "Dev User", `dev@${domain}`],
+  args: [userId, "Dev User", email],
 });
+const existing = await client.execute({
+  sql: "SELECT email FROM hobola_user WHERE id = ?",
+  args: [userId],
+});
+if (String(existing.rows[0]?.email).toLowerCase() !== email) {
+  client.close();
+  throw new Error(
+    "The existing dev-user belongs to a different domain. Use a fresh test database or restore the previous test domain.",
+  );
+}
 const tokens: Record<string, string> = {};
 for (const [name, kind] of [
   ["Dev Mac", "mac"],

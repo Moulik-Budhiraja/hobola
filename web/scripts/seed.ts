@@ -37,9 +37,16 @@ function daysAgo(days: number, hour: number, minute = 0) {
   return date;
 }
 
+export const samplePeople = [
+  ["ana", "Ana Reyes"],
+  ["ben", "Ben Okafor"],
+  ["cara", "Cara Lind"],
+  ["dan", "Dan Wu"],
+] as const;
+
 export type Seeded = {
   users: Record<
-    "ana" | "ben" | "cara" | "dan",
+    (typeof samplePeople)[number][0],
     {
       id: string;
       name: string;
@@ -66,12 +73,7 @@ export async function seed(
 
   // People, each with a Mac's token, an iPhone's token and a browser session.
   const users = {} as Seeded["users"];
-  for (const [key, name] of [
-    ["ana", "Ana Reyes"],
-    ["ben", "Ben Okafor"],
-    ["cara", "Cara Lind"],
-    ["dan", "Dan Wu"],
-  ] as const) {
+  for (const [key, name] of samplePeople) {
     const id = `seed-${key}`;
     const token = randomBytes(36).toString("base64url");
     const session = randomBytes(24).toString("base64url");

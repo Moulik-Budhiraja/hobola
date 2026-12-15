@@ -3,15 +3,14 @@
 // Google sign-in. `DATABASE_URL=file:./dev.sqlite bun scripts/dev-seed.ts`
 import { createClient } from "@libsql/client";
 
-import { seed } from "./seed";
+import { devDomain } from "./dev-domain";
+import { samplePeople, seed } from "./seed";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set");
+const domain = devDomain(samplePeople.map(([key]) => key));
 const client = createClient({ url });
-const seeded = await seed(
-  client,
-  process.env.ALLOWED_EMAIL_DOMAIN?.trim().toLowerCase() || undefined,
-);
+const seeded = await seed(client, domain);
 client.close();
 console.log("Seeded. To use the site as someone, open it, run their line in");
 console.log("the browser's console, then reload.\n");
