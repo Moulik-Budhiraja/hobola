@@ -22,7 +22,7 @@ call GET /api/mac/recordings
 call GET /api/mac/notes/note-seed-sync
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 payload=$(cat <<JSON
-{"sourceKey":"verify-script:1","spaceId":"space-proletic","folderId":"folder-hobola","title":"Verify publish","body":"Hello from @S1 and @S2.","startedAt":"$now","endedAt":"$now","durationSeconds":42,
+{"sourceKey":"verify-script:1","spaceId":"space-acme","folderId":"folder-hobola","title":"Verify publish","body":"Hello from @S1 and @S2.","startedAt":"$now","endedAt":"$now","durationSeconds":42,
  "transcript":[{"start":"$now","end":"$now","lines":[{"speaker":"S1","start":"$now","text":"Testing.","aside":false},{"speaker":"S2","start":"$now","text":"Works.","aside":false}]}],
  "people":[{"handle":"S1","label":"Dev","isOwner":true,"memberId":null},{"handle":"S2","label":"Jeffrey","isOwner":false,"memberId":"user-jeffrey"}]}
 JSON
@@ -30,9 +30,9 @@ JSON
 call PUT /api/mac/notes -H 'Content-Type: application/json' -d "$payload"
 id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$T")
 call GET "/api/mac/notes/$id"
-call GET /api/mac/spaces/space-proletic/notes
+call GET /api/mac/spaces/space-acme/notes
 call POST /api/mac/links -H 'Content-Type: application/json' -d "{\"noteId\":\"$id\",\"access\":\"space\",\"transcript\":true}"
-input=$(python3 -c 'import json,urllib.parse; print(urllib.parse.quote(json.dumps({"json":{"id":"space-proletic"}})))')
+input=$(python3 -c 'import json,urllib.parse; print(urllib.parse.quote(json.dumps({"json":{"id":"space-acme"}})))')
 call GET "/api/trpc/spaces.members?input=$input"
 call DELETE "/api/mac/notes?sourceKey=verify-script%3A1"
 call GET /api/mac/notes

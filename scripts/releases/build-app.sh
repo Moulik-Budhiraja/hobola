@@ -17,8 +17,11 @@ sign_only=${HOBOLA_SIGN_ONLY:-0}
 if [[ $sign_only != 1 ]]; then
   : "${APPLE_API_KEY_BASE64:?}" "${APPLE_KEY_ID:?}" "${APPLE_ISSUER_ID:?}" "${SPARKLE_PRIVATE_KEY:?}"
 fi
-public_key=WPpI2NK4wdWrHWYOYDqxs4tKbpQv/nLmwwprlofOgO0=
-origin=https://notes.proletic.co
+public_key=${HOBOLA_SPARKLE_KEY:?}
+origin=${HOBOLA_SERVER_URL:?}
+team=${HOBOLA_TEAM_ID:?}
+bundle=${HOBOLA_BUNDLE_ID:?}
+python3 "$(dirname "$0")/release.py" check-origin "$origin"
 
 secret_dir=$(mktemp -d)
 keychain="$secret_dir/release.keychain-db"
@@ -42,7 +45,7 @@ security unlock-keychain -p "$keychain_password" "$keychain"
 security import "$secret_dir/signing.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain" "${original_keychains[@]}"
-identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: Moulik Budhiraja \(242F463YCQ\)"/ {print $2}')
+identity=$(security find-identity -v -p codesigning "$keychain" | awk -v team="$team" '/"Developer ID Application:/ && index($0, "(" team ")") {print $2}')
 [[ $identity =~ ^[[:xdigit:]]{40}$ ]] || { echo "Expected one Developer ID identity" >&2; exit 1; }
 
 build=.build/release
@@ -53,11 +56,16 @@ xcodebuild archive -project Hobola.xcodeproj -scheme Hobola -configuration Relea
   -destination 'generic/platform=macOS' -archivePath "$build/Hobola.xcarchive" \
   -derivedDataPath "$build/DerivedData" \
   MARKETING_VERSION="$release_version" CURRENT_PROJECT_VERSION="$release_build" ARCHS=arm64 \
+  HOBOLA_SERVER_URL="$origin" HOBOLA_SPARKLE_KEY="$public_key" HOBOLA_BUNDLE_ID="$bundle" DEVELOPMENT_TEAM="$team" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" OTHER_CODE_SIGN_FLAGS="--keychain $keychain --timestamp" \
   | grep -E "error|warning: .*sign|ARCHIVE" || true
 app="$build/Hobola.xcarchive/Products/Applications/Hobola.app"
 [[ -d $app ]] || { echo "Archive failed" >&2; exit 1; }
 
+# Never publish a rollback built with another installation's bundle ID.
+plist="$app/Contents/Info.plist"
+[[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist") == "$bundle" ]] || exit 1
+/usr/libexec/PlistBuddy -c "Set :SUFeedURL $origin/appcast.xml" "$plist"
 # Releases always carry the current update key, even rebuilt from older source.
 /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $public_key" "$app/Contents/Info.plist"
 

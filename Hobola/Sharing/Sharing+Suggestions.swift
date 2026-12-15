@@ -19,7 +19,7 @@ extension Sharing {
         let folderId: String?
         /// The folder's name, or the space's.
         let title: String
-        /// "Proletic / Hobola".
+        /// "Acme / Hobola".
         let path: String
         let isRestricted: Bool
     }

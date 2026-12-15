@@ -9,6 +9,7 @@ on:
       - 'HobolaTests/**'
       - 'Shared/**'
       - 'project.yml'
+      - 'Hobola.xcconfig'
       - 'scripts/check-app.sh'
       - 'scripts/build-cli.sh'
       - 'cli/**'
@@ -43,9 +44,14 @@ jobs:
           xcodegen generate
           xcodebuild build -project Hobola.xcodeproj -scheme Hobola -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath .build/check ARCHS=arm64 \
+            HOBOLA_SERVER_URL=https://notes.example.org HOBOLA_BUNDLE_ID=org.example.hobola \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= ENABLE_HARDENED_RUNTIME=NO \
             | grep -E "error:|BUILD (SUCCEEDED|FAILED)" | tee build.log
           grep -q "BUILD SUCCEEDED" build.log
+          plist=.build/check/Build/Products/Release/Hobola.app/Contents/Info.plist
+          [[ $(plutil -extract HobolaServerURL raw "$plist") == https://notes.example.org ]]
+          [[ $(plutil -extract SUFeedURL raw "$plist") == https://notes.example.org/appcast.xml ]]
+          [[ $(plutil -extract CFBundleIdentifier raw "$plist") == org.example.hobola ]]
       - name: Test
         run: |
           set -o pipefail

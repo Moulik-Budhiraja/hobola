@@ -130,7 +130,7 @@ struct NoteScreen: View {
         }
     }
 
-    /// "My notes", or "Proletic / Design" and whose note it is.
+    /// "My notes", or "Acme / Design" and whose note it is.
     private func location(_ note: SharedNote, mine: Bool) -> String {
         var place = "My notes"
         if let spaceId = note.spaceId {
@@ -291,7 +291,7 @@ private struct TranscriptView: View {
 
 let accessLabels: [(access: String, label: String)] = [
     ("space", "People Who Can See It"),
-    ("signedIn", "Anyone at proletic.co"),
+    ("signedIn", "Anyone signed in here"),
     ("public", "Anyone with the Link"),
 ]
 

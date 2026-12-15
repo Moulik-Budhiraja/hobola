@@ -805,7 +805,7 @@ final class AppModel {
                 forKey: Self.forgottenRangesKey)
         }
     }
-    private static let forgottenRangesKey = "forgottenRanges"
+    private static let forgottenRangesKey = ServerProfile.current.key("forgottenRanges")
 
     private static func loadForgottenRanges() -> [ClosedRange<Date>] {
         let saved = UserDefaults.standard.array(forKey: forgottenRangesKey) as? [[Double]] ?? []
@@ -1749,9 +1749,9 @@ final class AppModel {
 
     /// Where the conversation pass has finished: every utterance that ended by
     /// then was labelled with its whole conversation and taught the voices.
-    private static let speakerPassKey = "speakerPassFinishedThrough"
+    private static let speakerPassKey = ServerProfile.current.key("speakerPassFinishedThrough")
 
-    private static let callRelabelKey = "callsRelabelledForCloseMatch2"
+    private static let callRelabelKey = ServerProfile.current.key("callsRelabelledForCloseMatch2")
 
     private var speakerPassFinishedThrough: Date {
         get { UserDefaults.standard.object(forKey: Self.speakerPassKey) as? Date ?? .distantPast }

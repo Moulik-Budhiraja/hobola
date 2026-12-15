@@ -35,7 +35,7 @@ struct SettingsView: View {
                 case .general: GeneralSettings(model: model)
                 case .speakers: SpeakerSettings(model: model)
                 case .words: VocabularySettings()
-                case .account: AccountSettings(sharing: model.sharing)
+                case .account: AccountSettings(model: model)
                 case .agents: AgentSettings(model: model)
                 case .advanced: AdvancedSettings(model: model)
                 }
@@ -255,31 +255,67 @@ private struct SpeakerSettings: View {
 
 /// The notes server account notes are published with.
 private struct AccountSettings: View {
-    let sharing: Sharing
-
+    let model: AppModel
+    private var sharing: Sharing { model.sharing }
+    private let profile = ServerProfile.current
+    @State private var address = NotesServer.baseURL.absoluteString
+    @State private var problem: String?
+    @State private var check: Task<Void, Never>?
     @AppStorage(Sharing.suggestsFoldersKey) private var suggestsFolders = true
+
+    private var changed: Bool { ServerProfile.origin(address) != profile.server }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsGroup {
-                if let me = sharing.me {
-                    SettingsRow(title: me.user.email) {
-                        PillButton("Sign out") { sharing.signOut() }
-                    }
-                    SettingsRow(title: "Website") {
-                        PillButton("Open") { NSWorkspace.shared.open(NotesServer.url("/")) }
-                    }
-                    SettingsToggle(title: "Suggest folders for new notes", isOn: $suggestsFolders)
-                } else if sharing.isSignedIn {
-                    SettingsRow(title: "Signed in") {
+                SettingsRow(title: "Notes server") {
+                    TextField("https://notes.example.org", text: $address)
+                        .textFieldStyle(.plain)
+                        .font(Theme.body)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: 258, minHeight: 26)
+                        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6))
+                        .disabled(profile.isOverridden || sharing.isSigningIn || check != nil)
+                        .onChange(of: address) { problem = nil }
+                        .onSubmit { if changed { switchServer() } }
+                    if check != nil {
                         ProgressView().controlSize(.small)
+                        PillButton("Cancel") { cancelCheck() }
+                    } else if sharing.isSigningIn {
+                        SettingsNote(text: "Waiting for browser…")
+                        PillButton("Cancel") { sharing.cancelSignIn() }
+                    } else if changed {
+                        PillButton("Switch & Reopen") { switchServer() }
+                    } else if sharing.isSignedIn {
+                        PillButton("Open website") { NSWorkspace.shared.open(NotesServer.url("/")) }
+                    } else {
+                        PillButton("Sign in with Google") { sharing.signIn() }
                     }
-                } else {
-                    SettingsRow(title: "Notes server") {
-                        PillButton(sharing.isSigningIn ? "Waiting for the browser…" : "Sign in with Google") {
-                            sharing.signIn()
+                }
+                if !profile.isOverridden {
+                    HStack {
+                        Text(problem ?? "Each server has its own library. Switch back to see your previous notes.")
+                            .font(Theme.body)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if !sharing.isSigningIn && check == nil {
+                            if changed {
+                                PillButton("Cancel") { address = profile.server.absoluteString }
+                            } else if profile.server != profile.original {
+                                PillButton("Use default") { address = profile.original.absoluteString }
+                            }
                         }
                     }
+                    .padding(.vertical, 7)
+                    .frame(minHeight: 40)
+                    .overlay(alignment: .top) { Theme.separator.frame(height: 1) }
+                }
+                if sharing.isSignedIn {
+                    SettingsRow(title: sharing.me?.user.email ?? "Signed in") {
+                        PillButton("Sign out") { sharing.signOut() }
+                    }
+                    SettingsToggle(title: "Suggest folders for new notes", isOn: $suggestsFolders)
                 }
                 if let error = sharing.lastError {
                     SettingsRow(title: "Problem") { SettingsNote(text: error) }
@@ -311,6 +347,40 @@ private struct AccountSettings: View {
             }
         }
         .task { await sharing.sync() }
+        .onDisappear { cancelCheck() }
+    }
+
+    private func cancelCheck() {
+        check?.cancel()
+        check = nil
+    }
+
+    private func switchServer() {
+        guard check == nil, !profile.isOverridden, !sharing.isSigningIn else { return }
+        guard let url = ServerProfile.origin(address) else {
+            problem = "Enter an HTTPS server address without a path, or use HTTP on localhost."
+            return
+        }
+        guard url != profile.server else { return }
+        problem = nil
+        check = Task {
+            let available = await profile.canOpen(url)
+            guard !Task.isCancelled else { return }
+            check = nil
+            guard available else {
+                problem = "Couldn’t reach a Hobola server at that address. Check the address and try again."
+                return
+            }
+            guard !model.isRecordingCall, !model.imports.isImporting, sharing.inbox.current == nil else {
+                problem = "Wait for the current recording to finish before switching servers."
+                return
+            }
+            do {
+                try profile.reopen(on: url)
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 }
 

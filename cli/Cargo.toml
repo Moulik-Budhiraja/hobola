@@ -20,3 +20,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Xcode 27's loader rejects some stripped Rust proc-macro dylibs. These
+# build tools stay on the build machine. The shipped CLI is still stripped.
+[profile.release.build-override]
+strip = false

@@ -1,0 +1,6 @@
+// Local builds need neither an Apple team nor an update server.
+// Xcode reads a literal double slash as a comment.
+HOBOLA_SERVER_URL = http:/$()/localhost:3000
+HOBOLA_BUNDLE_ID = local.hobola
+HOBOLA_SPARKLE_KEY =
+#include? "Hobola.local.xcconfig"

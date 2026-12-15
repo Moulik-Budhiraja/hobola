@@ -88,7 +88,7 @@ export function absoluteNoteLinks(body: string, origin: string) {
 
 /**
  * Dates are in the reader's timezone, so this is made in the browser.
- * `origin` is the website's address, such as `https://notes.proletic.co`.
+ * `origin` is the website's address, such as `https://notes.example.org`.
  */
 export function noteMarkdown(
   note: Note,

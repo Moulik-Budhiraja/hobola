@@ -17,10 +17,10 @@ const run = (sql: string, args: (string | number | null)[] = []) =>
 
 // People. dev-user is the account the Mac signs in as.
 const people = [
-  ["dev-user", "Dev User", "dev@proletic.co"],
-  ["user-jeffrey", "Jeffrey Chen", "jeffrey@proletic.co"],
-  ["user-sam", "Sam Rivera", "sam@proletic.co"],
-  ["user-priya", "Priya Natarajan", "priya@proletic.co"],
+  ["dev-user", "Dev User", "dev@example.org"],
+  ["user-jeffrey", "Jeffrey Chen", "jeffrey@example.org"],
+  ["user-sam", "Sam Rivera", "sam@example.org"],
+  ["user-priya", "Priya Natarajan", "priya@example.org"],
 ] as const;
 for (const [id, name, email] of people) {
   if (process.env.LOCAL_SEED_MINIMAL === "1" && id !== "dev-user") continue;
@@ -46,7 +46,7 @@ if (process.env.LOCAL_SEED_MINIMAL === "1") {
 
 // Spaces and memberships.
 const spaces = [
-  ["space-proletic", "Proletic"],
+  ["space-acme", "Acme"],
   ["space-reading", "Reading Group"],
 ] as const;
 for (const [id, name] of spaces) {
@@ -56,10 +56,10 @@ for (const [id, name] of spaces) {
   );
 }
 const memberships = [
-  ["space-proletic", "dev-user", "owner"],
-  ["space-proletic", "user-jeffrey", "member"],
-  ["space-proletic", "user-sam", "member"],
-  ["space-proletic", "user-priya", "member"],
+  ["space-acme", "dev-user", "owner"],
+  ["space-acme", "user-jeffrey", "member"],
+  ["space-acme", "user-sam", "member"],
+  ["space-acme", "user-priya", "member"],
   ["space-reading", "dev-user", "owner"],
   ["space-reading", "user-priya", "member"],
 ] as const;
@@ -72,10 +72,10 @@ for (const [spaceId, userId, role] of memberships) {
 
 // Folders. Leadership is restricted to dev-user and Jeffrey.
 const folders = [
-  ["folder-hobola", "space-proletic", null, "Hobola", 0],
-  ["folder-design", "space-proletic", "folder-hobola", "Design", 0],
-  ["folder-standups", "space-proletic", null, "Standups", 0],
-  ["folder-leadership", "space-proletic", null, "Leadership", 1],
+  ["folder-hobola", "space-acme", null, "Hobola", 0],
+  ["folder-design", "space-acme", "folder-hobola", "Design", 0],
+  ["folder-standups", "space-acme", null, "Standups", 0],
+  ["folder-leadership", "space-acme", null, "Leadership", 1],
   ["folder-2026", "space-reading", null, "2026", 0],
 ] as const;
 for (const [id, spaceId, parentId, name, restricted] of folders) {
@@ -152,7 +152,7 @@ async function note(
 await note(
   "note-seed-sync",
   "user-jeffrey",
-  "space-proletic",
+  "space-acme",
   "folder-hobola",
   "Sync server cleanup",
   "## Decisions\n\n- @S1 will move the copy refresh off the main thread.\n- @S2 checks the library endpoint for slow queries.\n\n## Next\n\n- Profile the menu bar during a sync.",
@@ -171,7 +171,7 @@ await note(
 await note(
   "note-seed-design",
   "user-priya",
-  "space-proletic",
+  "space-acme",
   "folder-design",
   "Spaces sidebar review",
   "## Notes\n\n- @S1 wants folders collapsed by default.\n- @S3 asked for note counts next to each folder.",
@@ -189,7 +189,7 @@ await note(
 await note(
   "note-seed-standup",
   "user-sam",
-  "space-proletic",
+  "space-acme",
   "folder-standups",
   "Thursday standup",
   "- @S1 is finishing the iPhone upload retry.\n- @S4 is on the release checklist.",

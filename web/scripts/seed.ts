@@ -37,9 +37,16 @@ function daysAgo(days: number, hour: number, minute = 0) {
   return date;
 }
 
+export const samplePeople = [
+  ["ana", "Ana Reyes"],
+  ["ben", "Ben Okafor"],
+  ["cara", "Cara Lind"],
+  ["dan", "Dan Wu"],
+] as const;
+
 export type Seeded = {
   users: Record<
-    "ana" | "ben" | "cara" | "dan",
+    (typeof samplePeople)[number][0],
     {
       id: string;
       name: string;
@@ -56,26 +63,24 @@ export type Seeded = {
   notes: Record<string, string>;
 };
 
-export async function seed(client: Client): Promise<Seeded> {
+export async function seed(
+  client: Client,
+  domain = "example.org",
+): Promise<Seeded> {
   const run = (sql: string, args: (string | number | null)[]) =>
     client.execute({ sql, args });
   const now = seconds(new Date());
 
   // People, each with a Mac's token, an iPhone's token and a browser session.
   const users = {} as Seeded["users"];
-  for (const [key, name] of [
-    ["ana", "Ana Reyes"],
-    ["ben", "Ben Okafor"],
-    ["cara", "Cara Lind"],
-    ["dan", "Dan Wu"],
-  ] as const) {
+  for (const [key, name] of samplePeople) {
     const id = `seed-${key}`;
     const token = randomBytes(36).toString("base64url");
     const session = randomBytes(24).toString("base64url");
     await run("INSERT INTO hobola_user (id, name, email) VALUES (?, ?, ?)", [
       id,
       name,
-      `${key}@proletic.co`,
+      `${key}@${domain}`,
     ]);
     await run(
       "INSERT INTO hobola_device (id, userId, name, kind, home, tokenHash, createdAt) VALUES (?, ?, ?, 'mac', 1, ?, ?)",
@@ -123,8 +128,8 @@ export async function seed(client: Client): Promise<Seeded> {
     }
   }
   await run(
-    "INSERT INTO hobola_space_invite (spaceId, email, invitedById, createdAt) VALUES (?, 'erin@proletic.co', ?, ?)",
-    [spaces.product, users.ana.id, now],
+    "INSERT INTO hobola_space_invite (spaceId, email, invitedById, createdAt) VALUES (?, ?, ?, ?)",
+    [spaces.product, `erin@${domain}`, users.ana.id, now],
   );
 
   // Folders in Product. Finance is restricted to Ana and Ben. Hiring is

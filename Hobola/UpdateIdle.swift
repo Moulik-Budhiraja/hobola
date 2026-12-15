@@ -80,7 +80,7 @@ enum UpdateIdleRule {
             let last = model.segments.last(where: { $0.track != .mic }),
             now.timeIntervalSince(last.end) < speakerPassGiveUp
         else { return false }
-        let finished = UserDefaults.standard.object(forKey: "speakerPassFinishedThrough") as? Date ?? .distantPast
+        let finished = UserDefaults.standard.object(forKey: ServerProfile.current.key("speakerPassFinishedThrough")) as? Date ?? .distantPast
         return last.end > finished
     }
 

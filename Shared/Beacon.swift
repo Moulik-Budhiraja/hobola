@@ -54,8 +54,8 @@ enum Beacon {
 /// The account's beacon key, in the keychain: readable after the first
 /// unlock, since the iPhone looks for the Mac while it's locked.
 enum BeaconKey {
-    private static let service = "dev.moulik.hobola.beacon"
-    private static let account = NotesServer.baseURL.host ?? "notes"
+    private static let service = NotesServer.keychainPrefix + ".beacon"
+    private static let account = NotesServer.keychainAccount
 
     private struct Response: Decodable { let key: String? }
 

@@ -12,6 +12,8 @@ if ! command -v cargo >/dev/null; then
 fi
 
 cd "$SRCROOT/cli"
+export HOBOLA_APP_DOMAIN="$PRODUCT_BUNDLE_IDENTIFIER"
+export HOBOLA_SERVER_URL
 # Xcode's compiler settings are for its own compilers, not the ones cargo runs.
 unset LD CC CXX LIBRARY_PATH CPATH
 export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"

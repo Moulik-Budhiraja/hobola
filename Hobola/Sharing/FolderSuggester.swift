@@ -81,7 +81,7 @@ enum FolderSuggester {
         var label: String
         let spaceId: String
         let folderId: String?
-        /// "Proletic / Hobola".
+        /// "Acme / Hobola".
         let path: String
         let noteCount: Int
         let examples: [Example]

@@ -203,7 +203,7 @@ struct ShareItems: View {
             if !sharing.isSignedIn {
                 MenuRow(title: "Sign In to Share Links…", symbol: "person.crop.circle") {
                     close()
-                    sharing.signIn()
+                    MainWindowController.shared.openSettings(.account)
                 }
             } else if !thread.isUnsorted {
                 let inSpace = sharing.published[thread.id]?.spaceId != nil

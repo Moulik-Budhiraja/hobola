@@ -1,4 +1,4 @@
-# Tag main with server/vX.Y.Z to deploy notes.proletic.co. An org runner
+# Tag main with server/vX.Y.Z to deploy the notes server. An org runner
 # sends the tagged source to rs, where deploy/deploy-server.sh builds it,
 # backs up and migrates the database, and switches over once it's healthy.
 name: Release server
@@ -11,7 +11,7 @@ concurrency:
   group: release-server
   cancel-in-progress: false
 env:
-  ORIGIN: https://notes.proletic.co
+  HOBOLA_SERVER_URL: ${{ vars.HOBOLA_SERVER_URL }}
   ROOT: /root/hosting/production/hobola
 jobs:
   release:
@@ -38,6 +38,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          python3 scripts/releases/release.py check-origin "$HOBOLA_SERVER_URL"
           git fetch origin main
           python3 scripts/releases/release.py check-tag server "$RELEASE_TAG" --output release-plan.json >> "$GITHUB_OUTPUT"
       - name: Configure pinned SSH host
@@ -68,11 +69,11 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           for _ in $(seq 1 10); do
-            live=$(curl --silent --max-time 10 "$ORIGIN/api/health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))' || true)
+            live=$(curl --silent --max-time 10 "$HOBOLA_SERVER_URL/api/health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version", ""))' || true)
             [[ $live == "$RELEASE_VERSION" ]] && exit 0
             sleep 3
           done
-          echo "notes.proletic.co reports version '$live', expected $RELEASE_VERSION" >&2
+          echo "$HOBOLA_SERVER_URL reports version '$live', expected $RELEASE_VERSION" >&2
           exit 1
       - name: Remove runner SSH key
         if: always()

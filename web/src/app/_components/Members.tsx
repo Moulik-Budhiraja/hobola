@@ -352,7 +352,7 @@ function InviteField({
             setFocused(false);
           }
         }}
-        placeholder="name@proletic.co"
+        placeholder="name@example.org"
         className="bg-fill focus:ring-accent h-8 w-full rounded-md px-2.5 outline-none focus:ring-2"
       />
       {open && (

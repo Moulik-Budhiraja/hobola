@@ -115,7 +115,7 @@ extension Library {
 final class SessionFolds {
     static let shared = SessionFolds()
 
-    private static let key = "foldedSessions"
+    private static let key = ServerProfile.current.key("foldedSessions")
     /// The most that are remembered. Older ones open again.
     private static let kept = 500
 

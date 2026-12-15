@@ -377,7 +377,7 @@ final class Recordings {
 /// starts when iOS chooses: it treats every transfer begun out of sight as
 /// one that can wait, often until the app is next opened.
 final class Uploads: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    static let identifier = "dev.moulik.hobola.ios.uploads"
+    static let identifier = (Bundle.main.bundleIdentifier ?? "local.hobola.ios") + ".uploads"
 
     /// Set by the app delegate when iOS wakes the app for finished uploads.
     nonisolated(unsafe) static var backgroundCompletion: (() -> Void)?

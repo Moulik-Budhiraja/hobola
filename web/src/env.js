@@ -9,8 +9,28 @@ export const env = createEnv({
         : z.string().optional(),
     AUTH_GOOGLE_ID: z.string(),
     AUTH_GOOGLE_SECRET: z.string(),
-    /** Only Google accounts in this Workspace domain can sign in. */
-    ALLOWED_EMAIL_DOMAIN: z.string().default("proletic.co"),
+    ALLOWED_EMAIL_DOMAIN: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .refine(
+        (value) => z.string().email().safeParse(`user@${value}`).success,
+        "Expected a Google Workspace domain",
+      )
+      .optional(),
+    ALLOWED_EMAILS: z
+      .string()
+      .refine(
+        (value) =>
+          value
+            .split(",")
+            .every(
+              (email) => z.string().email().safeParse(email.trim()).success,
+            ),
+        "Expected comma-separated Google account addresses",
+      )
+      .optional(),
+    MAC_DOWNLOAD_URL: z.string().url().startsWith("https://").optional(),
     DATABASE_URL: z.string(),
     NODE_ENV: z
       .enum(["development", "test", "production"])
@@ -24,6 +44,8 @@ export const env = createEnv({
     AUTH_GOOGLE_ID: process.env.AUTH_GOOGLE_ID,
     AUTH_GOOGLE_SECRET: process.env.AUTH_GOOGLE_SECRET,
     ALLOWED_EMAIL_DOMAIN: process.env.ALLOWED_EMAIL_DOMAIN,
+    ALLOWED_EMAILS: process.env.ALLOWED_EMAILS,
+    MAC_DOWNLOAD_URL: process.env.MAC_DOWNLOAD_URL,
     DATABASE_URL: process.env.DATABASE_URL,
     NODE_ENV: process.env.NODE_ENV,
   },
@@ -31,3 +53,12 @@ export const env = createEnv({
   skipValidation: !!process.env.SKIP_ENV_VALIDATION,
   emptyStringAsUndefined: true,
 });
+
+// Docker builds have no deployment settings. Validate again at server start.
+if (
+  typeof window === "undefined" &&
+  !process.env.SKIP_ENV_VALIDATION &&
+  Boolean(env.ALLOWED_EMAIL_DOMAIN) === Boolean(env.ALLOWED_EMAILS)
+) {
+  throw new Error("Set exactly one of ALLOWED_EMAIL_DOMAIN or ALLOWED_EMAILS");
+}

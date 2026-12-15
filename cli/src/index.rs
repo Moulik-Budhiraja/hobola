@@ -21,7 +21,10 @@ use crate::Failure;
 /// Bump when the tables change, to rebuild every index from scratch.
 const SCHEMA: i64 = 1;
 pub const FILE_NAME: &str = "hobola-index.sqlite";
-const APP_DOMAIN: &str = "dev.moulik.hobola";
+pub const APP_DOMAIN: &str = match option_env!("HOBOLA_APP_DOMAIN") {
+    Some(domain) => domain,
+    None => "local.hobola",
+};
 /// Swift's reference date, which `speakers.json` counts seconds from.
 const REFERENCE_DATE: f64 = 978_307_200.0;
 
@@ -677,7 +680,7 @@ fn import_speakers(tx: &Transaction, path: &Path) -> rusqlite::Result<()> {
 /// The app's `sharingInstallId`, which marks this Mac's own notes in the workspace.
 fn install_id(prefs: &Path) -> Option<String> {
     let value = plist::Value::from_file(prefs).ok()?;
-    value.as_dictionary()?.get("sharingInstallId")?.as_string().map(str::to_string)
+    value.as_dictionary()?.get(&crate::profile().install_key)?.as_string().map(str::to_string)
 }
 
 // MARK: Transcripts

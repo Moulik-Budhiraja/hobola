@@ -4,15 +4,18 @@
 #
 #   APPLE_ISSUER_ID=<issuer id> scripts/releases/release-app-locally.sh <version>
 #
-# Uses the Developer ID and notary key in ~/.config/predictor-release, the
-# Sparkle key in the login keychain, and `ssh rs`.
+# Uses the Developer ID and notary key in HOBOLA_SIGNING_DIR, the
+# Sparkle key in the login keychain, and `ssh $HOBOLA_DEPLOY_HOST`.
 set -euo pipefail
 version=${1:?version}
 : "${APPLE_ISSUER_ID:?}"
 root=/root/hosting/production/hobola
-origin=https://notes.proletic.co
-config=~/.config/predictor-release
+origin=${HOBOLA_SERVER_URL:?}
+config=${HOBOLA_SIGNING_DIR:-$HOME/.config/hobola-release}
 cd "$(git rev-parse --show-toplevel)"
+python3 scripts/releases/release.py check-origin "$origin"
+: "${HOBOLA_BUNDLE_ID:?}"
+: "${HOBOLA_DEPLOY_HOST:?}" "${HOBOLA_SPARKLE_KEY:?}" "${HOBOLA_TEAM_ID:?}"
 [[ -z $(git status --porcelain) ]] || { echo "Commit first, so the release matches a commit" >&2; exit 1; }
 
 feed=$(mktemp)
@@ -25,8 +28,13 @@ elif [[ $status != 200 ]]; then
 fi
 build=$(python3 scripts/releases/release.py next-build "$feed" "$version")
 
-key_file=$(ls "$config"/AuthKey_*.p8 | head -1)
-sparkle=$(find ../../../build/SourcePackages/artifacts build/SourcePackages/artifacts -name generate_keys -type f -print -quit 2>/dev/null || true)
+keys=("$config"/AuthKey_*.p8)
+key_file=${keys[0]}
+[[ -f $key_file && ${#keys[@]} == 1 ]] || { echo "Expected one AuthKey_*.p8 in $config" >&2; exit 1; }
+repo_root=$(git rev-parse --show-toplevel)
+sparkle=$(find "$repo_root/.build" "$repo_root/build" "$repo_root/../../../build/SourcePackages/artifacts" \
+  -name generate_keys -type f -print -quit 2>/dev/null || true)
+[[ -n $sparkle ]] || { echo "Build the app once so Sparkle's generate_keys is downloaded" >&2; exit 1; }
 # generate_keys won't write over an existing file, so it gets a fresh folder.
 sparkle_tmp_dir=$(mktemp -d)
 sparkle_tmp="$sparkle_tmp_dir/private-key"
@@ -44,7 +52,9 @@ sha=$(git rev-parse HEAD)
 printf '{"version": "%s", "source_sha": "%s", "event_tag": "app/v%s", "target_tag": "app/v%s", "rollback": false}' \
   "$version" "$sha" "$version" "$version" > dist/release.json
 stage="$root/incoming/local-app-$version-$build"
-ssh rs "mkdir -p '$stage'"
-scp -q dist/*.dmg dist/appcast.xml dist/release.json scripts/releases/release.py "rs:$stage/"
-ssh rs "python3 '$stage/release.py' publish '$stage' '$root/updates/public' && rm -rf '$stage'"
+# shellcheck disable=SC2029
+ssh "$HOBOLA_DEPLOY_HOST" "mkdir -p '$stage'"
+scp -q dist/*.dmg dist/appcast.xml dist/release.json scripts/releases/release.py "$HOBOLA_DEPLOY_HOST:$stage/"
+# shellcheck disable=SC2029
+ssh "$HOBOLA_DEPLOY_HOST" "python3 '$stage/release.py' publish '$stage' '$root/updates/public' '$origin' && rm -rf '$stage'"
 echo "Published $version (build $build). Tag this commit app/v$version so the history matches."

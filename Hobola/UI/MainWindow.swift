@@ -659,7 +659,7 @@ private struct Sidebar: View {
                     SidebarRow(title: "Sign In…", selected: false) {
                         icon("person.crop.circle.badge.plus", selected: false)
                     } action: {
-                        model.sharing.signIn()
+                        navigation.openSettings(.account)
                     }
                 }
             }

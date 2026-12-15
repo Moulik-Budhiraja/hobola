@@ -14,8 +14,10 @@ struct HobolaLiveBundle: WidgetBundle {
 /// A Record button for the lock screen or Control Center. One tap starts
 /// recording without opening the app; another stops it.
 struct RecordControl: ControlWidget {
+    private let kind = Bundle.main.object(forInfoDictionaryKey: "RecordControlKind") as! String
+
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "dev.moulik.hobola.ios.record") {
+        StaticControlConfiguration(kind: kind) {
             ControlWidgetButton(action: ToggleRecordingIntent()) {
                 Label("Record", systemImage: "mic.fill")
             }

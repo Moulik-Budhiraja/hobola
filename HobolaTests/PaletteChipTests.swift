@@ -23,7 +23,7 @@ final class PaletteCompletionTests: XCTestCase {
     }
 
     func testATriggerInsideAWordIsText() {
-        XCTAssertNil(PaletteCompletion.parse("moulik@proletic.co"))
+        XCTAssertNil(PaletteCompletion.parse("alex@example.org"))
         XCTAssertNil(PaletteCompletion.parse("pricing"))
         XCTAssertNil(PaletteCompletion.parse("forwith:x"))
     }

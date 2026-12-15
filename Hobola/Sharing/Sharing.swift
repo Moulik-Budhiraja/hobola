@@ -27,7 +27,7 @@ final class Sharing {
         var title: String {
             switch self {
             case .space: "People Who Can See It"
-            case .signedIn: "Anyone at proletic.co"
+            case .signedIn: "Anyone signed in here"
             case .public: "Anyone with the Link"
             }
         }
@@ -86,7 +86,7 @@ final class Sharing {
 
     /// Tells this Mac's notes apart from the same topic numbers on another Mac.
     let installId: String = {
-        let key = "sharingInstallId"
+        let key = ServerProfile.current.key("sharingInstallId")
         if let id = UserDefaults.standard.string(forKey: key) { return id }
         let id = UUID().uuidString.lowercased()
         UserDefaults.standard.set(id, forKey: key)
@@ -146,7 +146,15 @@ final class Sharing {
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "name", value: Host.current().localizedName ?? "Mac"),
         ]
-        NSWorkspace.shared.open(components.url!)
+        if !NSWorkspace.shared.open(components.url!) {
+            cancelSignIn()
+            lastError = "Could not open the browser."
+        }
+    }
+
+    func cancelSignIn() {
+        pendingState = nil
+        isSigningIn = false
     }
 
     /// hobola://auth?token=…&state=…
@@ -157,8 +165,7 @@ final class Sharing {
             let state = items.first(where: { $0.name == "state" })?.value,
             state == pendingState
         else { return }
-        pendingState = nil
-        isSigningIn = false
+        cancelSignIn()
         ServerToken.save(token)
         isSignedIn = true
         Task { await sync() }
@@ -438,7 +445,7 @@ final class Sharing {
 
     /// Notes Forget removed entirely, whose copies on the server still have
     /// to go. Kept until the server confirms, so it survives being offline.
-    private static let forgottenKey = "forgottenPublishedNotes"
+    private static let forgottenKey = ServerProfile.current.key("forgottenPublishedNotes")
 
     /// Takes down the published copies of notes that Forget left with no
     /// lines. Nothing here builds them any more, so sync would never update them.
@@ -642,7 +649,7 @@ final class Sharing {
         me?.spaces.first { $0.id == id }
     }
 
-    /// "Proletic / Hobola" for a note in a space.
+    /// "Acme / Hobola" for a note in a space.
     func location(of thread: Library.Thread) -> String? {
         guard let entry = published[thread.id], let spaceId = entry.spaceId, let space = space(spaceId) else { return nil }
         return space.path(to: entry.folderId)

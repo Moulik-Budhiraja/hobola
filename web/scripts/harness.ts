@@ -14,7 +14,10 @@ export type Server = { base: string; seeded: Seeded; database: Client };
  * Runs the tests against a fresh server, or against one already running when
  * BASE_URL and DATABASE_URL name it and its empty, migrated database.
  */
-export async function withServer(run: (server: Server) => Promise<void>) {
+export async function withServer(
+  run: (server: Server) => Promise<void>,
+  approvedEmails?: string,
+) {
   let base = process.env.BASE_URL;
   let url = process.env.BASE_URL ? process.env.DATABASE_URL : undefined;
   let folder: string | undefined;
@@ -27,17 +30,24 @@ export async function withServer(run: (server: Server) => Promise<void>) {
     const env = {
       ...process.env,
       DATABASE_URL: url,
+      AUTH_URL: base,
+      ALLOWED_EMAIL_DOMAIN: approvedEmails ? "" : "example.org",
+      ALLOWED_EMAILS: approvedEmails ?? "",
       AUTH_SECRET: "test",
       AUTH_GOOGLE_ID: "test",
       AUTH_GOOGLE_SECRET: "test",
     };
     const migrated = spawnSync("bun", ["scripts/migrate.ts"], { env });
     if (migrated.status !== 0) throw new Error(migrated.stderr.toString());
-    const server = spawn("bunx", ["next", "dev", "-p", String(port)], {
-      env,
-      stdio: "ignore",
-      detached: true,
-    });
+    const server = spawn(
+      "bunx",
+      ["next", "dev", "-H", "localhost", "-p", String(port)],
+      {
+        env,
+        stdio: "ignore",
+        detached: true,
+      },
+    );
     stop = () => {
       try {
         process.kill(-server.pid!, "SIGTERM");
